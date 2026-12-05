@@ -13,8 +13,8 @@
 //     Usuario > Credenciales → client_id + client_secret. Token: POST
 //     /users/{user_id}/tokens { client_id, client_secret } → { data: { token:
 //     "TL-..." } }. Se usa como Authorization: Bearer. La doc no da su vida útil.
-//   * Crear pago: POST /payments/ (público, sin Authorization; user_id en el
-//     cuerpo identifica al comercio) { user_id, price: { amount, currency:
+//   * Crear pago: POST /payments/ (Bearer TL-; el modo sin Authorization,
+//     con user_id en el cuerpo, está deprecado y ya da 401/403) { user_id, price: { amount, currency:
 //     "ARS" }, payment_options: ["transfer"], external_id?, webhook_url?,
 //     redirect_url?, motive? } → { data: { id, payment_status: "PENDING",
 //     quotes: [{ cvu, alias }], payment_url, expiration_timestamp } }.
@@ -542,10 +542,11 @@ export function taloClient(p: { creds: TaloCreds; env: TaloEnv; fetchImpl?: Fetc
       } catch (e) {
         return { ok: false, httpStatus: 400, detail: e instanceof Error ? e.message : "invalid_amount" };
       }
-      // Endpoint público (la doc: sin Authorization).
-      const r = await call(f, `${base}/payments/`, {
+      // Con Bearer: el modo sin Authorization (sólo user_id en el cuerpo) está
+      // deprecado y Talo dejó de aceptarlo (401/403 desde 2026-12). El user_id
+      // del cuerpo debe coincidir con el del token (si no, 403).
+      const r = await authed(`${base}/payments/`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify(body),
       });
       if (!r.ok) return r;

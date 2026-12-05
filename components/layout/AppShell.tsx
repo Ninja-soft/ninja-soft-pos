@@ -816,6 +816,20 @@ export function AppShell({
   // UI no es la única barrera.
   const { data: account } = useAccountStatus();
 
+  // En el POS el menú lateral arranca oculto (más ancho para cobrar) y se
+  // abre como panel encima desde la barra finita. Esc lo cierra.
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawer(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
+  useEffect(() => {
+    setDrawer(false);
+  }, [pathname]);
+
   async function signOut() {
     await createClient().auth.signOut();
     router.push("/login");
@@ -961,12 +975,33 @@ export function AppShell({
       <RememberBusiness />
       <StaffAccessGate email={email} />
       <SupervisorPinHost />
-      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-border bg-background/60 glass-blur lg:block">
-        {nav}
-      </aside>
+      {onPos ? (
+        <aside className="sticky top-0 hidden h-dvh w-14 shrink-0 flex-col items-center gap-2 border-r border-border bg-background/60 py-3 glass-blur lg:flex">
+          <button
+            type="button"
+            onClick={() => setDrawer(true)}
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-fg-6 hover:text-foreground"
+            aria-label="Abrir menú"
+            title="Menú"
+          >
+            <Menu size={20} />
+          </button>
+          <Link href="/dashboard" aria-label="Ir al inicio" className="flex h-10 w-10 items-center justify-center">
+            <Isotype className="h-7 w-auto" />
+          </Link>
+          <div className="mt-auto flex flex-col items-center gap-1">
+            <HelpButton role={shell?.role ?? null} />
+            <NotificationBell align="start" />
+          </div>
+        </aside>
+      ) : (
+        <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-border bg-background/60 glass-blur lg:block">
+          {nav}
+        </aside>
+      )}
 
       {drawer && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div className={cn("fixed inset-0 z-50", !onPos && "lg:hidden")}>
           <div
             className="absolute inset-0 bg-black/50"
             onClick={() => setDrawer(false)}
@@ -974,7 +1009,9 @@ export function AppShell({
           <aside className="absolute left-0 top-0 h-full w-64 border-r border-border bg-popover pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]">
             <button
               onClick={() => setDrawer(false)}
-              className="absolute right-3 top-3 text-muted-foreground"
+              // En desktop (sólo se abre así en el POS) la ✕ va afuera del
+              // panel: adentro pisaba la ayuda y la campana.
+              className="absolute right-3 top-3 text-muted-foreground lg:-right-12 lg:flex lg:h-9 lg:w-9 lg:items-center lg:justify-center lg:rounded-full lg:border lg:border-border lg:bg-popover lg:hover:text-foreground"
               aria-label="Cerrar menú"
             >
               <X size={18} />

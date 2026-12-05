@@ -12,7 +12,20 @@ import { formatCurrency } from "@/lib/utils/format";
 import { formatCvu, taloWaitingNote } from "@/lib/payments/talo";
 import type { TaloStatus } from "@/modules/pos/api";
 
-function CopyRow({ label, value, display }: { label: string; value: string; display: string }) {
+// El número nunca se corta en dos líneas: la tarjeta es un contenedor y la
+// letra se achica con su ancho (cqi) hasta que entra. 27 caracteres del CVU
+// agrupado ≈ 16,2em en monoespaciada → 5,8cqi deja margen.
+function CopyRow({
+  label,
+  value,
+  display,
+  hero = false,
+}: {
+  label: string;
+  value: string;
+  display: string;
+  hero?: boolean;
+}) {
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   async function copy() {
@@ -29,16 +42,24 @@ function CopyRow({ label, value, display }: { label: string; value: string; disp
     <button
       type="button"
       onClick={() => void copy()}
-      className="group flex w-full items-center justify-between gap-3 rounded-lg bg-fg-4 px-3 py-2.5 text-left transition hover:bg-fg-6"
+      className={`group block w-full rounded-xl px-4 py-3 text-left transition [container-type:inline-size] ${
+        hero ? "bg-fg-6 ring-1 ring-primary/40 hover:bg-fg-10" : "bg-fg-4 hover:bg-fg-6"
+      }`}
       aria-label={`Copiar ${label}`}
     >
-      <span className="min-w-0">
-        <span className="block text-xs text-muted-foreground">{label}</span>
-        <span className="block break-all font-mono text-lg font-bold tabular-nums leading-snug md:text-xl">{display}</span>
+      <span className="flex items-center justify-between gap-3">
+        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</span>
+        <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-muted-foreground group-hover:text-foreground">
+          {copied ? <Check size={14} aria-hidden className="text-success" /> : <Copy size={14} aria-hidden />}
+          {copied ? "Copiado" : "Copiar"}
+        </span>
       </span>
-      <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-muted-foreground group-hover:text-foreground">
-        {copied ? <Check size={14} aria-hidden className="text-success" /> : <Copy size={14} aria-hidden />}
-        {copied ? "Copiado" : "Copiar"}
+      <span
+        className={`mt-1 block whitespace-nowrap font-mono font-bold tabular-nums leading-tight ${
+          hero ? "text-[clamp(0.95rem,5.8cqi,1.75rem)] text-foreground" : "truncate text-[clamp(0.9rem,4.6cqi,1.25rem)]"
+        }`}
+      >
+        {display}
       </span>
     </button>
   );
@@ -62,8 +83,11 @@ export function TaloTransferPanel({
         El cliente transfiere exactamente {formatCurrency(amount)} desde su banco o billetera a estos datos, que son
         sólo de esta venta. La pantalla se actualiza sola cuando llega la plata.
       </p>
-      {alias && <CopyRow label="Alias" value={alias} display={alias} />}
-      {cvu && <CopyRow label="CVU" value={cvu} display={formatCvu(cvu)} />}
+      {cvu && <CopyRow label="CVU" value={cvu} display={formatCvu(cvu)} hero />}
+      {/* En sandbox Talo devuelve como alias el mismo número del CVU: no se repite. */}
+      {alias && (!cvu || alias.replace(/\D/g, "") !== cvu.replace(/\D/g, "")) && (
+        <CopyRow label="Alias" value={alias} display={alias} />
+      )}
       {!cvu && !alias && (
         <p className="text-sm text-muted-foreground">El cliente ve el CVU y el alias al abrir el link o escanear el QR.</p>
       )}

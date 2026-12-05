@@ -226,7 +226,7 @@ describe("devolución", () => {
 });
 
 describe("cliente HTTP", () => {
-  it("token con user_id en el path, create sin Authorization, GET con Bearer", async () => {
+  it("token con user_id en el path, create y GET con Bearer", async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
@@ -241,7 +241,8 @@ describe("cliente HTTP", () => {
     expect(created.ok && created.value.cvu).toBe("0000630500000060195375");
     const create = calls.find((x) => x.url.endsWith("/payments/"))!;
     expect(create.url).toBe("https://sandbox-api.talo.com.ar/payments/");
-    expect((create.init?.headers as Record<string, string>).Authorization).toBeUndefined();
+    expect((create.init?.headers as Record<string, string>).Authorization).toBe("Bearer TL-tok");
+    expect(JSON.parse(String(create.init?.body)).user_id).toBe(USER);
 
     const got = await c.getPayment(PAY);
     expect(got.ok).toBe(true);

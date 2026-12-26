@@ -7142,3 +7142,42 @@ Uso real de `next/image`: 4 componentes (`components/brand/Logo.tsx`, `component
 ### Verificación
 
 `tests/unit/next-config-images.test.ts`; `pnpm build` acepta la config (el schema de Next 14.2.35 soporta `localPatterns`). Con `next start`: `/_next/image?url=/brand/ninja-isotype.webp` y `/images/integrations/whatsapp.webp` → 200; `/api/health`, `/tiendas/carrefour.svg` y `/brand/ninja-isotype.webp?x=1` → 400.
+
+## ADR-197: Headers de seguridad y CSP en report-only (SEC-44)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+La app no mandaba ningún header de seguridad: `next.config.mjs` no tenía `headers()`, `vercel.json` sólo configura `git.deploymentEnabled` y el middleware no toca la respuesta (sólo `/api/docs/html` manda `nosniff`). Inventario de lo que carga el navegador: Supabase (REST/Auth/Storage/Edge por https y Realtime por wss), Leaflet desde unpkg (JS + CSS) y teselas de OpenStreetMap, Google Fonts dentro de los iframes `srcdoc` de etiquetas y vista previa de emails (heredan la política del padre), logos de Cloudinary en esos emails, cotización de `dolarapi.com` desde el navegador, el puente local de terminales/hardware por `ws://127.0.0.1`, imágenes de producto y logos de negocio con cualquier URL https, y `blob:`/`data:` para fotos, PDFs y descargas. No hay SDKs de pago en el navegador (`/pagar` manda la tarjeta a la Edge propia), ni Google Identity (OAuth es redirección de Supabase), ni analytics de terceros. Embebido: ninguna ruta propia se carga en un iframe de la app salvo los `srcdoc`; display del cliente y KDS se abren con `window.open`. El catálogo público `/c/{slug}` es lo único que un negocio podría querer meter en un iframe de su web.
+
+### Decisión
+
+- `lib/security/headers.mjs` arma las entradas de `headers()` (en .mjs para que `next.config.mjs` lo importe sin compilar TS):
+  - toda la app: `Strict-Transport-Security: max-age=63072000; includeSubDomains` (sin `preload`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(self), geolocation=(self), microphone=()`;
+  - `X-Frame-Options: SAMEORIGIN` en todo menos `/c/*` (catálogo público);
+  - `Content-Security-Policy-Report-Only` (nunca enforce): `default-src 'self'`; `script-src 'self' 'unsafe-inline' https://unpkg.com`; `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com`; `img-src 'self' data: blob: https:`; `font-src 'self' data: https://fonts.gstatic.com`; `connect-src 'self'` + Supabase https/wss + `https://dolarapi.com` + `ws://127.0.0.1:*` `ws://localhost:*`; `media-src 'self' blob: data:`; `worker-src 'self' blob:`; `frame-src 'self' blob:`; `object-src 'none'`; `base-uri 'self'`; `frame-ancestors 'self'` (no en `/c/*`); `report-uri /api/client-error?kind=csp`. En previews de Vercel suma `vercel.live` (toolbar) y su wss.
+- `/api/client-error?kind=csp` recibe los reportes (`{"csp-report": …}`), los reduce con `lib/security/cspReport.ts` (ruta del documento sin query, directiva, origen+ruta de lo bloqueado y del archivo, línea, disposición; sin `script-sample`) y los deja como `event: "csp_violation"` en los logs de Vercel. Tope propio de 60/min por IP.
+- Tests `tests/unit/securityHeaders.test.ts`.
+
+### Desvío de la tarjeta: sin hashes en `script-src`
+
+La tarjeta pedía `script-src 'self'` + `sha256-` de los 3 scripts inline nuestros. No alcanza: Next 14 (App Router) mete en cada página sus propios `<script>` inline con el payload RSC (`self.__next_f.push(…)`), distintos por request, y cuando hay un hash los navegadores ignoran `'unsafe-inline'`. Cada página reportaría decenas de violaciones y la señal útil se perdería. Por eso en report-only va `'unsafe-inline'` y la CSP sirve para inventariar orígenes. Para pasar a enforce con scripts acotados hace falta **nonce por request** en el middleware (Next lo aplica a sus scripts si lo encuentra en el header), lo que vuelve dinámicas todas las páginas: tarea aparte.
+
+### Alternativas descartadas
+
+- **Headers en el middleware:** el matcher excluye estáticos y prefetch, y el middleware ya maneja sesión, webhooks y redirects; `headers()` del config cubre todo sin tocarlo.
+- **`vercel.json` `headers`:** no aplica a `next start` local ni se puede testear con el resto de la config.
+- **`img-src` sólo con los buckets:** los logos y las imágenes importadas pueden ser cualquier URL https; el reporte se llenaría de ruido sin valor de seguridad (las imágenes no ejecutan).
+- **`preload` en HSTS:** compromete el dominio y subdominios por meses; la tarjeta no lo pide.
+
+### Riesgos
+
+- `X-Frame-Options`/`frame-ancestors` rompen a quien hoy embeba alguna ruta que no sea `/c/*` en un iframe de otro origen. No encontramos ningún caso.
+- HSTS con `includeSubDomains` obliga a https en todos los subdominios de `soft.ninja` que se sirvan desde acá durante 2 años (Vercel ya sirve todo por https).
+- `Permissions-Policy` apaga el micrófono; si alguna pantalla lo empieza a usar hay que habilitarlo.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm lint`, `pnpm typecheck`, `pnpm vitest run tests/unit`, `pnpm build`; con `next start`, `curl -I` de `/login`, `/pos`, `/pagar/x`, `/c/x` y `/api/health` muestra los headers (y `/c/x` sin `X-Frame-Options`).

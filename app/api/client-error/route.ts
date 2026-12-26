@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { MAX_REPORT_BYTES, redact } from "@/lib/errors/clientError";
+import { parseCspReport } from "@/lib/security/cspReport";
 import {
   BodyTooLargeError,
   clientIp,
@@ -15,6 +16,8 @@ import {
 export const dynamic = "force-dynamic";
 
 const limiter = createIpLimiter(20, 60_000);
+// Reportes de la CSP report-only (SEC-44): un navegador puede mandar varios por página.
+const cspLimiter = createIpLimiter(60, 60_000);
 
 const schema = z
   .object({
@@ -39,8 +42,40 @@ function sameOrigin(req: NextRequest): boolean {
   }
 }
 
+// `?kind=csp`: violación de la CSP en report-only (SEC-44 · ADR-197). Queda como
+// `event: "csp_violation"` en los logs, sin query strings ni muestras de código.
+async function cspReport(req: NextRequest): Promise<NextResponse> {
+  if (!cspLimiter.hit(clientIp(req))) return new NextResponse(null, { status: 429, headers: { "Retry-After": "60" } });
+  let text: string;
+  try {
+    text = await readTextLimited(req, MAX_REPORT_BYTES);
+  } catch (e) {
+    return new NextResponse(null, { status: e instanceof BodyTooLargeError ? 413 : 400 });
+  }
+  let violation;
+  try {
+    violation = parseCspReport(JSON.parse(text));
+  } catch {
+    violation = null;
+  }
+  if (!violation) return new NextResponse(null, { status: 400 });
+  console.warn(
+    JSON.stringify({
+      level: "warn",
+      event: "csp_violation",
+      env: process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? "unknown",
+      ua: (req.headers.get("user-agent") ?? "").slice(0, 200),
+      ...violation,
+      blocked: violation.blocked ? redact(violation.blocked) : null,
+      source: violation.source ? redact(violation.source) : null,
+    }),
+  );
+  return new NextResponse(null, { status: 204 });
+}
+
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return new NextResponse(null, { status: 403 });
+  if (req.nextUrl.searchParams.get("kind") === "csp") return cspReport(req);
   if (!limiter.hit(clientIp(req))) return new NextResponse(null, { status: 429, headers: { "Retry-After": "60" } });
   let text: string;
   try {

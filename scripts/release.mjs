@@ -8,7 +8,8 @@
 //
 //   prepare --version X.Y.Z [--date YYYY-MM-DD] [--from <ref>] [--to <ref>]
 //           [--tanda <rama>] [--prod <ref>] [--remote] [--applied <archivo>]
-//           [--deployed <archivo>] [--dry-run] [--force]
+//           [--deployed <archivo>] [--title "…" --change "…"…]
+//           [--notes-file <md>] [--time HH:MM] [--dry-run] [--force]
 //     1. package.json → X.Y.Z (tiene que ser semver y mayor que la actual).
 //     2. CHANGELOG.md: corta `## [Unreleased]` en `## [X.Y.Z] - fecha` y deja
 //        un `[Unreleased]` vacío arriba.
@@ -35,6 +36,13 @@
 //     --applied   como deploy-check: versiones aplicadas (texto o el JSON de
 //                 list_migrations del MCP). --deployed: JSON de Edges
 //                 [{slug, updated_at}] (list_edge_functions del MCP).
+//
+//     4. lib/releases/history.json: título y cambios PARA EL CLIENTE
+//        (pantalla "Acerca de", PRD-64 · ADR-194). --title "…" y un
+//        --change "…" por cambio, o --notes-file <md> (`# Título` y
+//        `- cambio`); sin nada y con terminal, los pregunta. Rechaza ids de
+//        tareas, migraciones, Edge Functions y backticks. --time HH:MM
+//        (default: hora de Argentina al preparar si la fecha es hoy; si no, sin hora).
 //
 //   record --version X.Y.Z [mismas opciones que prepare]
 //     Regenera sólo docs/releases/vX.Y.Z.md (no toca package.json ni el
@@ -178,6 +186,104 @@ export function changelogSection(md, version) {
   const b = sectionBounds(md, re);
   if (!b) return null;
   return trimBody(md.slice(b.bodyStart, b.end));
+}
+
+// ---------------------------------------------------- historial del cliente
+
+// PRD-64 · ADR-194: título y cambios de cada versión, para la pantalla
+// "Acerca de". Son notas PARA EL CLIENTE: se rechazan ids de tareas/ADR,
+// migraciones, Edge Functions y código entre backticks.
+export const HISTORY_FILE = "lib/releases/history.json";
+const HH_MM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const TECH_RE = [
+  [/\b[A-Z][A-Z0-9]{1,6}-\d+[A-Za-z]?\b/, "id de tarea o ADR"],
+  [/migraci[oó]n|\.sql\b/i, "migraciones"],
+  [/edge\s*functions?|\bedges?\b/i, "Edge Functions"],
+  [/`/, "código entre backticks"],
+];
+
+/** Problema de lenguaje técnico en una nota para el cliente, o null. */
+export function technicalLeak(text) {
+  for (const [re, what] of TECH_RE) if (re.test(String(text))) return what;
+  return null;
+}
+
+/**
+ * Agrega la versión al historial (JSON de `lib/releases/history.json`) y lo
+ * devuelve ordenado de la más nueva a la más vieja. Tira si falta el título o
+ * los cambios, si la versión ya está o si alguna nota suena técnica.
+ * @param {string} text
+ * @param {{ version: string, date: string, time?: string | null, title: string, changes: string[] }} entry
+ */
+export function addReleaseNote(text, { version, date, time = null, title, changes }) {
+  if (!parseSemver(version)) throw new Error(`versión inválida: "${version}"`);
+  if (!isIsoDate(date)) throw new Error(`fecha inválida: "${date}" (AAAA-MM-DD)`);
+  if (time != null && !HH_MM_RE.test(time)) throw new Error(`hora inválida: "${time}" (HH:MM)`);
+  const t = String(title ?? "").trim();
+  if (!t) throw new Error("falta el título de la versión para el cliente (--title)");
+  const list = (changes ?? []).map((c) => String(c).trim()).filter(Boolean);
+  if (!list.length) throw new Error("faltan los cambios para el cliente (--change, uno por cambio)");
+  for (const s of [t, ...list]) {
+    const leak = technicalLeak(s);
+    if (leak) throw new Error(`la nota para el cliente tiene ${leak}: "${s}" (lenguaje de negocio, lo técnico va en docs/releases/)`);
+  }
+  const history = text.trim() ? JSON.parse(text) : [];
+  if (!Array.isArray(history)) throw new Error(`${HISTORY_FILE} tiene que ser una lista`);
+  if (history.some((h) => h.version === version)) throw new Error(`el historial ya tiene la versión ${version}`);
+  history.push({ version, date, time, title: t, changes: list });
+  history.sort((a, b) => compareSemver(b.version, a.version));
+  return `${JSON.stringify(history, null, 2)}\n`;
+}
+
+/**
+ * Notas desde un archivo: la primera línea `# Título` y cada `- cambio`.
+ * @returns {{ title: string, changes: string[] }}
+ */
+export function parseNotesFile(md) {
+  let title = "";
+  const changes = [];
+  for (const line of String(md).split(/\r?\n/)) {
+    const h = /^#\s+(.+)$/.exec(line.trim());
+    const b = /^[-*]\s+(.+)$/.exec(line.trim());
+    if (h && !title) title = h[1].trim();
+    else if (b) changes.push(b[1].trim());
+  }
+  return { title, changes };
+}
+
+/** Hora local de Argentina (HH:MM). */
+export function localTime(d = new Date(), timeZone = "America/Argentina/Buenos_Aires") {
+  return new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+}
+
+/** Pregunta título y cambios por consola (sólo con TTY). */
+async function askReleaseNote(version) {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log(`Notas de la v${version} PARA EL CLIENTE (lenguaje de negocio, sin ids de tareas, migraciones ni Edge Functions).`);
+    const title = (await rl.question("Título: ")).trim();
+    const changes = [];
+    for (;;) {
+      const c = (await rl.question(`Cambio ${changes.length + 1} (Enter vacío para terminar): `)).trim();
+      if (!c) break;
+      changes.push(c);
+    }
+    return { title, changes };
+  } finally {
+    rl.close();
+  }
+}
+
+/** Título y cambios de --title/--change, --notes-file o, con TTY, preguntando. */
+async function releaseNoteInput(opts, version) {
+  if (opts.notesFile) return parseNotesFile(readFileSync(String(opts.notesFile), "utf8"));
+  const changes = [opts.change ?? []].flat().filter((c) => typeof c === "string");
+  if (opts.title || changes.length) return { title: String(opts.title ?? ""), changes };
+  // --dry-run sólo muestra el registro: sin notas no pregunta ni valida.
+  if (opts.dryRun) return null;
+  if (process.stdin.isTTY) return askReleaseNote(version);
+  throw new Error('faltan las notas para el cliente: --title "…" --change "…" [--change "…"] o --notes-file <archivo>');
 }
 
 // ---------------------------------------------------------------- commits
@@ -624,9 +730,12 @@ function parseArgs(argv) {
     if (!a.startsWith("--")) continue;
     const eq = a.indexOf("=");
     const key = (eq > 0 ? a.slice(2, eq) : a.slice(2)).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    if (eq > 0) opts[key] = a.slice(eq + 1);
-    else if (rest[i + 1] && !String(rest[i + 1]).startsWith("--")) opts[key] = rest[++i];
-    else opts[key] = true;
+    let val;
+    if (eq > 0) val = a.slice(eq + 1);
+    else if (rest[i + 1] && !String(rest[i + 1]).startsWith("--")) val = rest[++i];
+    else val = true;
+    // Repetida (--change "…" --change "…") → lista.
+    opts[key] = key in opts ? [opts[key]].flat().concat(val) : val;
   }
   return { cmd, opts };
 }
@@ -654,7 +763,7 @@ export async function main(argv, root) {
     process.stdout.write(releaseNotes(body, { record: existsSync(path.join(root, record)) ? record : null, changelogUrl }));
     return;
   }
-  const usage = "uso: release.mjs prepare --version X.Y.Z [--date AAAA-MM-DD] [--from ref] [--to ref] | record --version X.Y.Z [--from ref] [--to ref] | notes --version X.Y.Z";
+  const usage = "uso: release.mjs prepare --version X.Y.Z --title '…' --change '…' [--change '…'] [--notes-file md] [--date AAAA-MM-DD] [--from ref] [--to ref] | record --version X.Y.Z [--from ref] [--to ref] | notes --version X.Y.Z";
   if (cmd !== "prepare" && cmd !== "record") throw new Error(usage);
   const version = String(opts.version ?? "");
   if (!parseSemver(version)) throw new Error(`versión inválida: "${version}" (formato X.Y.Z)`);
@@ -664,10 +773,17 @@ export async function main(argv, root) {
   let date = String(opts.date ?? today());
   let nextPkg = null;
   let nextChangelog = null;
+  let nextHistory = null;
+  const historyPath = path.join(root, ...HISTORY_FILE.split("/"));
   if (cmd === "prepare") {
     nextPkg = bumpPackageJson(readFileSync(path.join(root, "package.json"), "utf8"), version);
     nextChangelog = cutChangelog(changelog, version, date);
     if (existsSync(recordPath) && !opts.force) throw new Error(`ya existe ${recordRel} (--force para regenerarlo)`);
+    // Historial para el cliente (pantalla "Acerca de", PRD-64). La hora es la
+    // de Argentina al preparar la versión si es para hoy (o --time HH:MM).
+    const note = await releaseNoteInput(opts, version);
+    const time = typeof opts.time === "string" ? opts.time : date === today() ? localTime() : null;
+    if (note) nextHistory = addReleaseNote(existsSync(historyPath) ? readFileSync(historyPath, "utf8") : "", { version, date, time, ...note });
   } else {
     // record: regenera sólo el registro (p. ej. después del deploy con --remote
     // para completar "aplicada"/"desplegada"). La fecha sale del CHANGELOG.
@@ -683,10 +799,11 @@ export async function main(argv, root) {
   }
   if (nextPkg) writeFileSync(path.join(root, "package.json"), nextPkg);
   if (nextChangelog) writeFileSync(changelogPath, nextChangelog);
+  if (nextHistory) writeFileSync(historyPath, nextHistory);
   mkdirSync(path.dirname(recordPath), { recursive: true });
   writeFileSync(recordPath, record);
   const n = (k) => rel.blocks.reduce((s, b) => s + b[k].length, 0);
-  console.log(`v${version} (${date}): ${cmd === "prepare" ? "package.json, CHANGELOG.md y " : ""}${recordRel}`);
+  console.log(`v${version} (${date}): ${cmd === "prepare" ? `package.json, CHANGELOG.md, ${HISTORY_FILE} y ` : ""}${recordRel}`);
   console.log(`  ${rel.blocks.length} bloques · ${n("prs")} PRs · ${n("migrations")} migraciones · ${n("functions")} Edge Functions`);
 }
 

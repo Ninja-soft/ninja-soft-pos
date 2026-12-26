@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Pantalla Acerca de con historial de versiones (PRD-64 · ADR-194).** Desde el menú del usuario (POS, panel del dueño y panel interno): logo, versión grande con el ambiente, tabla *Sistema* (versión, compilación = commit del build como en `/api/health`, publicada en hora de Argentina, dirección, ambiente, usuario, negocio / sucursal) y el *Historial de versiones* en línea de tiempo, con la actual abierta y la marca "VERSIÓN ACTUAL" y las anteriores colapsadas (título, fecha y "N cambios"). Las notas son para el cliente y viven en `lib/releases/history.json`: `pnpm release:prepare` ahora pide título y cambios (`--title`, `--change` repetible, `--notes-file` o preguntando en la terminal) y rechaza ids de tareas, migraciones, Edge Functions y backticks. Cargadas `0.1.0` y `0.2.0`. El staff NinjaSoft ve además el link al registro técnico `docs/releases/vX.Y.Z.md`. Función BASE (siempre visible, sin tablas ni migración ni feature de plan).
+
 ---
 
 ## [0.2.0] - 2026-11-18

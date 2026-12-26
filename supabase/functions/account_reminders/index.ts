@@ -25,6 +25,7 @@ import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supa
 // @ts-ignore tipos de nodemailer no resuelven en Deno; mismo patrón que send_receipt_email.
 import nodemailer from "npm:nodemailer@6.9.16";
 import { sendViaNinja } from "../_shared/ninjaEmail.ts";
+import { checkTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -399,14 +400,12 @@ async function runManual(admin: SupabaseClient, req: Request, url: string, anonK
     .eq("id", customerId)
     .maybeSingle();
   if (!cust) return json({ error: "customer_not_found" }, 404);
-  const { data: member } = await admin
-    .from("tenant_users")
-    .select("role")
-    .eq("tenant_id", cust.tenant_id)
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .maybeSingle();
-  if (!member || member.role === "viewer") return json({ error: "forbidden" }, 403);
+  // SEC-27b: miembro activo (no suspendido) del negocio del cliente; viewer no.
+  const member = await checkTenantMember(admin, user, cust.tenant_id, {
+    respond: json,
+    roles: ["owner", "manager", "cashier"],
+  });
+  if (member instanceof Response) return member;
   const { data: allowed } = await admin.rpc("tenant_has_feature_for", {
     p_tenant: cust.tenant_id,
     p_key: "cuenta_corriente",

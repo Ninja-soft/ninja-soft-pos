@@ -35,7 +35,7 @@
 // (el plugin oficial tampoco los manda).
 // Gating real de plan: tenant_has_feature_for(tenant,'modo') en create.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { edgeTimer } from "../_shared/timing.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, loadProviderSecret } from "../_shared/paymentSecrets.ts";
 
@@ -69,42 +69,30 @@ Deno.serve(async (req: Request) => {
     });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  // Auth y body en paralelo.
-  const [{ data: { user }, error }, body] = await Promise.all([
-    userClient.auth.getUser(),
+  // Auth y body en paralelo. SEC-27b: getUser + claim con el helper
+  // (401 / 400 no_tenant).
+  const [session, body] = await Promise.all([
+    authenticateTenantUser(req, { respond: json }),
     req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
   ]);
   timer.mark("auth");
-  if (error || !user) return json({ error: "unauthorized" }, 401);
-  const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)
-    ?.current_tenant_id;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  if (session instanceof Response) return session;
   if (!body) return json({ error: "invalid_json" }, 400);
   const b: Record<string, unknown> = body;
   const action = String(b.action ?? "create");
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
+  // SEC-27b: miembro activo ANTES de leer la credencial (antes iba en la misma
+  // ronda y un no-miembro disparaba la lectura de secretos ajenos).
+  const member = await requireTenantMember(session, { respond: json });
+  timer.mark("member");
+  if (member instanceof Response) return member;
+  const { tenantId, admin } = member;
 
-  // Una sola ronda: miembro activo, credenciales, ambiente y plan.
+  // Una sola ronda: credenciales, ambiente y plan.
   // Credenciales del comercio: acepta las keys nuevas (username/password, el
   // esquema real de MODO) y las históricas (client_id/client_secret) para no
   // romper conexiones guardadas antes de validar el dialecto.
-  const [{ data: mem }, secretRow, { data: methodRow }, allowedCreate] = await Promise.all([
-    admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle(),
+  const [secretRow, { data: methodRow }, allowedCreate] = await Promise.all([
     // ADR-057: al crear, la credencial de la sucursal del POS (si tiene); sobre
     // un intent, la misma con la que se creó.
     action === "create"
@@ -125,7 +113,6 @@ Deno.serve(async (req: Request) => {
       : Promise.resolve(true),
   ]);
   timer.mark("prechecks");
-  if (!mem) return json({ error: "forbidden" }, 403);
   const sec = (secretRow?.secrets ?? {}) as {
     username?: string;
     password?: string;

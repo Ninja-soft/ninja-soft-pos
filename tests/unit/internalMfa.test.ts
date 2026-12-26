@@ -30,7 +30,7 @@ const STAFF_EDGES = [
   "ai_assistant",
   "arca_padron",
   "arca_wsfe",
-  "catalog_purchase_checkout",
+  // catalog_purchase_checkout salió en SEC-27b: ya no tiene rama de staff.
   "catalog_sync",
   "internal_create_tenant",
   "internal_impersonate",

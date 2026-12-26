@@ -4,11 +4,14 @@
 // COMPRE un catálogo de Tiendita. A diferencia de la suscripción (preapproval
 // recurrente), esto es un cobro único por el price_ars del catálogo.
 //
-// Quién puede invocarla:
-//   • El DUEÑO del tenant (self-service): usa SIEMPRE su current_tenant_id y se
-//     verifica que sea owner activo. Paga la compra desde la sección Tiendita.
-//   • Staff interno: puede pasar tenant_id en el body (comprar a nombre de un
-//     tenant desde herramientas internas).
+// Quién puede invocarla: sólo el DUEÑO del tenant (self-service), con SIEMPRE
+// su current_tenant_id y owner activo (requireTenantMember, SEC-27). Paga la
+// compra desde la sección Tiendita.
+// SEC-27b: el tenant ya no se toma del body. Antes el staff interno podía pasar
+// tenant_id (nadie lo usaba: el front nunca lo manda); ahora un tenant_id en el
+// body distinto del de la sesión → 403 forbidden. Sin bypass de staff: el staff
+// que no es owner del negocio de su sesión recibe 403, como en el resto de las
+// Edges con requireTenantMember.
 //
 // El cobro lo recibe NinjaSoft (platform_secrets.mercadopago.access_token). Se
 // registra un catalog_payment_intents (pending) cuyo id viaja como
@@ -17,8 +20,8 @@
 //
 // verify_jwt = true (se setea al desplegar).
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
-import { staffMfaRejection } from "../_shared/internalMfa.ts";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
+import { bodyTenantMismatch } from "../_shared/tenantMember.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -49,29 +52,12 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  const {
-    data: { user },
-    error: authError,
-  } = await userClient.auth.getUser();
-  if (authError || !user) return fail("unauthorized", 401, authError?.message);
-
-  const meta = (user.app_metadata ?? {}) as {
-    is_internal?: boolean;
-    current_tenant_id?: string;
-  };
-  // MFA del staff (SEC-23): con el flag prendido, el staff aal1 se trata como
-  // un usuario común (camino del dueño), igual que is_internal() en la base.
-  const isInternal =
-    meta.is_internal === true &&
-    (await staffMfaRejection(userClient, req.headers.get("Authorization"))) === null;
+  // SEC-27: getUser + claim current_tenant_id. Sin claim conserva el código
+  // de antes (missing_tenant).
+  const respond = (body: Record<string, unknown>, status: number, failure: string) =>
+    fail(failure === "no_tenant" ? "missing_tenant" : String(body.error), status);
+  const session = await authenticateTenantUser(req, { respond });
+  if (session instanceof Response) return session;
 
   let b: Record<string, unknown>;
   try {
@@ -83,28 +69,15 @@ Deno.serve(async (req: Request) => {
   if (!catalogId) return fail("missing_catalog", 400);
   const backUrl = String(b.back_url ?? "").trim();
 
-  // Tenant: staff puede pasar tenant_id; el dueño usa SIEMPRE su current_tenant_id.
-  const tenantId = isInternal
-    ? String(b.tenant_id ?? meta.current_tenant_id ?? "").trim()
-    : String(meta.current_tenant_id ?? "").trim();
-  if (!tenantId) return fail("missing_tenant", 400, { isInternal });
+  // SEC-27b: el tenant sale SIEMPRE de la sesión; un tenant_id distinto en el
+  // body no se usa: se rechaza.
+  if (bodyTenantMismatch(b, session.tenantId)) return fail("forbidden", 403, { body_tenant: true });
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-
-  // Autorización del path dueño: owner activo del tenant.
-  if (!isInternal) {
-    const { data: mem, error: memErr } = await admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-    if (memErr) return fail("membership_lookup_failed", 400, memErr as PgError);
-    if (!mem || mem.role !== "owner") {
-      return fail("forbidden", 403, { role: mem?.role ?? null });
-    }
-  }
+  // Autorización: owner activo (no suspendido) del tenant de la sesión.
+  const member = await requireTenantMember(session, { respond, roles: ["owner"] });
+  if (member instanceof Response) return member;
+  const { tenantId, admin, user } = member;
+  const url = Deno.env.get("SUPABASE_URL")!;
 
   // Catálogo: tiene que existir, estar activo y tener precio > 0 (los gratis se
   // bonifican desde internal, no se compran).
@@ -248,7 +221,7 @@ Deno.serve(async (req: Request) => {
       catalog_id: catalogId,
       preference_id: pref.id,
       amount,
-      via: isInternal ? "staff" : "owner",
+      via: "owner",
     },
   });
 

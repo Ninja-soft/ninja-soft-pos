@@ -17,6 +17,10 @@
 //       …parseo del body…
 //       const auth = await requireTenantMember(session, { respond: json });
 //       if (auth instanceof Response) return auth;          // 403 forbidden
+//   • Sólo la membresía (SEC-27b), si la Edge ya tiene user + tenant y otro
+//     camino (staff) que no pasa por el claim:
+//       const m = await checkTenantMember(admin, user, tenantId, { respond: json, roles: ["owner"] });
+//       if (m instanceof Response) return m;
 //
 // Respuestas por defecto (las mismas que las Edges inline):
 //   401 { error: "unauthorized" } · 400 { error: "no_tenant" } · 403 { error: "forbidden" }
@@ -90,6 +94,28 @@ export async function authenticateTenantUser(
 }
 
 /**
+ * SEC-27b: sólo el paso 3 (membresía), para las Edges que ya resolvieron el
+ * usuario y el tenant por su cuenta porque tienen OTRO camino además del
+ * miembro (p. ej. el staff interno con MFA de mp_subscription_*, o el ping de
+ * staff de ai_assistant que no necesita negocio). `admin` tiene que ser el
+ * cliente service_role (RLS no puede ocultar la fila de tenant_users).
+ * Devuelve `{ role }` o la Response 403 lista para retornar.
+ */
+export async function checkTenantMember(
+  admin: SupabaseClient,
+  user: User,
+  tenantId: string,
+  opts: TenantMemberOptions = {},
+): Promise<{ role: string } | Response> {
+  const res = await membershipOutcome(admin as unknown as MembershipDb, user, tenantId, { roles: opts.roles });
+  if (!res.ok) {
+    console.warn("[tenantAuth] forbidden", res.reason);
+    return deny(res.failure, opts);
+  }
+  return { role: res.role };
+}
+
+/**
  * Valida que el usuario sea miembro activo (no suspendido) del tenant de su
  * JWT. Con un Request hace todo; con una TenantSession sólo la membresía.
  * Devuelve el miembro o la Response 401 / 400 / 403 lista para retornar.
@@ -100,13 +126,8 @@ export async function requireTenantMember(
 ): Promise<TenantMember | Response> {
   const session = reqOrSession instanceof Request ? await authenticateTenantUser(reqOrSession, opts) : reqOrSession;
   if (session instanceof Response) return session;
-  const res = await membershipOutcome(session.admin as unknown as MembershipDb, session.user, session.tenantId, {
-    roles: opts.roles,
-  });
-  if (!res.ok) {
-    console.warn("[tenantAuth] forbidden", res.reason);
-    return deny(res.failure, opts);
-  }
+  const res = await checkTenantMember(session.admin, session.user, session.tenantId, opts);
+  if (res instanceof Response) return res;
   const { user, tenantId, userClient, admin } = session;
   return { user, tenantId, userClient, admin, role: res.role };
 }

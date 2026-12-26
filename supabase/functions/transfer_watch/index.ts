@@ -25,7 +25,7 @@
 // aplicación: la detección es por consulta (el POS sondea cada pocos
 // segundos mientras espera). Todo queda en audit_logs.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { MP_API, mpHeaders, tenantMpCredential } from "../_shared/mpAuth.ts";
 import { isIncomingTransfer, pairTransfer, transferInfo, type TransferInfo, type WatchLite } from "../_shared/mpTransfers.ts";
 
@@ -165,20 +165,9 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  const {
-    data: { user },
-    error: authErr,
-  } = await userClient.auth.getUser();
-  if (authErr || !user) return json({ error: "unauthorized" }, 401);
-  const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)?.current_tenant_id;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
+  const session = await authenticateTenantUser(req, { respond: json });
+  if (session instanceof Response) return session;
 
   let b: Record<string, unknown>;
   try {
@@ -186,15 +175,10 @@ Deno.serve(async (req: Request) => {
   } catch {
     return json({ error: "invalid_json" }, 400);
   }
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { data: mem } = await admin
-    .from("tenant_users")
-    .select("role")
-    .eq("tenant_id", tenantId)
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .maybeSingle();
-  if (!mem) return json({ error: "forbidden" }, 403);
+  // Miembro activo (no suspendido) del tenant de la sesión: 403 si no.
+  const mem = await requireTenantMember(session, { respond: json });
+  if (mem instanceof Response) return mem;
+  const { user, tenantId, admin } = mem;
 
   const action = String(b.action ?? "");
   const featureOk = async () => {

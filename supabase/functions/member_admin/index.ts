@@ -11,7 +11,7 @@
 // encargado en los roles de sistema) en el tenant del JWT.
 // service_role solo vive acá. Todo se audita.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { userHasCapability } from "../_shared/capabilities.ts";
 
 const cors = {
@@ -42,24 +42,9 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-  const authHeader = req.headers.get("Authorization") ?? "";
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: authHeader } },
-    auth: { persistSession: false },
-  });
-
-  const {
-    data: { user },
-    error: userErr,
-  } = await userClient.auth.getUser();
-  if (userErr || !user) return json({ error: "unauthorized" }, 401);
-  const tenantId = (user.app_metadata ?? {}).current_tenant_id as
-    | string
-    | undefined;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
+  const session = await authenticateTenantUser(req, { respond: json });
+  if (session instanceof Response) return session;
 
   let body: Record<string, unknown>;
   try {
@@ -69,19 +54,15 @@ Deno.serve(async (req: Request) => {
   }
   const action = String(body.action ?? "");
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { data: caller } = await admin
-    .from("tenant_users")
-    .select("role")
-    .eq("tenant_id", tenantId)
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .maybeSingle();
+  // Miembro activo (no suspendido) del tenant de la sesión: 403 si no (antes
+  // cada rama devolvía el mismo 403 sin fila en tenant_users).
+  const caller = await requireTenantMember(session, { respond: json });
+  if (caller instanceof Response) return caller;
+  const { user, tenantId, admin } = caller;
   // Mi perfil: cualquier miembro activo edita SU nombre y SU foto (no hace
   // falta team.manage). Se había perdido al redesplegar (14/10): el modal
   // "Mi perfil" fallaba con "No se pudo guardar".
   if (action === "update_my_profile") {
-    if (!caller) return json({ error: "forbidden" }, 403);
     const patch: Record<string, unknown> = {};
     if (body.display_name !== undefined) patch.display_name = clip(body.display_name, 80) || null;
     if (body.avatar !== undefined) patch.avatar = clip(body.avatar, 600) || null;
@@ -109,7 +90,6 @@ Deno.serve(async (req: Request) => {
   // ADR-138: gestionar personal es la capacidad team.manage (dueño y
   // encargado en los roles de sistema). La jerarquía sigue por nivel.
   if (
-    !caller ||
     !(await userHasCapability(admin, tenantId, user.id, "team.manage", ["owner", "manager"], caller.role))
   ) {
     return json({ error: "forbidden" }, 403);

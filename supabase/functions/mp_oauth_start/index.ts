@@ -4,7 +4,7 @@
 // autorización de MP. El client_id/redirect_uri salen de platform_secrets
 // (cuenta de app de NinjaSoft), no de env, para poder editarlos desde internal.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { requireTenantMember } from "../_shared/tenantAuth.ts";
 import { isScopeUuid, oauthStateFor, scopeErrorStatus } from "../_shared/paymentSecrets.ts";
 
 const cors = {
@@ -23,37 +23,11 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  const {
-    data: { user },
-    error,
-  } = await userClient.auth.getUser();
-  if (error || !user) return json({ error: "unauthorized" }, 401);
-
-  const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)
-    ?.current_tenant_id;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
-
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-
-  // Guard: owner/manager activo del tenant.
-  const { data: mem } = await admin
-    .from("tenant_users")
-    .select("role")
-    .eq("tenant_id", tenantId)
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .maybeSingle();
-  if (!mem || !["owner", "manager"].includes(mem.role as string)) {
-    return json({ error: "forbidden" }, 403);
-  }
+  // SEC-27b: owner/manager activo (no suspendido) del tenant de la sesión
+  // (401 unauthorized / 400 no_tenant / 403 forbidden, como antes).
+  const member = await requireTenantMember(req, { respond: json, roles: ["owner", "manager"] });
+  if (member instanceof Response) return member;
+  const { user, tenantId, admin } = member;
 
   // ADR-057: cuenta de Mercado Pago propia de una sucursal (opcional).
   const body = (await req.json().catch(() => null)) as { store_id?: unknown } | null;

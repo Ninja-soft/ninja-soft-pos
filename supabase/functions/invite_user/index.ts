@@ -11,7 +11,7 @@
 //      que invita y la feature multi_sucursal, y audita). Sin `store_ids` el
 //      body viejo funciona igual.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { userHasCapability } from "../_shared/capabilities.ts";
 
 const cors = {
@@ -34,24 +34,9 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-  const authHeader = req.headers.get("Authorization") ?? "";
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: authHeader } },
-    auth: { persistSession: false },
-  });
-
-  const {
-    data: { user },
-    error: userErr,
-  } = await userClient.auth.getUser();
-  if (userErr || !user) return json({ error: "unauthorized" }, 401);
-  const tenantId = (user.app_metadata ?? {}).current_tenant_id as
-    | string
-    | undefined;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
+  const session = await authenticateTenantUser(req, { respond: json });
+  if (session instanceof Response) return session;
 
   let body: {
     email?: string;
@@ -83,18 +68,13 @@ Deno.serve(async (req: Request) => {
     return json({ error: "invalid_role" }, 400);
   }
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { data: caller } = await admin
-    .from("tenant_users")
-    .select("role")
-    .eq("tenant_id", tenantId)
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .maybeSingle();
+  // Miembro activo (no suspendido) del tenant de la sesión: 403 si no.
+  const caller = await requireTenantMember(session, { respond: json });
+  if (caller instanceof Response) return caller;
+  const { user, tenantId, admin } = caller;
   // ADR-138: gestionar personal es la capacidad team.manage (dueño y
   // encargado en los roles de sistema). La jerarquía sigue por nivel.
   if (
-    !caller ||
     !(await userHasCapability(admin, tenantId, user.id, "team.manage", ["owner", "manager"], caller.role))
   ) {
     return json({ error: "forbidden" }, 403);

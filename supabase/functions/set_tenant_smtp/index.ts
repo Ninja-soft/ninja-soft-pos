@@ -10,7 +10,7 @@
 // puede volver a ella. La prueba sale por el dominio de NinjaSoft y cuenta en
 // el cupo del mes.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 // @ts-ignore tipos de nodemailer no resuelven en Deno; el archivo está excluido del tsconfig.
 import nodemailer from "npm:nodemailer@6.9.16";
 import { NinjaEmailError, sendViaNinja } from "../_shared/ninjaEmail.ts";
@@ -84,23 +84,9 @@ Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
   try {
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  const {
-    data: { user },
-    error,
-  } = await userClient.auth.getUser();
-  if (error || !user) return json({ error: "unauthorized" }, 401);
-
-  const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)
-    ?.current_tenant_id;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
+  const session = await authenticateTenantUser(req, { respond: json });
+  if (session instanceof Response) return session;
 
   let b: Record<string, unknown>;
   try {
@@ -109,19 +95,10 @@ Deno.serve(async (req: Request) => {
     return json({ error: "invalid_json" }, 400);
   }
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-
-  // Guard: owner/manager activo del tenant.
-  const { data: mem } = await admin
-    .from("tenant_users")
-    .select("role")
-    .eq("tenant_id", tenantId)
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .maybeSingle();
-  if (!mem || !["owner", "manager"].includes(mem.role as string)) {
-    return json({ error: "forbidden" }, 403);
-  }
+  // Guard: owner/manager activo (no suspendido) del tenant de la sesión.
+  const member = await requireTenantMember(session, { respond: json, roles: ["owner", "manager"] });
+  if (member instanceof Response) return member;
+  const { user, tenantId, admin } = member;
 
   const port = Number(b.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {

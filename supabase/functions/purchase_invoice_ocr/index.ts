@@ -22,7 +22,7 @@
 //   • El JSON del modelo se valida estricto (_shared/purchaseInvoiceOcr.ts);
 //     lo que no valida queda en null con un aviso.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { userHasCapability } from "../_shared/capabilities.ts";
 import {
   DEFAULT_CLAUDE_OCR_MODEL,
@@ -93,20 +93,10 @@ Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
   try {
-    const url = Deno.env.get("SUPABASE_URL")!;
-    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-    const userClient = createClient(url, anonKey, {
-      global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-      auth: { persistSession: false },
-    });
-    const {
-      data: { user },
-    } = await userClient.auth.getUser();
-    if (!user) return json({ error: "unauthorized" }, 401);
-    const tenantId = String((user.app_metadata as { current_tenant_id?: string } | null)?.current_tenant_id ?? "");
-    if (!UUID_RE.test(tenantId)) return json({ error: "no_tenant" }, 400);
+    // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
+    const session = await authenticateTenantUser(req, { respond: json });
+    if (session instanceof Response) return session;
+    if (!UUID_RE.test(session.tenantId)) return json({ error: "no_tenant" }, 400);
 
     let body: Record<string, unknown>;
     try {
@@ -115,17 +105,11 @@ Deno.serve(async (req: Request) => {
       return json({ error: "invalid_json" }, 400);
     }
 
-    const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-
-    const { data: member } = await admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-    if (!member) return json({ error: "forbidden" }, 403);
-    const role = (member as { role?: string }).role ?? null;
+    // Miembro activo (no suspendido) del tenant de la sesión: 403 si no.
+    const member = await requireTenantMember(session, { respond: json });
+    if (member instanceof Response) return member;
+    const { user, tenantId, admin } = member;
+    const role = member.role || null;
 
     const [{ data: cfgRow }, compras, addon, canWrite] = await Promise.all([
       admin.from("platform_secrets").select("secrets").eq("key", "ai_config").maybeSingle(),

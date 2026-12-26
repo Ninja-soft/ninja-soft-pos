@@ -30,6 +30,7 @@
 // =============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
+import { checkTenantMember } from "../_shared/tenantAuth.ts";
 import { debitStartDate } from "../_shared/billing/mpAmount.ts";
 
 const cors = {
@@ -143,19 +144,15 @@ Deno.serve(async (req: Request) => {
     return fail("forbidden", 403, { internal_level: internalLevel || null });
   }
 
-  // Autorización del path dueño: debe ser owner activo del tenant.
+  // Autorización del path dueño: owner activo (no suspendido) del tenant de su
+  // sesión (SEC-27b: checkTenantMember; un error de lectura ahora es 403,
+  // falla cerrado).
   if (!isInternal) {
-    const { data: mem, error: memErr } = await admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-    if (memErr) return fail("membership_lookup_failed", 400, memErr as PgError);
-    if (!mem || mem.role !== "owner") {
-      return fail("forbidden", 403, { role: mem?.role ?? null });
-    }
+    const owner = await checkTenantMember(admin, user, tenantId, {
+      respond: (body, status) => fail(String(body.error), status, { path: "owner" }),
+      roles: ["owner"],
+    });
+    if (owner instanceof Response) return owner;
   }
 
   // F20-8 (ADR-120): un negocio en cuenta corriente, manual o exento no genera

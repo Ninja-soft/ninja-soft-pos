@@ -1,0 +1,17 @@
+{
+  "_doc": "RPC internal_* VOLATILE que tienen insert/update/delete en el cuerpo y no escriben auditoría (audit_logs, write_audit_log(, *_audit(). Sólo se aceptan si todo lo que escriben son tablas temporales creadas en el mismo cuerpo: tests/unit/internalRpcAudit.test.ts lo verifica (SEC-42). Cada excepción lleva motivo.",
+  "functions": [
+    {
+      "name": "internal_billing_kpis",
+      "reason": "Lectura de KPIs de cobranza: sólo inserta en tablas temporales (_kpi_*) para armar la serie; no modifica datos."
+    },
+    {
+      "name": "internal_billing_overview",
+      "reason": "Lectura del resumen de cobranza: sólo inserta en tablas temporales (_po_*) para calcular; no modifica datos."
+    },
+    {
+      "name": "internal_billing_portfolio",
+      "reason": "Lectura de la cartera de cobranza: sólo inserta en tablas temporales (_pf_*) para calcular; no modifica datos."
+    }
+  ]
+}

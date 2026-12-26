@@ -21,7 +21,7 @@ const nextConfig = {
     dangerouslyAllowSVG: false,
     formats: ["image/webp"],
   },
-  // SEC-44 / ADR-197: HSTS, nosniff, Referrer-Policy, Permissions-Policy, X-Frame-Options
+  // SEC-44 / ADR-198: HSTS, nosniff, Referrer-Policy, Permissions-Policy, X-Frame-Options
   // (salvo el catálogo público embebible) y CSP sólo en report-only. Detalle en
   // lib/security/headers.mjs.
   async headers() {

@@ -3,7 +3,7 @@ import nextConfig from "../../next.config.mjs";
 import { buildCsp, securityHeaders, supabaseOrigins } from "../../lib/security/headers.mjs";
 import { parseCspReport, stripUrl } from "@/lib/security/cspReport";
 
-// SEC-44 / ADR-197: headers de seguridad y CSP sólo en report-only.
+// SEC-44 / ADR-198: headers de seguridad y CSP sólo en report-only.
 type Entry = { source: string; headers: { key: string; value: string }[] };
 const SUPA = "https://abc123.supabase.co";
 

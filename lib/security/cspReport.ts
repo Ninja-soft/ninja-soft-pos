@@ -1,4 +1,4 @@
-// Reportes de la CSP en report-only (SEC-44 · ADR-197). El navegador los manda a
+// Reportes de la CSP en report-only (SEC-44 · ADR-198). El navegador los manda a
 // `/api/client-error?kind=csp` con el formato de `report-uri` ({"csp-report": {...}}).
 // Se reducen a lo necesario para ajustar la política: nada de query strings (pueden
 // llevar tokens, p. ej. /pagar o /presupuesto) ni muestras de código.

@@ -5,3 +5,7 @@
 - `tests/integration/grants-parity.test.ts` compara la base local de CI contra el esperado y muestra el diff (tabla, rol, privilegio). Informativo hasta SEC-07; con `GRANTS_PARITY_STRICT=1` falla ante cualquier diferencia.
 
 Codificación de privilegios de tablas: `s` SELECT, `i` INSERT, `u` UPDATE, `d` DELETE.
+
+# Auditoría de RPC internas
+
+- `internal-audit-allowlist.json`: RPC `internal_*` VOLATILE que escriben sin auditar porque sólo tocan tablas temporales (son de lectura). `tests/unit/internalRpcAudit.test.ts` (SEC-42) lee la última definición de cada `internal_*` en `supabase/migrations/` y falla si una escribe (`insert`/`update`/`delete`/`merge`) sin referenciar `audit_logs`, `write_audit_log(` o un `*_audit(`. Corre en el job `quality`, sin base.

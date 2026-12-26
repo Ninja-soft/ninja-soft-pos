@@ -7105,3 +7105,40 @@ Desde ADR-193 cada deploy corta una versión y deja su registro técnico (`docs/
 ### Verificación
 
 `tests/unit/cardAttempts.test.ts` (límites, espejo de la lista de la migración, mapeo de resultados de Getnet y Payway, hash de IP, lectura de la RPC, respuesta 429 y copy) y `tests/integration/rls-card-attempts.test.ts` (sin EXECUTE para anon / authenticated, bloqueo por cobro con una sola auditoría, lo que no cuenta, tope por IP entre cobros, argumentos inválidos).
+
+---
+
+## ADR-196: Optimizador de imágenes de Next acotado a los estáticos propios hasta migrar a Next 15 (OPS-56)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+`pnpm audit --prod` deja 3 críticas de `next@14.2.35` sin parche en la línea 14: RCE en el optimizador de imágenes al decodificar AVIF (GHSA-2xp9-vwfh-vxw4, `libheif` vía `sharp`, parche 15.5.24), RCE con SVG (GHSA-2464-fhr4-w9xw, upstream de `sharp` en glibc Linux, parche 15.5.28) y RCE en servidores con filesystem Windows (GHSA-p293-qw3h-jr36, parche 15.5.24). Sin `images` en `next.config.mjs`, `localPatterns` queda indefinido y `/_next/image?url=/…` acepta **cualquier ruta local**, incluidas las de la app: si una ruta devolviera bytes controlados por un tercero, llegarían al decodificador. No hay `remotePatterns` ni `domains`. En Vercel el endpoint lo atiende la infraestructura de imágenes de Vercel (no el `sharp` de la función), pero no hay un comunicado de Vercel que confirme si está afectada o parchada: no lo damos por cerrado.
+
+Uso real de `next/image`: 4 componentes (`components/brand/Logo.tsx`, `components/ai/AssistantMark.tsx`, `components/account/shared.tsx`, `components/ui/IntegrationLogo.tsx`), todos con rutas fijas de `public/brand` y `public/images`, sin imports estáticos ni imágenes remotas. Ningún AVIF en el repo; los `.svg` los sirve `next/image` sin optimizar porque `dangerouslyAllowSVG` es `false`.
+
+### Decisión
+
+- `images.localPatterns = [{ pathname: "/brand/**", search: "" }, { pathname: "/images/**", search: "" }]`: el optimizador sólo procesa estáticos versionados en el repo. Cualquier otra ruta responde 400 sin tocar `sharp`.
+- Explícitos (son los defaults, para que no se aflojen sin pasar por este ADR): `remotePatterns: []`, `dangerouslyAllowSVG: false`, `formats: ["image/webp"]` (sin salida AVIF).
+- Test `tests/unit/next-config-images.test.ts`: la config y que no haya AVIF/HEIC/HEIF en esas carpetas.
+- GHSA-p293 no aplica: producción es Vercel (Linux). No exponer `pnpm start` en Windows a la red.
+- La solución real es migrar a Next 15.5 (≥ 15.5.28): plan y estimación (2,5–3 días) en `docs/workflows/next15-migration.md`, en un PR propio.
+
+### Alternativas descartadas
+
+- **`images.unoptimized: true`:** cierra todo, pero sirve los wordmarks de 1134 px a tamaño original en cada pantalla (peor LCP en el POS mobile) sin ganar nada frente a `localPatterns`, porque las fuentes ya son propias.
+- **Reemplazar `next/image` por `<img>`:** mismo costo de performance y más superficie de cambio.
+- **Migrar a Next 15 en este PR:** async request APIs + React 19 tocan decenas de archivos; mezclarlo con la mitigación rompe "un PR, un objetivo".
+
+### Riesgos
+
+- Una imagen nueva fuera de `public/brand` o `public/images` usada con `next/image` da 400 en el optimizador: hay que moverla ahí, sumar el patrón (sin abrir rutas de la app) o usar `unoptimized` en esa imagen.
+- Quedan las altas/moderadas de `next` (DoS de RSC / Server Actions, cache poisoning, SSRF en rewrites) hasta la migración.
+- Si Vercel ignorara `localPatterns` en su optimizador, la protección efectiva sería sólo la de Vercel; en `next start` (local/self-hosted) sí aplica.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`tests/unit/next-config-images.test.ts`; `pnpm build` acepta la config (el schema de Next 14.2.35 soporta `localPatterns`). Con `next start`: `/_next/image?url=/brand/ninja-isotype.webp` y `/images/integrations/whatsapp.webp` → 200; `/api/health`, `/tiendas/carrefour.svg` y `/brand/ninja-isotype.webp?x=1` → 400.

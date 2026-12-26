@@ -54,6 +54,12 @@ export type CardAttemptOutcome = "approved" | "rejected" | "error" | "review" | 
 /** Espejo de la lista de la RPC: lo que suma al tope ('pending' = en curso). */
 export const COUNTED_OUTCOMES: readonly string[] = ["pending", "rejected", "error"];
 
+/**
+ * Un intento 'pending' (en curso) suma sólo estos minutos: si la Edge murió
+ * antes de cerrarlo no bloquea el cobro para siempre. Espejo de la RPC.
+ */
+export const PENDING_COUNTS_MINUTES = 10;
+
 export function countsAsFailure(outcome: string): boolean {
   return COUNTED_OUTCOMES.includes(outcome);
 }

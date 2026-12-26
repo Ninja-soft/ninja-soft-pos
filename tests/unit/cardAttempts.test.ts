@@ -8,6 +8,7 @@ import path from "node:path";
 import {
   CARD_ATTEMPT_LIMITS,
   COUNTED_OUTCOMES,
+  PENDING_COUNTS_MINUTES,
   beginCardAttempt,
   blockedResponse,
   countsAsFailure,
@@ -37,9 +38,13 @@ describe("límites", () => {
 
   it("COUNTED_OUTCOMES es espejo de la lista de la migración", () => {
     expect([...COUNTED_OUTCOMES]).toEqual(["pending", "rejected", "error"]);
+    // Los cerrados que cuentan siempre, y 'pending' sólo los últimos minutos.
     const lists = [...MIGRATION.matchAll(/a\.outcome in \(([^)]+)\)/g)].map((m) => m[1]);
     expect(lists.length).toBeGreaterThanOrEqual(3);
-    for (const l of lists) expect(l).toBe("'pending', 'rejected', 'error'");
+    for (const l of lists) expect(l).toBe("'rejected', 'error'");
+    const pending = [...MIGRATION.matchAll(/a\.outcome = 'pending' and a\.created_at > now\(\) - interval '(\d+) minutes'/g)];
+    expect(pending.length).toBe(lists.length);
+    for (const m of pending) expect(Number(m[1])).toBe(PENDING_COUNTS_MINUTES);
   });
 
   it("el aprobado no cuenta; rechazo y error sí", () => {

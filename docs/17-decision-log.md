@@ -915,6 +915,8 @@ Hallazgos:
 - **SOLO-MARKETING (la función no existe, no se puede enforce hoy):** `promociones`, `facturacion_afip`, `roles_permisos` (granular; desde ADR-138 es OPTIONAL real), `metricas_avanzadas`, `backup`, `api_publica`, `soporte_prioritario`. Aparecen en la comparación pero no hay código que las haga cumplir. (La auditoría sí se graba para todos los tenants, sin vista tenant-facing.)
 - **Módulos nuevos sin key de plan diferenciada:** `agenda` y `packs` existen en `features` con `is_basic=true` (on para todos) y, hasta hoy, sin copy en `featureInfo`. `asistente_ia` se gatea como ADDON (correcto). La suite de Gastronomía (mesas/KDS/comanda/cursos/división/modificadores) y Delivery (board/zonas) son **flags operativos del dueño** (`pos_settings.dining_enabled` / `delivery_enabled`), no features de plan.
 
+> **Actualización 2026-12-26 (SEC-47 · ADR-197):** de las 7 SOLO-MARKETING, `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica` y `metricas_avanzadas` ya tienen gating real. Quedan como MARKETING-FUTURO `backup` y `soporte_prioritario` (servicios), y aparecen dos deudas de gating sólo de UI: `email_comprobantes` y `export_xlsx`. El guard `tests/unit/featureGatingCoverage.test.ts` lo vigila con la lista `lib/saas/featureGatingExceptions.ts`.
+
 ### Decisión
 
 1. **Reclasificar a BASE** (`is_basic=true`, incluidas en todo plan) a `panel_dueno` y `devoluciones`: son piso de "pagar cualquier plan", no diferenciales. Esto elimina el gating decorativo.
@@ -7142,3 +7144,38 @@ Uso real de `next/image`: 4 componentes (`components/brand/Logo.tsx`, `component
 ### Verificación
 
 `tests/unit/next-config-images.test.ts`; `pnpm build` acepta la config (el schema de Next 14.2.35 soporta `localPatterns`). Con `next start`: `/_next/image?url=/brand/ninja-isotype.webp` y `/images/integrations/whatsapp.webp` → 200; `/api/health`, `/tiendas/carrefour.svg` y `/brand/ninja-isotype.webp?x=1` → 400.
+
+---
+
+## ADR-197: Guard estático de gating server-side de features de plan y deuda de gating sólo de UI (SEC-47)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** ADR-026 / OPS
+
+### Contexto
+
+El checklist de `CLAUDE.md` §6 exige que toda feature de plan no básica tenga gating real en el servidor (`tenant_has_feature` / `tenant_has_feature_for`). Hasta ahora nadie lo verificaba: una feature nueva podía quedar gateada sólo en la UI. ADR-026 listaba como MARKETING-FUTURO `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica`, `metricas_avanzadas`, `backup` y `soporte_prioritario`.
+
+### Decisión
+
+- Test estático `tests/unit/featureGatingCoverage.test.ts` (corre en `pnpm test`, job `quality`, sin base): reproduce el catálogo `features` recorriendo las migraciones en orden (`insert into features ... on conflict` y `update features set is_basic`) y exige, para cada key con `is_basic = false`, una referencia server-side: `tenant_has_feature(_for)?(…, 'key')` en SQL o en una Edge (`rpc("tenant_has_feature_for", { p_key })`), un helper que delega en él (`trg_assert_tenant_feature('key')`, `_report_guard(cap, 'key')`, con chequeo de que su última definición lo siga llamando), la última `payment_method_plan_key` para medios de pago o `shipping_provider_plan_key` + `_shipping_feature_check` para logísticas. Si no, tiene que estar en `lib/saas/featureGatingExceptions.ts` con categoría (`marketing-futuro`, `addon`, `deuda`) y motivo; las deudas llevan `todo`. Las entradas obsoletas (key inexistente, básica o ya gateada) también lo hacen fallar.
+- Estado al 2026-12-26 (98 features no básicas de 132): todas gateadas salvo 4.
+  - **MARKETING-FUTURO (servicios):** `backup`, `soporte_prioritario`. Qué se promete lo decide SEC-48. `MARKETING_FUTURE_KEYS` queda exportado para que la comparación de planes los etiquete como "Servicio" (pendiente).
+  - **Deuda, gating sólo de UI:**
+    - `email_comprobantes`: la Edge `send_receipt_email` manda el comprobante sin consultar la feature. TODO: gatearla con `tenant_has_feature_for(tenant, 'email_comprobantes')`. Riesgo bajo (todos los planes globales la traen; sólo afecta planes a medida que la apaguen).
+    - `export_xlsx`: el Excel se arma en el navegador con datos que el rol ya lee por RLS; sólo frena el botón. TODO: decidir si alcanza con la UI (y reclasificarla) o mover la generación a una RPC/Edge gateada.
+  - Dejaron de ser MARKETING-FUTURO desde ADR-026: `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica`, `metricas_avanzadas` (`_report_guard` en `report_profitability` y `report_dead_stock`). `multi_sucursal` también tiene gating real (23 funciones y 3 policies).
+
+### Alternativas descartadas
+
+- **Test de integración contra `pg_proc`/`pg_policy` (job `rls`):** más exacto (ve sólo la versión vigente de cada función), pero necesita la base local. Se empieza por el estático, que corre en cada PR; el de integración queda como mejora.
+- **Gatear `email_comprobantes` y `export_xlsx` en este PR:** requiere migración y redeploy de Edge; queda fuera de alcance (un PR, un objetivo).
+
+### Riesgos
+
+- Es estático: una referencia en una migración vieja cuenta aunque una versión posterior de la función la haya sacado.
+- Un mecanismo de gating nuevo con la key en una variable (no literal) no se detecta: hay que sumarlo a `GATING_HELPERS` o a los mapeos del test.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm vitest run tests/unit/featureGatingCoverage.test.ts`: lee 132 features y pasa. Probado que falla al sacar `backup` de las excepciones y con una feature sintética sin gating (casos incluidos en el mismo test).

@@ -11,6 +11,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import nodemailer from "npm:nodemailer@6.9.16";
 import { fetchTradeName } from "../_shared/businessName.ts";
 import { NinjaEmailError, sendViaNinja } from "../_shared/ninjaEmail.ts";
+import { checkTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -447,14 +448,9 @@ Deno.serve(async (req: Request) => {
         .eq("id", saleId)
         .maybeSingle();
   if (!sale) return json({ error: "sale_not_found" }, 404);
-  const { data: member } = await admin
-    .from("tenant_users")
-    .select("user_id")
-    .eq("tenant_id", sale.tenant_id)
-    .eq("user_id", user.id)
-    .eq("status", "active")
-    .maybeSingle();
-  if (!member) return json({ error: "forbidden" }, 403);
+  // SEC-27b: miembro activo (no suspendido) del negocio de la venta.
+  const member = await checkTenantMember(admin, user, sale.tenant_id, { respond: json });
+  if (member instanceof Response) return member;
 
   const { data: cfg } = await admin
     .from("tenant_email_smtp")

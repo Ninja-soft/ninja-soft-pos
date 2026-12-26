@@ -7,6 +7,7 @@ export type PaywayPayResult = {
   status?: string;
   error?: string;
   reason?: string;
+  scope?: string;
 };
 
 export function paywayPayMessage(r: PaywayPayResult): string {
@@ -15,6 +16,12 @@ export function paywayPayMessage(r: PaywayPayResult): string {
   }
   if (r.status === "pending_review" || r.error === "payment_in_review") {
     return "Tu pago quedó en revisión. No lo vuelvas a intentar: avisale al cajero para que lo confirme.";
+  }
+  // SEC-64: tope de intentos de tarjeta (por cobro o por conexión).
+  if (r.error === "card_attempts_exceeded") {
+    return r.scope === "ip"
+      ? "Hubo demasiados intentos con tarjeta desde tu conexión. Esperá un rato o pedile al cajero otro medio de pago."
+      : "Este cobro superó los intentos con tarjeta permitidos. Pedile al cajero que lo genere de nuevo o pagá con otro medio.";
   }
   if (r.error === "intent_not_pending") {
     return "Este cobro ya no está disponible. Pedile al cajero que lo genere de nuevo.";

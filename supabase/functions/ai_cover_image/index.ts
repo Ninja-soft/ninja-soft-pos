@@ -27,7 +27,7 @@
 // trae encoder WebP en Deno (ver tiendita_copy_image). Se conservan las
 // últimas 8 sin elegir por producto; las más viejas se borran.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { Image } from "https://deno.land/x/imagescript@1.3.0/mod.ts";
 import { PRODUCT_IMAGES_BUCKET, fitWidth, productImagePath } from "../_shared/productImage.ts";
 import { buildCoverPrompt, coverStyleInfo, isCoverStyle } from "../_shared/aiCoverPrompt.ts";
@@ -92,20 +92,10 @@ Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
   try {
-    const url = Deno.env.get("SUPABASE_URL")!;
-    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-    const userClient = createClient(url, anonKey, {
-      global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-      auth: { persistSession: false },
-    });
-    const {
-      data: { user },
-    } = await userClient.auth.getUser();
-    if (!user) return json({ error: "unauthorized" }, 401);
-    const tenantId = String((user.app_metadata as { current_tenant_id?: string } | null)?.current_tenant_id ?? "");
-    if (!UUID_RE.test(tenantId)) return json({ error: "no_tenant" }, 400);
+    // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
+    const session = await authenticateTenantUser(req, { respond: json });
+    if (session instanceof Response) return session;
+    if (!UUID_RE.test(session.tenantId)) return json({ error: "no_tenant" }, 400);
 
     let body: Record<string, unknown>;
     try {
@@ -114,21 +104,17 @@ Deno.serve(async (req: Request) => {
       return json({ error: "invalid_json" }, 400);
     }
 
-    const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
+    // Membresía del usuario en el negocio del JWT (SEC-27b: helper; antes de
+    // leer la configuración de IA de la plataforma).
+    const member = await requireTenantMember(session, { respond: json });
+    if (member instanceof Response) return member;
+    const { user, tenantId, admin } = member;
+
     const { data: cfgRow } = await admin.from("platform_secrets").select("secrets").eq("key", "ai_config").maybeSingle();
     const cfg = (cfgRow?.secrets ?? {}) as Record<string, unknown>;
     const apiKey = apiKeyOf(cfg);
     const model = resolveImageModel(cfg.image_model);
 
-    // Membresía del usuario en el negocio del JWT.
-    const { data: member } = await admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-    if (!member) return json({ error: "forbidden" }, 403);
 
     if (body.action === "status") {
       const [{ data: allowed }, { data: limit }] = await Promise.all([

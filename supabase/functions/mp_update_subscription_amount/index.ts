@@ -29,6 +29,7 @@
 // =============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
+import { checkTenantMember } from "../_shared/tenantAuth.ts";
 import { platformMpToken, syncPreapprovalAmount } from "../_shared/mpSubscriptionSync.ts";
 
 const cors = {
@@ -131,15 +132,11 @@ Deno.serve(async (req: Request) => {
     return json({ error: "forbidden" }, 403);
   }
 
+  // Camino del dueño: owner activo (no suspendido) del tenant de su sesión
+  // (SEC-27b: checkTenantMember; el staff con MFA sigue su camino de arriba).
   if (!isInternal) {
-    const { data: mem } = await admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-    if (!mem || mem.role !== "owner") return json({ error: "forbidden" }, 403);
+    const owner = await checkTenantMember(admin, user, tenantId, { respond: json, roles: ["owner"] });
+    if (owner instanceof Response) return owner;
   }
 
   const r = await syncPreapprovalAmount(admin, tenantId, {

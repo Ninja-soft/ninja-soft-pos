@@ -54,7 +54,7 @@
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
       "tasks": [],
-      "notes": "Página pública /pagar/[intent]?p=getnet. El uuid del intent (con init_point del checkout propio) es la credencial; el monto lo recalcula el servidor; payment_id reservado antes de cobrar. La tarjeta pasa por la Edge: `pay` apagado sin GETNET_CHECKOUT_API_PCI_ATTESTED. Límite 120/min por IP y por isolate."
+      "notes": "Página pública /pagar/[intent]?p=getnet. El uuid del intent (con init_point del checkout propio) es la credencial; el monto lo recalcula el servidor; payment_id reservado antes de cobrar. La tarjeta pasa por la Edge: `pay` apagado sin GETNET_CHECKOUT_API_PCI_ATTESTED. Límite 120/min por IP y por isolate, más el tope persistente de intentos de tarjeta por cobro y por IP hasheada (SEC-64, _shared/cardAttempts.ts)."
     },
     {
       "name": "getnet_webhook",
@@ -171,7 +171,7 @@
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
       "tasks": [],
-      "notes": "Página pública /pagar/[intent]. El uuid del intent es la credencial; el PAN va del navegador a Payway (token de un solo uso); monto recalculado en el servidor en centavos. Límite 120/min por IP y por isolate."
+      "notes": "Página pública /pagar/[intent]. El uuid del intent es la credencial; el PAN va del navegador a Payway (token de un solo uso); monto recalculado en el servidor en centavos. Límite 120/min por IP y por isolate, más el tope persistente de intentos de tarjeta por cobro y por IP hasheada (SEC-64, _shared/cardAttempts.ts)."
     },
     {
       "name": "payway_webhook",

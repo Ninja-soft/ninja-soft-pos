@@ -915,6 +915,8 @@ Hallazgos:
 - **SOLO-MARKETING (la función no existe, no se puede enforce hoy):** `promociones`, `facturacion_afip`, `roles_permisos` (granular; desde ADR-138 es OPTIONAL real), `metricas_avanzadas`, `backup`, `api_publica`, `soporte_prioritario`. Aparecen en la comparación pero no hay código que las haga cumplir. (La auditoría sí se graba para todos los tenants, sin vista tenant-facing.)
 - **Módulos nuevos sin key de plan diferenciada:** `agenda` y `packs` existen en `features` con `is_basic=true` (on para todos) y, hasta hoy, sin copy en `featureInfo`. `asistente_ia` se gatea como ADDON (correcto). La suite de Gastronomía (mesas/KDS/comanda/cursos/división/modificadores) y Delivery (board/zonas) son **flags operativos del dueño** (`pos_settings.dining_enabled` / `delivery_enabled`), no features de plan.
 
+> **Actualización 2026-12-26 (SEC-47 · ADR-197):** de las 7 SOLO-MARKETING, `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica` y `metricas_avanzadas` ya tienen gating real. Quedan como MARKETING-FUTURO `backup` y `soporte_prioritario` (servicios), y aparecen dos deudas de gating sólo de UI: `email_comprobantes` y `export_xlsx`. El guard `tests/unit/featureGatingCoverage.test.ts` lo vigila con la lista `lib/saas/featureGatingExceptions.ts`.
+
 ### Decisión
 
 1. **Reclasificar a BASE** (`is_basic=true`, incluidas en todo plan) a `panel_dueno` y `devoluciones`: son piso de "pagar cualquier plan", no diferenciales. Esto elimina el gating decorativo.
@@ -7037,3 +7039,184 @@ PRD-02 (tests de integridad del motor de promociones) encontró una divergencia 
 ### Verificación
 
 `tests/unit/release.test.ts`: semver y rechazo de versiones que no suben, corte del CHANGELOG (nota de Unreleased que se queda, segundo corte, vacío, versión repetida), PR/tarea de los asuntos, agrupado por deploy con commits directos en `main`, migraciones agregadas, resolución transitiva `_shared` → Edge, flags sembrados, estados y render del registro, notas compactas. `tests/unit/health.test.ts`: la versión sale de `package.json` aunque haya `npm_package_version`. Generado real: `docs/releases/v0.2.0.md` con los datos de producción del 2026-11-17 (MCP `list_migrations` y `list_edge_functions`, guardados en `docs/releases/evidence/`).
+
+---
+
+## ADR-194: Pantalla Acerca de con historial de versiones para el cliente (PRD-64)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** operación / producto
+
+### Contexto
+
+Desde ADR-193 cada deploy corta una versión y deja su registro técnico (`docs/releases/vX.Y.Z.md`), pero el cliente no tenía cómo ver qué versión usa ni qué cambió. El CHANGELOG está escrito para el equipo (ids de tareas, migraciones, Edge Functions) y no sirve para mostrarlo tal cual.
+
+### Decisión
+
+- Pantalla **Acerca de** en `/acerca-de` (POS y panel del dueño) y `/internal/acerca-de` (panel interno), desde el menú del usuario. Logo, "Punto de venta", versión grande con el ambiente; tabla *Sistema* (versión, compilación = commit del build como `/api/health`, publicada, dirección, ambiente, usuario, negocio / sucursal) e *Historial de versiones* en línea de tiempo (la actual abierta con "VERSIÓN ACTUAL", las anteriores colapsadas con título, fecha y "N cambios").
+- Las notas para el cliente viven versionadas en **`lib/releases/history.json`** (tipado y lógica pura en `lib/releases/history.ts`). Las escribe `pnpm release:prepare` (`--title`, `--change` repetible, `--notes-file` o preguntando en la terminal), que **rechaza lenguaje técnico** (ids de tareas/ADR, migraciones, Edge Functions, backticks). La pantalla muestra hasta la versión de `package.json`: notas de una versión todavía no desplegada no aparecen.
+- "Publicada" = fecha (y hora de Argentina, si se cortó el mismo día) en que se preparó la versión; no hay una variable de Vercel con la hora del deploy.
+- El staff NinjaSoft ve además el link al registro técnico de cada versión desde `0.2.0` (GitHub, `main`).
+- **Función BASE**: informativa, siempre visible para todo plan. No agrega key en `features`, ni tablas, ni RLS, ni gating: no escribe ni lee datos de negocio nuevos (sólo el nombre del negocio, ya visible en el menú).
+
+### Alternativas descartadas
+
+- **Mostrar el CHANGELOG:** lenguaje técnico y entradas larguísimas.
+- **Tabla en la base:** obliga a una migración y a cargar las notas en producción por separado del código; el JSON viaja con el build que describe.
+- **Hora real del deploy vía `next.config` (env de build):** archivo sensible para un dato menor.
+
+### Riesgos
+
+- Una nota con lenguaje técnico que el filtro no detecte (es una lista de patrones); se revisa en el PR de release.
+- El número de ADR puede chocar con otro PR de la misma tanda: renumerar al mergear.
+
+### Verificación
+
+`tests/unit/releaseHistory.test.ts`: orden por semver, versión actual = `package.json`, ocultar versiones no desplegadas, "N cambios", fechas, ambiente, link técnico, notas del historial sin lenguaje técnico, y la parte pura de `release:prepare` (`addReleaseNote`, `parseNotesFile`, `technicalLeak`, `localTime`).
+
+---
+
+## ADR-195: Tope persistente de intentos de tarjeta en los checkouts propios (SEC-64)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · migración `20270130100000_sec64_card_attempts.sql` · **Hito:** seguridad
+
+### Contexto
+
+`getnet_checkout` y `payway_checkout` son Edges públicas (`verify_jwt = false`, registro SEC-28): el uuid del intent en `/pagar/{intent}` es la credencial del cobro. El único freno era el limitador en memoria de ADR-098 (120/min por IP y por isolate), que se reinicia en frío y no se comparte entre isolates. Con un link de cobro alcanzaba para probar tarjetas robadas (card testing) contra el procesador a nombre del comercio: riesgo de multas y de que Getnet/Payway den de baja la cuenta.
+
+### Decisión
+
+- **Tabla `card_payment_attempts`** (uuid pk, `tenant_id`, `intent_id`, `provider`, `ip_hash`, `outcome`, fechas). RLS activa **sin policies** y sin grants a `anon` / `authenticated`: sólo la usan las Edges con `service_role`. La IP nunca se guarda en claro: la Edge manda `sha256(pepper + "|" + IP)` (secret opcional `CARD_ATTEMPTS_IP_PEPPER`; si falta, un pepper fijo). Sin IP conocida sólo aplica el tope por cobro. No es dato de negocio: la propia RPC borra de a poco lo de más de 30 días (sin cron).
+- **RPC atómica `_card_attempt_begin`** (SECURITY DEFINER, `search_path` fijo, EXECUTE sólo `service_role`): lock de transacción por cobro y por IP (siempre en ese orden), cuenta fallidos y, si no pasó ningún tope, inserta el intento `pending`. Al contar el intento en curso, requests en paralelo no pasan el tope. **`_card_attempt_finish`** lo cierra con su resultado.
+- **Límites** (`CARD_ATTEMPT_LIMITS` en `supabase/functions/_shared/cardAttempts.ts`, la RPC los valida en rango): **5 fallidos por cobro** en toda su vida, de cualquier IP; **20 fallidos por IP en 1 hora**, sumando todos los cobros de todos los negocios. Pasado el tope: 429 `{error: "card_attempts_exceeded", scope: "intent" | "ip"}`; `info` devuelve `card_blocked` y la página muestra el estado terminal (por IP: "esperá un rato").
+- **Qué cuenta:** rechazo del emisor (`rejected`), datos de tarjeta o token inválidos (`error`) y el intento en curso (`pending`, también si la Edge se cayó en el medio). **No cuenta:** aprobado, en revisión / sin respuesta (`review`: el intent queda reservado igual), fallas del comercio o del procesador (`gateway`: credenciales, no habilitado, caído, cotización de cuotas) y monto distinto (`mismatch`: el intent se rechaza entero).
+- **Auditoría:** `card_attempts_intent_blocked` en `audit_logs` (entidad `mp_payment_intents`, tenant del cobro) una sola vez por cobro, al cerrar el intento que llega al tope o al primer rechazo por tope.
+- El limitador en memoria sigue como **primera barrera**. Orden de despliegue libre: sin la RPC (PGRST202) la Edge sigue sólo con el límite en memoria; cualquier otro error de la RPC corta el cobro con 503 (no se cobra sin poder contar).
+
+### Alternativas descartadas
+
+- **Contar en `mp_payment_intents`:** no sirve para el tope por IP entre cobros y mezcla seguridad con el estado del cobro.
+- **Cancelar el intent al llegar al tope:** el cajero puede querer cobrarlo con otro medio; se bloquea sólo la tarjeta en el link.
+- **Límites fijos en SQL:** quedan en un solo lugar del código (constantes documentadas) y la RPC sólo los valida.
+
+### Riesgos
+
+- NAT / redes compartidas: 20 fallidos por hora desde una misma IP pública bloquean a todos ahí. Es holgado para uso legítimo; se ajusta en la constante.
+- Un ataque distribuido en muchas IPs igual se corta en 5 por cobro, pero puede probar en muchos cobros si consigue muchos links (cada link lo genera el POS del comercio).
+- El número de ADR puede chocar con otro PR de la misma tanda: renumerar al mergear.
+
+### Verificación
+
+`tests/unit/cardAttempts.test.ts` (límites, espejo de la lista de la migración, mapeo de resultados de Getnet y Payway, hash de IP, lectura de la RPC, respuesta 429 y copy) y `tests/integration/rls-card-attempts.test.ts` (sin EXECUTE para anon / authenticated, bloqueo por cobro con una sola auditoría, lo que no cuenta, tope por IP entre cobros, argumentos inválidos).
+
+---
+
+## ADR-196: Optimizador de imágenes de Next acotado a los estáticos propios hasta migrar a Next 15 (OPS-56)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+`pnpm audit --prod` deja 3 críticas de `next@14.2.35` sin parche en la línea 14: RCE en el optimizador de imágenes al decodificar AVIF (GHSA-2xp9-vwfh-vxw4, `libheif` vía `sharp`, parche 15.5.24), RCE con SVG (GHSA-2464-fhr4-w9xw, upstream de `sharp` en glibc Linux, parche 15.5.28) y RCE en servidores con filesystem Windows (GHSA-p293-qw3h-jr36, parche 15.5.24). Sin `images` en `next.config.mjs`, `localPatterns` queda indefinido y `/_next/image?url=/…` acepta **cualquier ruta local**, incluidas las de la app: si una ruta devolviera bytes controlados por un tercero, llegarían al decodificador. No hay `remotePatterns` ni `domains`. En Vercel el endpoint lo atiende la infraestructura de imágenes de Vercel (no el `sharp` de la función), pero no hay un comunicado de Vercel que confirme si está afectada o parchada: no lo damos por cerrado.
+
+Uso real de `next/image`: 4 componentes (`components/brand/Logo.tsx`, `components/ai/AssistantMark.tsx`, `components/account/shared.tsx`, `components/ui/IntegrationLogo.tsx`), todos con rutas fijas de `public/brand` y `public/images`, sin imports estáticos ni imágenes remotas. Ningún AVIF en el repo; los `.svg` los sirve `next/image` sin optimizar porque `dangerouslyAllowSVG` es `false`.
+
+### Decisión
+
+- `images.localPatterns = [{ pathname: "/brand/**", search: "" }, { pathname: "/images/**", search: "" }]`: el optimizador sólo procesa estáticos versionados en el repo. Cualquier otra ruta responde 400 sin tocar `sharp`.
+- Explícitos (son los defaults, para que no se aflojen sin pasar por este ADR): `remotePatterns: []`, `dangerouslyAllowSVG: false`, `formats: ["image/webp"]` (sin salida AVIF).
+- Test `tests/unit/next-config-images.test.ts`: la config y que no haya AVIF/HEIC/HEIF en esas carpetas.
+- GHSA-p293 no aplica: producción es Vercel (Linux). No exponer `pnpm start` en Windows a la red.
+- La solución real es migrar a Next 15.5 (≥ 15.5.28): plan y estimación (2,5–3 días) en `docs/workflows/next15-migration.md`, en un PR propio.
+
+### Alternativas descartadas
+
+- **`images.unoptimized: true`:** cierra todo, pero sirve los wordmarks de 1134 px a tamaño original en cada pantalla (peor LCP en el POS mobile) sin ganar nada frente a `localPatterns`, porque las fuentes ya son propias.
+- **Reemplazar `next/image` por `<img>`:** mismo costo de performance y más superficie de cambio.
+- **Migrar a Next 15 en este PR:** async request APIs + React 19 tocan decenas de archivos; mezclarlo con la mitigación rompe "un PR, un objetivo".
+
+### Riesgos
+
+- Una imagen nueva fuera de `public/brand` o `public/images` usada con `next/image` da 400 en el optimizador: hay que moverla ahí, sumar el patrón (sin abrir rutas de la app) o usar `unoptimized` en esa imagen.
+- Quedan las altas/moderadas de `next` (DoS de RSC / Server Actions, cache poisoning, SSRF en rewrites) hasta la migración.
+- Si Vercel ignorara `localPatterns` en su optimizador, la protección efectiva sería sólo la de Vercel; en `next start` (local/self-hosted) sí aplica.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`tests/unit/next-config-images.test.ts`; `pnpm build` acepta la config (el schema de Next 14.2.35 soporta `localPatterns`). Con `next start`: `/_next/image?url=/brand/ninja-isotype.webp` y `/images/integrations/whatsapp.webp` → 200; `/api/health`, `/tiendas/carrefour.svg` y `/brand/ninja-isotype.webp?x=1` → 400.
+
+---
+
+## ADR-197: Guard estático de gating server-side de features de plan y deuda de gating sólo de UI (SEC-47)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** ADR-026 / OPS
+
+### Contexto
+
+El checklist de `CLAUDE.md` §6 exige que toda feature de plan no básica tenga gating real en el servidor (`tenant_has_feature` / `tenant_has_feature_for`). Hasta ahora nadie lo verificaba: una feature nueva podía quedar gateada sólo en la UI. ADR-026 listaba como MARKETING-FUTURO `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica`, `metricas_avanzadas`, `backup` y `soporte_prioritario`.
+
+### Decisión
+
+- Test estático `tests/unit/featureGatingCoverage.test.ts` (corre en `pnpm test`, job `quality`, sin base): reproduce el catálogo `features` recorriendo las migraciones en orden (`insert into features ... on conflict` y `update features set is_basic`) y exige, para cada key con `is_basic = false`, una referencia server-side: `tenant_has_feature(_for)?(…, 'key')` en SQL o en una Edge (`rpc("tenant_has_feature_for", { p_key })`), un helper que delega en él (`trg_assert_tenant_feature('key')`, `_report_guard(cap, 'key')`, con chequeo de que su última definición lo siga llamando), la última `payment_method_plan_key` para medios de pago o `shipping_provider_plan_key` + `_shipping_feature_check` para logísticas. Si no, tiene que estar en `lib/saas/featureGatingExceptions.ts` con categoría (`marketing-futuro`, `addon`, `deuda`) y motivo; las deudas llevan `todo`. Las entradas obsoletas (key inexistente, básica o ya gateada) también lo hacen fallar.
+- Estado al 2026-12-26 (98 features no básicas de 132): todas gateadas salvo 4.
+  - **MARKETING-FUTURO (servicios):** `backup`, `soporte_prioritario`. Qué se promete lo decide SEC-48. `MARKETING_FUTURE_KEYS` queda exportado para que la comparación de planes los etiquete como "Servicio" (pendiente).
+  - **Deuda, gating sólo de UI:**
+    - `email_comprobantes`: la Edge `send_receipt_email` manda el comprobante sin consultar la feature. TODO: gatearla con `tenant_has_feature_for(tenant, 'email_comprobantes')`. Riesgo bajo (todos los planes globales la traen; sólo afecta planes a medida que la apaguen).
+    - `export_xlsx`: el Excel se arma en el navegador con datos que el rol ya lee por RLS; sólo frena el botón. TODO: decidir si alcanza con la UI (y reclasificarla) o mover la generación a una RPC/Edge gateada.
+  - Dejaron de ser MARKETING-FUTURO desde ADR-026: `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica`, `metricas_avanzadas` (`_report_guard` en `report_profitability` y `report_dead_stock`). `multi_sucursal` también tiene gating real (23 funciones y 3 policies).
+
+### Alternativas descartadas
+
+- **Test de integración contra `pg_proc`/`pg_policy` (job `rls`):** más exacto (ve sólo la versión vigente de cada función), pero necesita la base local. Se empieza por el estático, que corre en cada PR; el de integración queda como mejora.
+- **Gatear `email_comprobantes` y `export_xlsx` en este PR:** requiere migración y redeploy de Edge; queda fuera de alcance (un PR, un objetivo).
+
+### Riesgos
+
+- Es estático: una referencia en una migración vieja cuenta aunque una versión posterior de la función la haya sacado.
+- Un mecanismo de gating nuevo con la key en una variable (no literal) no se detecta: hay que sumarlo a `GATING_HELPERS` o a los mapeos del test.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm vitest run tests/unit/featureGatingCoverage.test.ts`: lee 132 features y pasa. Probado que falla al sacar `backup` de las excepciones y con una feature sintética sin gating (casos incluidos en el mismo test).
+
+---
+
+## ADR-198: Headers de seguridad y CSP en report-only (SEC-44)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+La app no mandaba ningún header de seguridad: `next.config.mjs` no tenía `headers()`, `vercel.json` sólo configura `git.deploymentEnabled` y el middleware no toca la respuesta (sólo `/api/docs/html` manda `nosniff`). Inventario de lo que carga el navegador: Supabase (REST/Auth/Storage/Edge por https y Realtime por wss), Leaflet desde unpkg (JS + CSS) y teselas de OpenStreetMap, Google Fonts dentro de los iframes `srcdoc` de etiquetas y vista previa de emails (heredan la política del padre), logos de Cloudinary en esos emails, cotización de `dolarapi.com` desde el navegador, el puente local de terminales/hardware por `ws://127.0.0.1`, imágenes de producto y logos de negocio con cualquier URL https, y `blob:`/`data:` para fotos, PDFs y descargas. No hay SDKs de pago en el navegador (`/pagar` manda la tarjeta a la Edge propia), ni Google Identity (OAuth es redirección de Supabase), ni analytics de terceros. Embebido: ninguna ruta propia se carga en un iframe de la app salvo los `srcdoc`; display del cliente y KDS se abren con `window.open`. El catálogo público `/c/{slug}` es lo único que un negocio podría querer meter en un iframe de su web.
+
+### Decisión
+
+- `lib/security/headers.mjs` arma las entradas de `headers()` (en .mjs para que `next.config.mjs` lo importe sin compilar TS):
+  - toda la app: `Strict-Transport-Security: max-age=63072000; includeSubDomains` (sin `preload`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(self), geolocation=(self), microphone=()`;
+  - `X-Frame-Options: SAMEORIGIN` en todo menos `/c/*` (catálogo público);
+  - `Content-Security-Policy-Report-Only` (nunca enforce): `default-src 'self'`; `script-src 'self' 'unsafe-inline' https://unpkg.com`; `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com`; `img-src 'self' data: blob: https:`; `font-src 'self' data: https://fonts.gstatic.com`; `connect-src 'self'` + Supabase https/wss + `https://dolarapi.com` + `ws://127.0.0.1:*` `ws://localhost:*`; `media-src 'self' blob: data:`; `worker-src 'self' blob:`; `frame-src 'self' blob:`; `object-src 'none'`; `base-uri 'self'`; `frame-ancestors 'self'` (no en `/c/*`); `report-uri /api/client-error?kind=csp`. En previews de Vercel suma `vercel.live` (toolbar) y su wss.
+- `/api/client-error?kind=csp` recibe los reportes (`{"csp-report": …}`), los reduce con `lib/security/cspReport.ts` (ruta del documento sin query, directiva, origen+ruta de lo bloqueado y del archivo, línea, disposición; sin `script-sample`) y los deja como `event: "csp_violation"` en los logs de Vercel. Tope propio de 60/min por IP.
+- Tests `tests/unit/securityHeaders.test.ts`.
+
+### Desvío de la tarjeta: sin hashes en `script-src`
+
+La tarjeta pedía `script-src 'self'` + `sha256-` de los 3 scripts inline nuestros. No alcanza: Next 14 (App Router) mete en cada página sus propios `<script>` inline con el payload RSC (`self.__next_f.push(…)`), distintos por request, y cuando hay un hash los navegadores ignoran `'unsafe-inline'`. Cada página reportaría decenas de violaciones y la señal útil se perdería. Por eso en report-only va `'unsafe-inline'` y la CSP sirve para inventariar orígenes. Para pasar a enforce con scripts acotados hace falta **nonce por request** en el middleware (Next lo aplica a sus scripts si lo encuentra en el header), lo que vuelve dinámicas todas las páginas: tarea aparte.
+
+### Alternativas descartadas
+
+- **Headers en el middleware:** el matcher excluye estáticos y prefetch, y el middleware ya maneja sesión, webhooks y redirects; `headers()` del config cubre todo sin tocarlo.
+- **`vercel.json` `headers`:** no aplica a `next start` local ni se puede testear con el resto de la config.
+- **`img-src` sólo con los buckets:** los logos y las imágenes importadas pueden ser cualquier URL https; el reporte se llenaría de ruido sin valor de seguridad (las imágenes no ejecutan).
+- **`preload` en HSTS:** compromete el dominio y subdominios por meses; la tarjeta no lo pide.
+
+### Riesgos
+
+- `X-Frame-Options`/`frame-ancestors` rompen a quien hoy embeba alguna ruta que no sea `/c/*` en un iframe de otro origen. No encontramos ningún caso.
+- HSTS con `includeSubDomains` obliga a https en todos los subdominios de `soft.ninja` que se sirvan desde acá durante 2 años (Vercel ya sirve todo por https).
+- `Permissions-Policy` apaga el micrófono; si alguna pantalla lo empieza a usar hay que habilitarlo.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm lint`, `pnpm typecheck`, `pnpm vitest run tests/unit`, `pnpm build`; con `next start`, `curl -I` de `/login`, `/pos`, `/pagar/x`, `/c/x` y `/api/health` muestra los headers (y `/c/x` sin `X-Frame-Options`).

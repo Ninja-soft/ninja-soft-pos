@@ -69,6 +69,7 @@ import {
   RefreshCcw,
   Settings2,
   CalendarCheck,
+  Info,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { isLogisticsPath } from "@/components/logistics/LogisticsNav";
@@ -613,6 +614,7 @@ function UserMenu({
   onNavigate: () => void;
 }) {
   const { theme, toggleTheme } = useTheme();
+  const router = useRouter();
   const isDark = theme === "ninja-dark" || theme === "ninja-noir";
 
   // Perfil del POS = el de MI membresía en el negocio ACTIVO (lo mismo que se
@@ -681,6 +683,15 @@ function UserMenu({
           </DropdownItem>
           <DropdownItem onSelect={onChangePassword}>
             <KeyRound size={15} /> Cambiar contraseña
+          </DropdownItem>
+          {/* Versión e historial de cambios (PRD-64). */}
+          <DropdownItem
+            onSelect={() => {
+              onNavigate();
+              router.push("/acerca-de");
+            }}
+          >
+            <Info size={15} /> Acerca de
           </DropdownItem>
           <DropdownSeparator />
           <DropdownItem onSelect={onSignOut} className="text-destructive">

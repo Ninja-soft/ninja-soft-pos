@@ -27,7 +27,7 @@
 //
 // Gating real de plan: tenant_has_feature_for(tenant,'pagos360') en create.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { loadPagos360, syncPagos360Intent } from "../_shared/pagos360_server.ts";
 import { edgeTimer } from "../_shared/timing.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope } from "../_shared/paymentSecrets.ts";
@@ -63,37 +63,25 @@ Deno.serve(async (req: Request) => {
     });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  const [{ data: { user }, error }, b] = await Promise.all([
-    userClient.auth.getUser(),
+  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant), en paralelo
+  // con el body.
+  const [session, b] = await Promise.all([
+    authenticateTenantUser(req, { respond: json }),
     req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
   ]);
   timer.mark("auth");
-  if (error || !user) return json({ error: "unauthorized" }, 401);
-  const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)
-    ?.current_tenant_id;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  if (session instanceof Response) return session;
   if (!b) return json({ error: "invalid_json" }, 400);
   const action = String(b.action ?? "");
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
+  // SEC-27b: membresía ANTES de leer la API key (antes iba en la misma ronda).
+  const member = await requireTenantMember(session, { respond: json });
+  timer.mark("member");
+  if (member instanceof Response) return member;
+  const { tenantId, admin } = member;
 
-  // Una sola ronda: membresía, conexión (API key + ambiente) y plan.
-  const [{ data: mem }, conn, allowed] = await Promise.all([
-    admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle(),
+  // Una sola ronda: conexión (API key + ambiente) y plan.
+  const [conn, allowed] = await Promise.all([
     // ADR-057: al crear, la API key de la sucursal del POS (si tiene); sobre un
     // intent, la misma con la que se creó.
     action === "create"
@@ -108,7 +96,6 @@ Deno.serve(async (req: Request) => {
       : Promise.resolve(true),
   ]);
   timer.mark("prechecks");
-  if (!mem) return json({ error: "forbidden" }, 403);
   if (!conn) return json({ error: "not_connected" }, 400);
 
   // ── create: intent local + payment_request en Pagos360 ──────────────────────

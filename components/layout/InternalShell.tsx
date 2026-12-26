@@ -13,6 +13,7 @@ import {
   ChevronDown,
   Compass,
   Handshake,
+  Info,
   CreditCard,
   KeyRound,
   Landmark,
@@ -231,6 +232,15 @@ export function InternalShell({
             {/* MFA del staff (SEC-23, ADR-186). */}
             <DropdownItem onSelect={() => router.push("/internal/seguridad/mfa")}>
               <ShieldCheck size={15} /> Verificación en dos pasos
+            </DropdownItem>
+            {/* Versión, historial y registro técnico de cada deploy (PRD-64). */}
+            <DropdownItem
+              onSelect={() => {
+                setDrawer(false);
+                router.push("/internal/acerca-de");
+              }}
+            >
+              <Info size={15} /> Acerca de
             </DropdownItem>
             <DropdownSeparator />
             <DropdownItem onSelect={signOut} className="text-destructive">

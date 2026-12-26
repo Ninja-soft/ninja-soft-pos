@@ -1,3 +1,5 @@
+import { securityHeaders } from "./lib/security/headers.mjs";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -18,6 +20,15 @@ const nextConfig = {
     remotePatterns: [],
     dangerouslyAllowSVG: false,
     formats: ["image/webp"],
+  },
+  // SEC-44 / ADR-198: HSTS, nosniff, Referrer-Policy, Permissions-Policy, X-Frame-Options
+  // (salvo el catálogo público embebible) y CSP sólo en report-only. Detalle en
+  // lib/security/headers.mjs.
+  async headers() {
+    return securityHeaders({
+      supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+      vercelPreview: process.env.VERCEL_ENV === "preview",
+    });
   },
 };
 

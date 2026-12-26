@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.2.1",
+    "date": "2026-12-26",
+    "time": "19:29",
+    "title": "Más seguridad y la pantalla Acerca de",
+    "changes": [
+      "Nueva pantalla Acerca de: ves qué versión usás y qué cambió en cada una, desde el menú de tu usuario.",
+      "Los links de pago con tarjeta se bloquean solos después de varios intentos rechazados, para frenar el uso de tarjetas robadas.",
+      "Controles más estrictos para que sólo el personal activo de tu negocio pueda cobrar, invitar usuarios o cambiar credenciales.",
+      "Navegación más protegida contra ataques comunes de páginas falsas y contenido malicioso."
+    ]
+  },
+  {
     "version": "0.2.0",
     "date": "2026-12-26",
     "time": null,

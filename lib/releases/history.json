@@ -1,7 +1,7 @@
 [
   {
     "version": "0.2.0",
-    "date": "2026-11-18",
+    "date": "2026-12-26",
     "time": null,
     "title": "Más formas de cobrar, Mercado Libre y reparto propio",
     "changes": [
@@ -23,8 +23,7 @@
     "changes": [
       "Arrancó NinjaSoft POS: un punto de venta en la nube pensado para comercios de Argentina.",
       "Cada negocio con sus datos separados y protegidos desde el primer día.",
-      "Pensado para usarse cómodo en el celular, la tablet o la computadora.",
-      "Un historial de versiones para que siempre sepas qué hay de nuevo."
+      "Pensado para usarse cómodo en el celular, la tablet o la computadora."
     ]
   }
 ]

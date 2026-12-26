@@ -1,0 +1,30 @@
+[
+  {
+    "version": "0.2.0",
+    "date": "2026-11-18",
+    "time": null,
+    "title": "Más formas de cobrar, Mercado Libre y reparto propio",
+    "changes": [
+      "Nuevos medios de pago: Ualá Bis, Viumi (Banco Macro), transferencias que se confirman solas con Talo y cupones para pagar en Rapipago o Pago Fácil.",
+      "Gestor de Mercado Libre: publicás rápido, ves métricas y atendés la posventa sin salir del sistema.",
+      "Facturación electrónica más simple: elegís factura o sólo ticket en cada venta y verificás a tus clientes en ARCA.",
+      "Reparto propio: hojas de ruta, mapa del recorrido y una app para tus repartidores.",
+      "Inventario más claro: stock con foto, ajustes con aprobación, depósitos y stock de otras sucursales.",
+      "Tesorería y caja ordenadas: toda tu plata en un lugar y el costo de cada venta en los reportes.",
+      "Roles y permisos a medida para tu equipo, con los perfiles Vendedor y Auditor.",
+      "Si se corta internet mientras cobrás, volver a cobrar ya no duplica la venta."
+    ]
+  },
+  {
+    "version": "0.1.0",
+    "date": "2026-01-15",
+    "time": null,
+    "title": "El comienzo de NinjaSoft POS",
+    "changes": [
+      "Arrancó NinjaSoft POS: un punto de venta en la nube pensado para comercios de Argentina.",
+      "Cada negocio con sus datos separados y protegidos desde el primer día.",
+      "Pensado para usarse cómodo en el celular, la tablet o la computadora.",
+      "Un historial de versiones para que siempre sepas qué hay de nuevo."
+    ]
+  }
+]

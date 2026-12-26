@@ -63,7 +63,8 @@ Los cambios se juntan en una rama `tanda/AAAA-MM-DD-N` (PRs squash). El deploy a
 
 1. **Preparar la versión, en un PR a la tanda** (rama `chore/release-vX.Y.Z` desde la tanda):
    ```bash
-   pnpm release:prepare --version X.Y.Z --date AAAA-MM-DD --tanda tanda/AAAA-MM-DD-N
+   pnpm release:prepare --version X.Y.Z --date AAAA-MM-DD --tanda tanda/AAAA-MM-DD-N \
+     --title "Título para el cliente" --change "Un cambio" --change "Otro cambio"
    # opcional, sólo lectura contra prod (SUPABASE_ACCESS_TOKEN + SUPABASE_PROJECT_REF):
    node --env-file=.env.local scripts/release.mjs prepare --version X.Y.Z --remote
    ```
@@ -74,6 +75,7 @@ Los cambios se juntan en una rama `tanda/AAAA-MM-DD-N` (PRs squash). El deploy a
    - Los commits `chore(release): …` (el propio PR de release) no entran en el registro.
    - Sin `--remote`, lo que ya está en `origin/main` figura `sin verificar (en main)` y el resto `pendiente de verificar`. También acepta `--applied <archivo>` (texto o JSON de `list_migrations` del MCP) y `--deployed <archivo>` (JSON de `list_edge_functions`). Si se usan, el archivo va a `docs/releases/evidence/` (sólo versiones/nombres de migraciones y slug + `updated_at` de Edges, nunca secretos) para que el `sí (verificada)` tenga respaldo.
    - La fecha por defecto es la de hoy en Argentina; la del deploy previsto se pasa con `--date`.
+   - **Notas para el cliente (PRD-64 · ADR-194):** agrega la versión a `lib/releases/history.json`, que se ve en la pantalla *Acerca de* (menú del usuario). Título y cambios con `--title` y un `--change` por cambio, o `--notes-file notas.md` (`# Título` y una línea `- cambio` por cambio); sin nada y con terminal, los pregunta. Lenguaje de negocio, 4 a 8 cambios cortos: el script rechaza ids de tareas/ADR, migraciones, Edge Functions y backticks (lo técnico va en `docs/releases/`). La hora (Argentina) se guarda si la fecha es hoy, o con `--time HH:MM`. Con `--dry-run` y sin notas no las pide.
    - Revisar el registro: cada Edge con `pendiente`/`no` se despliega con el deploy (o se anota por qué no hace falta). Ajustar a mano la nota de estado de la sección del CHANGELOG si corresponde.
 2. **PR de deploy tanda → `main`**, mergeado con **merge commit** (no squash): ese commit es el que se taggea.
 3. Aplicar migraciones y desplegar las Edges del registro (`docs/13-deployment.md`). Vercel despliega `main`.
@@ -112,7 +114,7 @@ Cuando algo está roto en producción y no se puede esperar:
 
 Para cada versión (`vX.Y.Z`):
 
-- [ ] `pnpm release:prepare` corrido en un PR a la tanda: `CHANGELOG.md` con la sección, `package.json` y `docs/releases/vX.Y.Z.md`.
+- [ ] `pnpm release:prepare` corrido en un PR a la tanda: `CHANGELOG.md` con la sección, `package.json`, `lib/releases/history.json` (notas para el cliente) y `docs/releases/vX.Y.Z.md`.
 - [ ] Cada migración y Edge del registro aplicada / desplegada (o con la razón anotada).
 - [ ] Todas las migraciones aplicadas en staging y verificadas.
 - [ ] `security-auditor` corrió el checklist de `18-qa-checklist.md` sección 3.

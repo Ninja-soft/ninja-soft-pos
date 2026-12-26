@@ -7037,3 +7037,36 @@ PRD-02 (tests de integridad del motor de promociones) encontró una divergencia 
 ### Verificación
 
 `tests/unit/release.test.ts`: semver y rechazo de versiones que no suben, corte del CHANGELOG (nota de Unreleased que se queda, segundo corte, vacío, versión repetida), PR/tarea de los asuntos, agrupado por deploy con commits directos en `main`, migraciones agregadas, resolución transitiva `_shared` → Edge, flags sembrados, estados y render del registro, notas compactas. `tests/unit/health.test.ts`: la versión sale de `package.json` aunque haya `npm_package_version`. Generado real: `docs/releases/v0.2.0.md` con los datos de producción del 2026-11-17 (MCP `list_migrations` y `list_edge_functions`, guardados en `docs/releases/evidence/`).
+
+---
+
+## ADR-194: Pantalla Acerca de con historial de versiones para el cliente (PRD-64)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · sin migración · **Hito:** operación / producto
+
+### Contexto
+
+Desde ADR-193 cada deploy corta una versión y deja su registro técnico (`docs/releases/vX.Y.Z.md`), pero el cliente no tenía cómo ver qué versión usa ni qué cambió. El CHANGELOG está escrito para el equipo (ids de tareas, migraciones, Edge Functions) y no sirve para mostrarlo tal cual.
+
+### Decisión
+
+- Pantalla **Acerca de** en `/acerca-de` (POS y panel del dueño) y `/internal/acerca-de` (panel interno), desde el menú del usuario. Logo, "Punto de venta", versión grande con el ambiente; tabla *Sistema* (versión, compilación = commit del build como `/api/health`, publicada, dirección, ambiente, usuario, negocio / sucursal) e *Historial de versiones* en línea de tiempo (la actual abierta con "VERSIÓN ACTUAL", las anteriores colapsadas con título, fecha y "N cambios").
+- Las notas para el cliente viven versionadas en **`lib/releases/history.json`** (tipado y lógica pura en `lib/releases/history.ts`). Las escribe `pnpm release:prepare` (`--title`, `--change` repetible, `--notes-file` o preguntando en la terminal), que **rechaza lenguaje técnico** (ids de tareas/ADR, migraciones, Edge Functions, backticks). La pantalla muestra hasta la versión de `package.json`: notas de una versión todavía no desplegada no aparecen.
+- "Publicada" = fecha (y hora de Argentina, si se cortó el mismo día) en que se preparó la versión; no hay una variable de Vercel con la hora del deploy.
+- El staff NinjaSoft ve además el link al registro técnico de cada versión desde `0.2.0` (GitHub, `main`).
+- **Función BASE**: informativa, siempre visible para todo plan. No agrega key en `features`, ni tablas, ni RLS, ni gating: no escribe ni lee datos de negocio nuevos (sólo el nombre del negocio, ya visible en el menú).
+
+### Alternativas descartadas
+
+- **Mostrar el CHANGELOG:** lenguaje técnico y entradas larguísimas.
+- **Tabla en la base:** obliga a una migración y a cargar las notas en producción por separado del código; el JSON viaja con el build que describe.
+- **Hora real del deploy vía `next.config` (env de build):** archivo sensible para un dato menor.
+
+### Riesgos
+
+- Una nota con lenguaje técnico que el filtro no detecte (es una lista de patrones); se revisa en el PR de release.
+- El número de ADR puede chocar con otro PR de la misma tanda: renumerar al mergear.
+
+### Verificación
+
+`tests/unit/releaseHistory.test.ts`: orden por semver, versión actual = `package.json`, ocultar versiones no desplegadas, "N cambios", fechas, ambiente, link técnico, notas del historial sin lenguaje técnico, y la parte pura de `release:prepare` (`addReleaseNote`, `parseNotesFile`, `technicalLeak`, `localTime`).

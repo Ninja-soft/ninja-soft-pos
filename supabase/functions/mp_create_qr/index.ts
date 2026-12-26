@@ -41,30 +41,32 @@ Deno.serve(async (req: Request) => {
   ]);
   timer.mark("auth");
   if (session instanceof Response) return session;
-  // Sólo para lanzar las lecturas en paralelo con la membresía: nada se usa
-  // si requireTenantMember responde 403.
   const { tenantId, admin } = session;
   if (!b) return json({ error: "invalid_json" }, 400);
   const amount = Number(b.amount);
   if (!Number.isFinite(amount) || amount <= 0) return json({ error: "invalid_amount" }, 400);
   const title = String(b.title ?? "Venta").slice(0, 120);
 
-  // Miembro activo (SEC-27: requireTenantMember), plan y credencial en UNA
-  // ronda (antes, tres seguidas).
+  // SEC-27b: la membresía va ANTES de leer la credencial. Antes corría en
+  // paralelo (ADR-048) y un no-miembro disparaba la lectura —y el refresh
+  // OAuth— del Access Token de un negocio ajeno aunque después recibiera 403.
+  const member = await requireTenantMember(session, { respond: json });
+  timer.mark("member");
+  if (member instanceof Response) return member;
+
+  // Plan y credencial en paralelo (ya validado el miembro).
   // Gating de plan (enforcement real): el botón del POS sólo se oculta en la
   // UI; acá se bloquea de verdad. Esta Edge corre con service_role (saltea
   // RLS) y crea el intent ANTES del cobro, así que es el primer punto donde hay
   // que validar el plan del tenant. Sin el feature 'mercado_pago' no se genera
   // el link. (El trigger en `payments` es la red de seguridad de la venta.)
-  const [member, { data: mpAllowed }, cred] = await Promise.all([
-    requireTenantMember(session, { respond: json }),
+  const [{ data: mpAllowed }, cred] = await Promise.all([
     admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "mercado_pago" }),
     // Access Token del tenant (producción o prueba según el switch Sandbox;
     // refresh OAuth incluido). ADR-057: la de la sucursal si tiene una propia.
     tenantMpCredential(admin, tenantId, null, { storeId: bodyStoreId(b) }),
   ]);
   timer.mark("prechecks");
-  if (member instanceof Response) return member;
   if (mpAllowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
   if (!cred) return json({ error: "not_connected" }, 400);
 

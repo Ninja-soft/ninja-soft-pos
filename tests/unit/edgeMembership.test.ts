@@ -1,4 +1,6 @@
 // SEC-27: toda Edge que usa el tenant del JWT valida la membresía.
+// SEC-27b: resto de las Edges inline migradas, membresía antes de la
+// credencial, y detección de Edges que toman el tenant del body.
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,6 +8,7 @@ import ts from "typescript";
 import {
   TENANT_AUTH_DENIAL,
   authOutcome,
+  bodyTenantMismatch,
   claimTenantId,
   isBanned,
   membershipOutcome,
@@ -15,20 +18,79 @@ import {
 const ROOT = path.resolve(__dirname, "..", "..");
 const FUNCTIONS = path.join(ROOT, "supabase", "functions");
 
-// Edges migradas a requireTenantMember (SEC-27). No pueden volver al chequeo inline.
+// Edges migradas a requireTenantMember (SEC-27 y SEC-27b). No pueden volver
+// al chequeo inline.
 const MIGRATED = [
+  "ai_cover_image",
+  "catalog_purchase_checkout",
+  "directo",
   "dlocalgo",
   "getnet",
   "gocuotas",
   "mobbex_create_qr",
+  "modo_create_qr",
   "mp_create_qr",
   "mp_cupon",
+  "mp_oauth_start",
   "mp_point",
+  "mp_qr",
+  "pagos360",
+  "payment_provider_data",
+  "payway",
+  "pending_charge_share",
+  "purchase_invoice_ocr",
+  "set_payment_secret",
+  "set_tenant_smtp",
   "talo",
   "tiendita_copy_image",
+  "transfer_watch",
   "ualabis",
   "viumi",
 ];
+
+// SEC-27b: migradas a requireTenantMember que además consultan tenant_users
+// como DATO (otros miembros, cupo del plan) o escriben el claim del invitado.
+const MIGRATED_WITH_DATA = ["invite_user", "member_admin"];
+
+// SEC-27b: Edges con otro camino además del miembro (staff con MFA, ping de
+// staff) o con el tenant de un recurso (cliente, venta): validan sólo la
+// membresía con checkTenantMember.
+const MEMBER_CHECK = [
+  "account_reminders",
+  "ai_assistant",
+  "mp_subscription_checkout",
+  "mp_subscription_manage",
+  "mp_subscription_pause",
+  "mp_update_subscription_amount",
+  "send_receipt_email",
+];
+
+// SEC-27b: la membresía va ANTES de leer la credencial / datos del negocio con
+// service_role (antes iban en el mismo Promise.all). Edge → llamadas que tienen
+// que quedar después de requireTenantMember.
+const MEMBER_FIRST: Record<string, string[]> = {
+  mp_create_qr: ["tenantMpCredential", "rpc"],
+  mp_qr: ["tenantMpCredential", "rpc"],
+  modo_create_qr: ["loadProviderSecret", "intentSecretScope", "rpc"],
+  pagos360: ["loadPagos360", "intentSecretScope", "rpc"],
+  payway: ["loadProviderSecret", "intentSecretScope"],
+  pending_charge_share: ["from", "rpc"],
+};
+
+// SEC-27b: Edges que leen tenant_id del body. Todas son caminos de staff
+// interno (is_internal + MFA de SEC-23, staffMfaRejection) y además lo
+// autorizan con la base o con el nivel de staff. Una Edge nueva que tome el
+// tenant del body sin el MFA de staff hace fallar el test.
+const BODY_TENANT: Record<string, string> = {
+  internal_impersonate: "Sólo staff (is_internal + MFA); el tenant del body es el negocio a impersonar.",
+  internal_tenant_members: "Sólo staff (is_internal + MFA); administra miembros de un negocio elegido.",
+  mp_subscription_checkout: "Staff con MFA y nivel admin/super_admin cobra a otro negocio; el dueño usa su claim.",
+  mp_subscription_manage: "Staff con MFA y nivel admin/super_admin; el dueño usa su claim.",
+  mp_subscription_pause: "Staff con MFA y nivel admin/super_admin; el dueño usa su claim.",
+  mp_update_subscription_amount: "Staff con MFA; el dueño usa su claim.",
+  platform_billing: "Staff con header interno + MFA + RPC internal_billing_profile_get (RLS con el JWT).",
+};
+const BODY_NAMES = new Set(["b", "body", "payload", "input", "params"]);
 
 // Leen current_tenant_id pero validan de otra forma (verificado a mano).
 const ALLOWLIST: Record<string, { reason: string; mustMatch: RegExp }> = {
@@ -61,8 +123,16 @@ type EdgeScan = {
   importsHelper: boolean;
   guardRpc: boolean;
   queriesTenantUsers: boolean;
+  /** SEC-27b: llama checkTenantMember (sólo membresía, user + tenant ya resueltos). */
+  callsCheck: boolean;
+  /** SEC-27b: lee `tenant_id` de un body (b.tenant_id, body["tenant_id"]…). */
+  readsBodyTenant: boolean;
+  /** SEC-27b: llama staffMfaRejection (camino de staff interno con MFA). */
+  callsStaffMfa: boolean;
   /** Posición de la primera llamada a requireTenantMember (-1 si no hay). */
   helperAt: number;
+  /** Posición de la primera llamada (por nombre del callee). */
+  firstCallAt: Record<string, number>;
   /** Posición del primer admin.from / admin.storage / admin.rpc (-1 si no hay). */
   firstAdminUseAt: number;
 };
@@ -74,6 +144,18 @@ const firstStringArg = (c: ts.CallExpression): string | null => {
   return a && (ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a)) ? a.text : null;
 };
 
+/** true si la cadena que arranca en `from("tenant_users")` tiene .eq("user_id", …). */
+function chainFiltersUser(fromCall: ts.CallExpression): boolean {
+  let cur: ts.Node = fromCall;
+  while (cur.parent && ts.isPropertyAccessExpression(cur.parent) && cur.parent.expression === cur) {
+    const call = cur.parent.parent;
+    if (!call || !ts.isCallExpression(call) || call.expression !== cur.parent) return false;
+    if (cur.parent.name.text === "eq" && firstStringArg(call) === "user_id") return true;
+    cur = call;
+  }
+  return false;
+}
+
 function scanEdge(src: string, fileName = "index.ts"): EdgeScan {
   const sf = ts.createSourceFile(fileName, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const out: EdgeScan = {
@@ -82,7 +164,11 @@ function scanEdge(src: string, fileName = "index.ts"): EdgeScan {
     importsHelper: false,
     guardRpc: false,
     queriesTenantUsers: false,
+    callsCheck: false,
+    readsBodyTenant: false,
+    callsStaffMfa: false,
     helperAt: -1,
+    firstCallAt: {},
     firstAdminUseAt: -1,
   };
   const visit = (node: ts.Node) => {
@@ -100,19 +186,53 @@ function scanEdge(src: string, fileName = "index.ts"): EdgeScan {
       node.moduleSpecifier.text === "../_shared/tenantAuth.ts" &&
       node.importClause?.namedBindings &&
       ts.isNamedImports(node.importClause.namedBindings) &&
-      node.importClause.namedBindings.elements.some((el) => el.name.text === "requireTenantMember")
+      node.importClause.namedBindings.elements.some((el) =>
+        ["requireTenantMember", "checkTenantMember"].includes(el.name.text),
+      )
     ) {
       out.importsHelper = true;
+    }
+    // b.tenant_id / body["tenant_id"] (SEC-27b).
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "tenant_id" &&
+      ts.isIdentifier(node.expression) &&
+      BODY_NAMES.has(node.expression.text)
+    ) {
+      out.readsBodyTenant = true;
+    }
+    if (
+      ts.isElementAccessExpression(node) &&
+      ts.isStringLiteral(node.argumentExpression) &&
+      node.argumentExpression.text === "tenant_id" &&
+      ts.isIdentifier(node.expression) &&
+      BODY_NAMES.has(node.expression.text)
+    ) {
+      out.readsBodyTenant = true;
     }
     if (ts.isCallExpression(node)) {
       const name = calleeName(node.expression);
       const arg = firstStringArg(node);
+      if (name) {
+        const at = node.getStart(sf);
+        if (out.firstCallAt[name] === undefined || at < out.firstCallAt[name]) out.firstCallAt[name] = at;
+      }
+      if (ts.isIdentifier(node.expression) && name === "checkTenantMember") out.callsCheck = true;
+      if (ts.isIdentifier(node.expression) && name === "staffMfaRejection") out.callsStaffMfa = true;
       if (ts.isIdentifier(node.expression) && name === "requireTenantMember") {
         out.callsHelper = true;
         if (out.helperAt < 0) out.helperAt = node.getStart(sf);
       }
       if (name === "rpc" && arg && GUARD_RPC.test(arg)) out.guardRpc = true;
-      if (ts.isPropertyAccessExpression(node.expression) && name === "from" && arg === "tenant_users") {
+      // SEC-27b: sólo cuenta como guard si filtra por el usuario
+      // (.eq("user_id", …) en la cadena): leer el dueño o contar miembros no
+      // valida al que llama (ai_assistant pasaba así sin chequear membresía).
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        name === "from" &&
+        arg === "tenant_users" &&
+        chainFiltersUser(node)
+      ) {
         out.queriesTenantUsers = true;
       }
     }
@@ -131,7 +251,7 @@ function scanEdge(src: string, fileName = "index.ts"): EdgeScan {
   return out;
 }
 
-const guarded = (s: EdgeScan) => s.callsHelper || s.guardRpc || s.queriesTenantUsers;
+const guarded = (s: EdgeScan) => s.callsHelper || s.callsCheck || s.guardRpc || s.queriesTenantUsers;
 
 const edges = fs
   .readdirSync(FUNCTIONS, { withFileTypes: true })
@@ -163,11 +283,31 @@ describe("SEC-27 · escáner de Edges", () => {
   it("reconoce las llamadas reales", () => {
     const meta = "const t = user.app_metadata.current_tenant_id;\n";
     expect(scanEdge(meta + "const m = await requireTenantMember(req, { respond: json });").callsHelper).toBe(true);
-    expect(scanEdge(meta + 'await admin.from("tenant_users").select("role");').queriesTenantUsers).toBe(true);
     expect(scanEdge(meta + 'await admin.rpc("ml_edge_guard_billing", {});').guardRpc).toBe(true);
     expect(scanEdge(meta + 'await admin.rpc("shipping_access_check", {});').guardRpc).toBe(true);
     expect(scanEdge('const x = rpc("current_tenant_id");').readsClaim).toBe(false);
     expect(scanEdge('const x = meta["current_tenant_id"];').readsClaim).toBe(true);
+    expect(
+      scanEdge(meta + 'await admin.from("tenant_users").select("role").eq("tenant_id", t).eq("user_id", u.id);')
+        .queriesTenantUsers,
+    ).toBe(true);
+    expect(scanEdge(meta + "const m = await checkTenantMember(admin, user, t, {});").callsCheck).toBe(true);
+  });
+
+  it("SEC-27b: tenant_users sin filtrar por el usuario no es guard", () => {
+    const src =
+      "const t = user.app_metadata.current_tenant_id;\n" +
+      'await admin.from("tenant_users").select("users!inner(email)").eq("tenant_id", t).eq("role", "owner");';
+    const s = scanEdge(src);
+    expect(s.queriesTenantUsers).toBe(false);
+    expect(guarded(s)).toBe(false);
+  });
+
+  it("SEC-27b: detecta el tenant del body", () => {
+    expect(scanEdge('const t = String(b.tenant_id ?? "");').readsBodyTenant).toBe(true);
+    expect(scanEdge('const t = body["tenant_id"];').readsBodyTenant).toBe(true);
+    expect(scanEdge("const t = sub.tenant_id;").readsBodyTenant).toBe(false);
+    expect(scanEdge('const s = "b.tenant_id"; // body.tenant_id').readsBodyTenant).toBe(false);
   });
 });
 
@@ -195,10 +335,64 @@ describe("SEC-27 · membresía en las Edge Functions (estático)", () => {
       const s = scan(fn);
       expect(s.importsHelper, fn).toBe(true);
       expect(s.callsHelper, fn).toBe(true);
-      expect(raw(fn), fn).toMatch(/if \(member instanceof Response\) return member;/);
+      expect(raw(fn), fn).toMatch(/if \((\w+) instanceof Response\) return \1;/);
       expect(s.queriesTenantUsers, fn).toBe(false);
       expect(s.readsClaim, fn).toBe(false);
     }
+    for (const fn of MIGRATED_WITH_DATA) {
+      const s = scan(fn);
+      expect(s.importsHelper, fn).toBe(true);
+      expect(s.callsHelper, fn).toBe(true);
+      expect(raw(fn), fn).toMatch(/if \((\w+) instanceof Response\) return \1;/);
+    }
+    for (const fn of MEMBER_CHECK) {
+      const s = scan(fn);
+      expect(s.importsHelper, fn).toBe(true);
+      expect(s.callsCheck, fn).toBe(true);
+      expect(raw(fn), fn).toMatch(/if \((\w+) instanceof Response\) return \1;/);
+    }
+  });
+
+  it("SEC-27b: no queda ninguna Edge con el chequeo de membresía inline", () => {
+    // Las que siguen consultando tenant_users por el usuario sin el helper son
+    // caminos de staff o el alta del negocio (no validan un miembro).
+    const INLINE_OK = new Set(["create_tenant", "internal_impersonate", "internal_tenant_members"]);
+    const inline = edges.filter((fn) => {
+      const s = scan(fn);
+      return s.queriesTenantUsers && !s.callsHelper && !s.callsCheck && !INLINE_OK.has(fn);
+    });
+    expect(inline).toEqual([]);
+  });
+
+  it("SEC-27b: la membresía va antes de leer la credencial", () => {
+    for (const [fn, calls] of Object.entries(MEMBER_FIRST)) {
+      const s = scan(fn);
+      expect(s.helperAt, fn).toBeGreaterThan(-1);
+      for (const c of calls) {
+        const at = s.firstCallAt[c];
+        expect(at, `${fn}: ${c}`).toBeDefined();
+        expect(at, `${fn}: ${c} antes de requireTenantMember`).toBeGreaterThan(s.helperAt);
+      }
+    }
+  });
+
+  it("SEC-27b: sólo los caminos de staff con MFA toman el tenant del body", () => {
+    const offenders = edges.filter((fn) => {
+      const s = scan(fn);
+      return s.readsBodyTenant && !(BODY_TENANT[fn] && s.callsStaffMfa);
+    });
+    expect(offenders).toEqual([]);
+    for (const fn of Object.keys(BODY_TENANT)) {
+      expect(scan(fn).readsBodyTenant, `${fn}: ya no lee el body, sacala de BODY_TENANT`).toBe(true);
+    }
+  });
+
+  it("SEC-27b: catalog_purchase_checkout usa el tenant de la sesión y rechaza otro en el body", () => {
+    const s = scan("catalog_purchase_checkout");
+    expect(s.readsBodyTenant).toBe(false);
+    expect(s.callsStaffMfa).toBe(false);
+    expect(raw("catalog_purchase_checkout")).toMatch(/bodyTenantMismatch\(b, session\.tenantId\)/);
+    expect(s.firstCallAt.bodyTenantMismatch).toBeLessThan(s.helperAt);
   });
 
   it("tiendita_copy_image ya no copia con service_role sin chequear membresía", () => {
@@ -341,5 +535,18 @@ describe("SEC-27 · tenantMember (lógica pura)", () => {
       ok: false,
       reason: "not_member",
     });
+  });
+});
+
+describe("SEC-27b · bodyTenantMismatch", () => {
+  it("sólo un tenant_id distinto y no vacío es mismatch", () => {
+    expect(bodyTenantMismatch({ tenant_id: "t-2" }, "t-1")).toBe(true);
+    expect(bodyTenantMismatch({ tenant_id: " t-1 " }, "t-1")).toBe(false);
+    expect(bodyTenantMismatch({ tenant_id: "t-1" }, "t-1")).toBe(false);
+    expect(bodyTenantMismatch({ tenant_id: "" }, "t-1")).toBe(false);
+    expect(bodyTenantMismatch({ tenant_id: null }, "t-1")).toBe(false);
+    expect(bodyTenantMismatch({ catalog_id: "c-1" }, "t-1")).toBe(false);
+    expect(bodyTenantMismatch(null, "t-1")).toBe(false);
+    expect(bodyTenantMismatch({ tenant_id: 123 }, "t-1")).toBe(true);
   });
 });

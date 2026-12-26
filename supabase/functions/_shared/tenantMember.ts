@@ -126,3 +126,16 @@ export async function membershipOutcome(
   if (opts.roles && !opts.roles.includes(role)) return deny("role_not_allowed");
   return { ok: true, role };
 }
+
+/**
+ * SEC-27b: true si el body trae un `tenant_id` (no vacío) distinto del negocio
+ * de la sesión. Las Edges que operan el negocio del claim no usan el del body:
+ * si viene otro, responden 403 en lugar de ignorarlo en silencio.
+ */
+export function bodyTenantMismatch(body: unknown, sessionTenantId: string): boolean {
+  if (!body || typeof body !== "object") return false;
+  const raw = (body as { tenant_id?: unknown }).tenant_id;
+  if (raw === null || raw === undefined) return false;
+  const bodyTenant = String(raw).trim();
+  return bodyTenant !== "" && bodyTenant !== sessionTenantId.trim();
+}

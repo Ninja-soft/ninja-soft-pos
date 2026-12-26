@@ -58,6 +58,8 @@
 // conversation_id } la da de baja lógica (sólo si es del usuario).
 // =============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { checkTenantMember } from "../_shared/tenantAuth.ts";
+import { claimTenantId } from "../_shared/tenantMember.ts";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
 import {
   AGG_OPS,
@@ -1251,9 +1253,15 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, reply: out.reply.trim() || "OK", provider, model });
     }
 
-    const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)
-      ?.current_tenant_id;
+    const tenantId = claimTenantId(user.app_metadata);
     if (!tenantId) return json({ error: "no_tenant" }, 400);
+
+    // SEC-27b: miembro activo (no suspendido) del negocio de la sesión. Antes
+    // no se validaba: un usuario dado de baja con el claim viejo seguía usando
+    // el asistente, cuyas tools curadas corren con service_role sobre ese
+    // negocio. (El ping de staff de arriba no necesita negocio.)
+    const member = await checkTenantMember(admin, user, tenantId, { respond: json });
+    if (member instanceof Response) return member;
 
     // ── Historial: baja lógica de una conversación propia ────────────────────
     // No requiere el addon (son datos del propio usuario). Filtra por tenant y

@@ -15,7 +15,7 @@
 // Checkout antes de guardarlo (no guarda credenciales de Checkout API / Plugin
 // VTEX ni credenciales que Getnet rechaza).
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import {
   deleteProviderSecret,
   isScopeUuid,
@@ -102,23 +102,9 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  const {
-    data: { user },
-    error,
-  } = await userClient.auth.getUser();
-  if (error || !user) return json({ error: "unauthorized" }, 401);
-
-  const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)
-    ?.current_tenant_id;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
+  const session = await authenticateTenantUser(req, { respond: json });
+  if (session instanceof Response) return session;
 
   let b: Record<string, unknown>;
   try {
@@ -134,28 +120,22 @@ Deno.serve(async (req: Request) => {
   if (b.store_id != null && !isScopeUuid(b.store_id)) return json({ error: "invalid_store" }, 400);
   const storeId = isScopeUuid(b.store_id) ? b.store_id : null;
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
+  // SEC-27b: owner/manager activo (no suspendido) del tenant de la sesión.
+  // Va antes de payment_secret_scope_check, que agrega lo de la sucursal
+  // (acceso a ella y multi_sucursal en el plan).
+  const member = await requireTenantMember(session, { respond: json, roles: ["owner", "manager"] });
+  if (member instanceof Response) return member;
+  const { user, tenantId, admin } = member;
 
-  // Guard: owner/manager activo del tenant (y, por sucursal, acceso a ella y
-  // multi_sucursal en el plan).
   const { data: scopeErr, error: scopeRpcErr } = await admin.rpc("payment_secret_scope_check", {
     p_tenant: tenantId,
     p_user: user.id,
     p_store: storeId,
   });
   if (scopeRpcErr) {
-    // Base sin la migración: sólo existe la credencial del negocio.
+    // Base sin la migración: sólo existe la credencial del negocio (la
+    // membresía owner/manager ya se validó arriba).
     if (storeId) return json({ error: "store_scope_unavailable" }, 409);
-    const { data: mem } = await admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-    if (!mem || !["owner", "manager"].includes(mem.role as string)) {
-      return json({ error: "forbidden" }, 403);
-    }
   } else if (scopeErr) {
     return json({ error: scopeErr }, scopeErrorStatus(String(scopeErr)));
   }

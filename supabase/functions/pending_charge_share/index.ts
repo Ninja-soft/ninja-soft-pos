@@ -12,7 +12,7 @@
 // Límites anti abuso: 5 envíos por cobro y 60 por negocio por hora.
 // Deploy: verify_jwt = true.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { sendWithChain } from "../_shared/mailer.ts";
 import { businessDisplayName, fetchTradeName } from "../_shared/businessName.ts";
 
@@ -192,21 +192,13 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   try {
-    const url = Deno.env.get("SUPABASE_URL")!;
-    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-    const userClient = createClient(url, anonKey, {
-      global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-      auth: { persistSession: false },
-    });
-    const [{ data: { user }, error }, b] = await Promise.all([
-      userClient.auth.getUser(),
+    // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant), en
+    // paralelo con el body.
+    const [session, b] = await Promise.all([
+      authenticateTenantUser(req, { respond: json }),
       req.json().catch(() => null) as Promise<{ pending_charge_id?: string; to?: string; note?: string } | null>,
     ]);
-    if (error || !user) return json({ error: "unauthorized" }, 401);
-    const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)?.current_tenant_id;
-    if (!tenantId) return json({ error: "no_tenant" }, 400);
+    if (session instanceof Response) return session;
     if (!b) return json({ error: "invalid_json" }, 400);
 
     const chargeId = String(b.pending_charge_id ?? "").trim();
@@ -216,13 +208,15 @@ Deno.serve(async (req: Request) => {
     if (!/^[0-9a-f-]{36}$/i.test(chargeId)) return json({ error: "invalid_charge" }, 400);
     if (!EMAIL_RE.test(to) || to.length > 200) return json({ error: "invalid_to" }, 400);
 
-    const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
+    // SEC-27b: miembro activo ANTES de leer el cobro y el branding con
+    // service_role (antes iba en la misma ronda).
+    const mem = await requireTenantMember(session, { respond: json });
+    if (mem instanceof Response) return mem;
+    const { user, tenantId, admin } = mem;
     const hourAgo = new Date(Date.now() - 3600_000).toISOString();
 
     // Todo lo independiente en paralelo (una ronda a la base).
-    const [memRes, chargeRes, featRes, brandRes, tenantRes, sentRes, perChargeRes] = await Promise.all([
-      admin.from("tenant_users").select("role").eq("tenant_id", tenantId).eq("user_id", user.id)
-        .eq("status", "active").maybeSingle(),
+    const [chargeRes, featRes, brandRes, tenantRes, sentRes, perChargeRes] = await Promise.all([
       admin.from("pending_charges")
         .select("id, tenant_id, store_id, status, expires_at, share_url, amount, provider_key, customer_name, customer_email, lines, shared_via, share_count")
         .eq("id", chargeId).eq("tenant_id", tenantId).is("deleted_at", null).maybeSingle(),
@@ -235,8 +229,6 @@ Deno.serve(async (req: Request) => {
         .eq("pending_charge_id", chargeId).eq("kind", "shared").eq("data->>via", "email"),
     ]);
 
-    const mem = memRes.data as { role: string } | null;
-    if (!mem) return json({ error: "forbidden" }, 403);
     if (featRes.data !== true) return json({ error: "feature_not_in_plan" }, 403);
     const c = chargeRes.data as {
       id: string;

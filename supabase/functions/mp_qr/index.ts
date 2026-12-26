@@ -46,7 +46,6 @@
 //     viejos). Medio apagado en la sucursal o la caja →
 //     payment_method_disabled_in_store.
 // =============================================================================
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { MP_API, mpHeaders, tenantMpCredential } from "../_shared/mpAuth.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope } from "../_shared/paymentSecrets.ts";
 import {
@@ -57,6 +56,7 @@ import {
 } from "../_shared/mpIntents.ts";
 import { geocodeAr } from "../_shared/geocode.ts";
 import { edgeTimer } from "../_shared/timing.ts";
+import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import {
   buildGeocodeQuery,
   buildPosBody,
@@ -104,24 +104,14 @@ Deno.serve(async (req: Request) => {
     });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const url = Deno.env.get("SUPABASE_URL")!;
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
-
-  const userClient = createClient(url, anonKey, {
-    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    auth: { persistSession: false },
-  });
-  // Auth y body en paralelo (ADR-048, "QR más rápido").
-  const [{ data: { user }, error }, body] = await Promise.all([
-    userClient.auth.getUser(),
+  // Auth y body en paralelo (ADR-048, "QR más rápido"). SEC-27b: getUser +
+  // claim current_tenant_id con el helper (401 / 400 no_tenant).
+  const [session, body] = await Promise.all([
+    authenticateTenantUser(req, { respond: json }),
     req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
   ]);
   timer.mark("auth");
-  if (error || !user) return json({ error: "unauthorized" }, 401);
-  const tenantId = (user.app_metadata as { current_tenant_id?: string } | null)
-    ?.current_tenant_id;
-  if (!tenantId) return json({ error: "no_tenant" }, 400);
+  if (session instanceof Response) return session;
 
   if (!body) return json({ error: "invalid_json" }, 400);
   const b: Record<string, unknown> = body;
@@ -130,23 +120,22 @@ Deno.serve(async (req: Request) => {
     return json({ error: "invalid_action" }, 400);
   }
 
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
+  // SEC-27b: membresía ANTES de leer la credencial (antes iba en el mismo
+  // Promise.all y un no-miembro disparaba la lectura —y el refresh OAuth— del
+  // token de un negocio ajeno aunque después recibiera 403).
+  const member = await requireTenantMember(session, { respond: json });
+  timer.mark("member");
+  if (member instanceof Response) return member;
+  const { user, tenantId, admin } = member;
 
-  // create: membresía, plan, credencial y config de la caja QR en UNA ronda
-  // (antes eran cuatro consultas seguidas antes de llamar a Mercado Pago).
+  // create: plan, credencial y config de la caja QR en UNA ronda (antes eran
+  // cuatro consultas seguidas antes de llamar a Mercado Pago).
   const featureOk = () =>
     admin
       .rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "mercado_pago" })
       .then((r: { data: unknown }) => r.data === true);
   const isCreate = action === "create";
-  const [{ data: mem }, createFeature, createCred, createConfig] = await Promise.all([
-    admin
-      .from("tenant_users")
-      .select("role")
-      .eq("tenant_id", tenantId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle(),
+  const [createFeature, createCred, createConfig] = await Promise.all([
     isCreate ? featureOk() : Promise.resolve(false),
     // ADR-057: credencial de la sucursal del POS (si tiene una propia).
     isCreate ? tenantMpCredential(admin, tenantId, null, { storeId: bodyStoreId(b) }) : Promise.resolve(null),
@@ -161,8 +150,7 @@ Deno.serve(async (req: Request) => {
       : Promise.resolve({} as Record<string, unknown>),
   ]);
   timer.mark("prechecks");
-  if (!mem) return json({ error: "forbidden" }, 403);
-  const canManage = mem.role === "owner" || mem.role === "manager";
+  const canManage = member.role === "owner" || member.role === "manager";
 
   const readConfig = async (): Promise<Record<string, unknown>> => {
     const { data } = await admin

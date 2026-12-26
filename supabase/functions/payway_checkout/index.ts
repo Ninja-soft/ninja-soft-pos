@@ -29,6 +29,10 @@
 //         sigue pendiente; el poll del POS (Edge payway status) lo resuelve y
 //         no se acepta otro pago mientras tanto (409 payment_in_review).
 //
+// Tope persistente de intentos (SEC-64, ADR-195, _shared/cardAttempts.ts):
+// antes de cobrar se reserva el intento; pasado el tope por cobro o por IP →
+// 429 card_attempts_exceeded {scope}. `info` avisa card_blocked.
+//
 // Dialecto del SDK oficial payway-ar/sdk-node-ventaonline (tokens/payments v2,
 // amount entero en centavos, payment_type single).
 // =============================================================================
@@ -47,6 +51,15 @@ import {
 } from "../_shared/payway.ts";
 import { intentSecretScope, loadProviderSecret } from "../_shared/paymentSecrets.ts";
 import { businessDisplayName, fetchTradeName } from "../_shared/businessName.ts";
+import {
+  CARD_ATTEMPT_LIMITS,
+  COUNTED_OUTCOMES,
+  beginCardAttempt,
+  blockedResponse,
+  finishCardAttempt,
+  hashIp,
+  paywayAttemptOutcome,
+} from "../_shared/cardAttempts.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -61,7 +74,8 @@ const json = (b: unknown, s = 200) =>
   });
 
 // Ráfagas desde una misma IP (best-effort por isolate, ADR-098): la página
-// pública pide `info` una vez y `pay` por intento; 120/min sobra.
+// pública pide `info` una vez y `pay` por intento; 120/min sobra. Primera
+// barrera: el tope real de intentos de tarjeta es persistente (SEC-64).
 const ipLimiter = createIpLimiter(120, 60_000);
 
 Deno.serve(async (req: Request) => {
@@ -111,7 +125,7 @@ Deno.serve(async (req: Request) => {
 
   // ── info: datos públicos del checkout ───────────────────────────────────────
   if (action === "info") {
-    const [{ data: tenant }, { data: branding }, { data: plans }] =
+    const [{ data: tenant }, { data: branding }, { data: plans }, { count: failures }] =
       await Promise.all([
         admin.from("tenants").select("name").eq("id", row.tenant_id).maybeSingle(),
         admin
@@ -126,6 +140,11 @@ Deno.serve(async (req: Request) => {
           .eq("provider_key", "payway")
           .eq("is_active", true)
           .order("sort"),
+        admin
+          .from("card_payment_attempts")
+          .select("id", { count: "exact", head: true })
+          .eq("intent_id", row.id)
+          .in("outcome", [...COUNTED_OUTCOMES]),
       ]);
     return json({
       status: row.status,
@@ -147,6 +166,8 @@ Deno.serve(async (req: Request) => {
       debit_brands: PAYWAY_BRANDS.filter((x) => x.debit).map((x) => x.key),
       public_apikey: sec.public_apikey,
       tokens_url: `${base}/tokens`,
+      // SEC-64: el cobro agotó los intentos de tarjeta.
+      card_blocked: (failures ?? 0) >= CARD_ATTEMPT_LIMITS.perIntent,
     });
   }
 
@@ -187,6 +208,21 @@ Deno.serve(async (req: Request) => {
     else if (installments > 1) return json({ error: "plan_not_available" }, 400);
     const finalAmount = finalAmountWithSurcharge(Number(row.amount), surchargePct);
 
+    // Tope persistente de intentos (SEC-64): se reserva ANTES de cobrar y se
+    // cierra con el resultado.
+    const begin = await beginCardAttempt(admin, {
+      intentId: row.id,
+      provider: "payway",
+      ipHash: await hashIp(clientIp(req), Deno.env.get("CARD_ATTEMPTS_IP_PEPPER") ?? undefined),
+    });
+    if (begin.kind === "blocked") {
+      const blocked = blockedResponse(begin.scope);
+      return json(blocked.body, blocked.status);
+    }
+    if (begin.kind === "error") return json({ ok: false, error: "card_attempts_unavailable" }, 503);
+    if (begin.kind === "unavailable") console.warn("[payway_checkout] card_attempts: falta la RPC (migración SEC-64)");
+    const attemptId = begin.kind === "allowed" ? begin.attemptId : null;
+
     let r: Response;
     try {
       r = await fetch(`${base}/payments`, {
@@ -207,10 +243,12 @@ Deno.serve(async (req: Request) => {
         ),
       });
     } catch {
+      await finishCardAttempt(admin, attemptId, "gateway");
       return json({ ok: false, error: "payway_error", reason: "gateway", detail: "unreachable" }, 502);
     }
     const body = await r.json().catch(() => null);
     const outcome = classifyPayResponse(r.status, body, toCents(finalAmount));
+    await finishCardAttempt(admin, attemptId, paywayAttemptOutcome(outcome));
 
     if (outcome.kind === "approved") {
       await admin

@@ -435,6 +435,27 @@
       "sig": "_capabilities_cached(p_tenant uuid, p_user uuid, p_store uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_card_attempt_audit_block(p_intent uuid, p_tenant uuid, p_provider text, p_failures integer, p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_card_attempt_begin(p_intent uuid, p_provider text, p_ip_hash text, p_intent_limit integer, p_ip_limit integer, p_ip_window_seconds integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_card_attempt_finish(p_attempt uuid, p_outcome text, p_intent_limit integer)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -14425,6 +14446,15 @@
       "kind": "r",
       "name": "business_profiles",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "card_payment_attempts",
+      "policies": 0,
       "rls": true
     },
     {

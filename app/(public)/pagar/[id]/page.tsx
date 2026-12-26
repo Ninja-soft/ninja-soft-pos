@@ -57,9 +57,11 @@ type Info = {
   tokens_url?: string;
   /** Getnet: false = el checkout propio todavía no está habilitado. */
   available?: boolean;
+  /** SEC-64: el cobro agotó los intentos con tarjeta. */
+  card_blocked?: boolean;
 };
 
-type PayRes = { ok?: boolean; status?: string; error?: string; reason?: string };
+type PayRes = { ok?: boolean; status?: string; error?: string; reason?: string; scope?: string };
 
 const BRAND_LABELS: Record<string, string> = {
   visa: "Visa",
@@ -74,7 +76,7 @@ const BRAND_LABELS: Record<string, string> = {
 
 const fmt = (n: number) => n.toLocaleString("es-AR", { style: "currency", currency: "ARS" });
 
-type Phase = "form" | "paying" | "done" | "review" | "unavailable" | "disabled";
+type Phase = "form" | "paying" | "done" | "review" | "unavailable" | "disabled" | "blocked";
 type Field = keyof CardFieldErrors;
 
 export default function PagarPage() {
@@ -116,6 +118,7 @@ export default function PagarPage() {
             setPhase("done");
           } else if (i.status !== "pending") setPhase("unavailable");
           else if (i.available === false) setPhase("disabled");
+          else if (i.card_blocked) setPhase("blocked");
         }
       })
       .catch(() => setLoadError(true));
@@ -233,6 +236,8 @@ export default function PagarPage() {
       setPhase("unavailable");
     } else if (result.error === "checkout_api_unavailable") {
       setPhase("disabled");
+    } else if (result.error === "card_attempts_exceeded" && result.scope !== "ip") {
+      setPhase("blocked");
     } else {
       fail({
         title: result.status === "rejected_attempt" ? "Pago rechazado" : "No se pudo completar el pago",
@@ -294,6 +299,12 @@ export default function PagarPage() {
             </StateCard>
           ) : phase === "review" ? (
             <StateCard tone="warning" title="Pago en revisión" text={payError?.text ?? ""} />
+          ) : phase === "blocked" ? (
+            <StateCard
+              tone="neutral"
+              title="Se superaron los intentos con tarjeta"
+              text={paywayPayMessage({ error: "card_attempts_exceeded", scope: "intent" })}
+            />
           ) : phase === "disabled" ? (
             <StateCard
               tone="neutral"

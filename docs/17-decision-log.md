@@ -7070,3 +7070,38 @@ Desde ADR-193 cada deploy corta una versión y deja su registro técnico (`docs/
 ### Verificación
 
 `tests/unit/releaseHistory.test.ts`: orden por semver, versión actual = `package.json`, ocultar versiones no desplegadas, "N cambios", fechas, ambiente, link técnico, notas del historial sin lenguaje técnico, y la parte pura de `release:prepare` (`addReleaseNote`, `parseNotesFile`, `technicalLeak`, `localTime`).
+
+---
+
+## ADR-195: Tope persistente de intentos de tarjeta en los checkouts propios (SEC-64)
+
+**Fecha:** 2026-12-26 · **Estado:** propuesta · migración `20270130100000_sec64_card_attempts.sql` · **Hito:** seguridad
+
+### Contexto
+
+`getnet_checkout` y `payway_checkout` son Edges públicas (`verify_jwt = false`, registro SEC-28): el uuid del intent en `/pagar/{intent}` es la credencial del cobro. El único freno era el limitador en memoria de ADR-098 (120/min por IP y por isolate), que se reinicia en frío y no se comparte entre isolates. Con un link de cobro alcanzaba para probar tarjetas robadas (card testing) contra el procesador a nombre del comercio: riesgo de multas y de que Getnet/Payway den de baja la cuenta.
+
+### Decisión
+
+- **Tabla `card_payment_attempts`** (uuid pk, `tenant_id`, `intent_id`, `provider`, `ip_hash`, `outcome`, fechas). RLS activa **sin policies** y sin grants a `anon` / `authenticated`: sólo la usan las Edges con `service_role`. La IP nunca se guarda en claro: la Edge manda `sha256(pepper + "|" + IP)` (secret opcional `CARD_ATTEMPTS_IP_PEPPER`; si falta, un pepper fijo). Sin IP conocida sólo aplica el tope por cobro. No es dato de negocio: la propia RPC borra de a poco lo de más de 30 días (sin cron).
+- **RPC atómica `_card_attempt_begin`** (SECURITY DEFINER, `search_path` fijo, EXECUTE sólo `service_role`): lock de transacción por cobro y por IP (siempre en ese orden), cuenta fallidos y, si no pasó ningún tope, inserta el intento `pending`. Al contar el intento en curso, requests en paralelo no pasan el tope. **`_card_attempt_finish`** lo cierra con su resultado.
+- **Límites** (`CARD_ATTEMPT_LIMITS` en `supabase/functions/_shared/cardAttempts.ts`, la RPC los valida en rango): **5 fallidos por cobro** en toda su vida, de cualquier IP; **20 fallidos por IP en 1 hora**, sumando todos los cobros de todos los negocios. Pasado el tope: 429 `{error: "card_attempts_exceeded", scope: "intent" | "ip"}`; `info` devuelve `card_blocked` y la página muestra el estado terminal (por IP: "esperá un rato").
+- **Qué cuenta:** rechazo del emisor (`rejected`), datos de tarjeta o token inválidos (`error`) y el intento en curso (`pending`, también si la Edge se cayó en el medio). **No cuenta:** aprobado, en revisión / sin respuesta (`review`: el intent queda reservado igual), fallas del comercio o del procesador (`gateway`: credenciales, no habilitado, caído, cotización de cuotas) y monto distinto (`mismatch`: el intent se rechaza entero).
+- **Auditoría:** `card_attempts_intent_blocked` en `audit_logs` (entidad `mp_payment_intents`, tenant del cobro) una sola vez por cobro, al cerrar el intento que llega al tope o al primer rechazo por tope.
+- El limitador en memoria sigue como **primera barrera**. Orden de despliegue libre: sin la RPC (PGRST202) la Edge sigue sólo con el límite en memoria; cualquier otro error de la RPC corta el cobro con 503 (no se cobra sin poder contar).
+
+### Alternativas descartadas
+
+- **Contar en `mp_payment_intents`:** no sirve para el tope por IP entre cobros y mezcla seguridad con el estado del cobro.
+- **Cancelar el intent al llegar al tope:** el cajero puede querer cobrarlo con otro medio; se bloquea sólo la tarjeta en el link.
+- **Límites fijos en SQL:** quedan en un solo lugar del código (constantes documentadas) y la RPC sólo los valida.
+
+### Riesgos
+
+- NAT / redes compartidas: 20 fallidos por hora desde una misma IP pública bloquean a todos ahí. Es holgado para uso legítimo; se ajusta en la constante.
+- Un ataque distribuido en muchas IPs igual se corta en 5 por cobro, pero puede probar en muchos cobros si consigue muchos links (cada link lo genera el POS del comercio).
+- El número de ADR puede chocar con otro PR de la misma tanda: renumerar al mergear.
+
+### Verificación
+
+`tests/unit/cardAttempts.test.ts` (límites, espejo de la lista de la migración, mapeo de resultados de Getnet y Payway, hash de IP, lectura de la RPC, respuesta 429 y copy) y `tests/integration/rls-card-attempts.test.ts` (sin EXECUTE para anon / authenticated, bloqueo por cobro con una sola auditoría, lo que no cuenta, tope por IP entre cobros, argumentos inválidos).

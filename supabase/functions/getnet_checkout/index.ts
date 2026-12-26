@@ -28,6 +28,9 @@
 //       - DENIED → rechazo del emisor; el intent sigue pendiente (402).
 //       - error del gateway / datos → 502 getnet_error (sigue pendiente).
 //       - otro estado → 202 pending_review; el poll del POS lo resuelve.
+//     Tope persistente de intentos (SEC-64, ADR-195, _shared/cardAttempts.ts):
+//     antes de tokenizar se reserva el intento; pasado el tope por cobro o por
+//     IP → 429 card_attempts_exceeded {scope}. `info` avisa card_blocked.
 // =============================================================================
 import { clientIp, createIpLimiter, readJsonLimited } from "../_shared/requestGuard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
@@ -59,6 +62,16 @@ import {
 import { getnetPanRelayEnabled, loadGetnetSlot } from "../_shared/getnet_server.ts";
 import { intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { businessDisplayName, fetchTradeName } from "../_shared/businessName.ts";
+import {
+  CARD_ATTEMPT_LIMITS,
+  COUNTED_OUTCOMES,
+  type CardAttemptOutcome,
+  beginCardAttempt,
+  blockedResponse,
+  finishCardAttempt,
+  getnetAttemptOutcome,
+  hashIp,
+} from "../_shared/cardAttempts.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -69,7 +82,8 @@ const json = (b: unknown, s = 200) =>
   new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 
 // Ráfagas desde una misma IP (best-effort por isolate, ADR-098): la página
-// pública pide `info` una vez y `pay` por intento; 120/min sobra.
+// pública pide `info` una vez y `pay` por intento; 120/min sobra. Primera
+// barrera: el tope real de intentos de tarjeta es persistente (SEC-64).
 const ipLimiter = createIpLimiter(120, 60_000);
 
 Deno.serve(async (req: Request) => {
@@ -107,7 +121,7 @@ Deno.serve(async (req: Request) => {
 
   // ── info: datos públicos del checkout ───────────────────────────────────────
   if (action === "info") {
-    const [{ data: tenant }, { data: branding }, { data: plans }] = await Promise.all([
+    const [{ data: tenant }, { data: branding }, { data: plans }, { count: failures }] = await Promise.all([
       admin.from("tenants").select("name").eq("id", row.tenant_id).maybeSingle(),
       admin.from("tenant_branding").select("logo_url, accent, legal_name").eq("tenant_id", row.tenant_id).maybeSingle(),
       admin
@@ -117,6 +131,11 @@ Deno.serve(async (req: Request) => {
         .eq("provider_key", "getnet")
         .eq("is_active", true)
         .order("sort"),
+      admin
+        .from("card_payment_attempts")
+        .select("id", { count: "exact", head: true })
+        .eq("intent_id", row.id)
+        .in("outcome", [...COUNTED_OUTCOMES]),
     ]);
     return json({
       provider: "getnet",
@@ -140,6 +159,8 @@ Deno.serve(async (req: Request) => {
       // La tarjeta viaja a esta Edge (no hay tokenización desde el navegador).
       tokenize: "server",
       available,
+      // SEC-64: el cobro agotó los intentos de tarjeta.
+      card_blocked: (failures ?? 0) >= CARD_ATTEMPT_LIMITS.perIntent,
     });
   }
 
@@ -218,6 +239,22 @@ Deno.serve(async (req: Request) => {
       .eq("mp_payment_id", row.mp_payment_id);
   }
 
+  // 0) Tope persistente de intentos (SEC-64): se reserva ANTES de tocar la
+  // tarjeta; cada salida de acá en adelante cierra el intento con su resultado.
+  const begin = await beginCardAttempt(admin, {
+    intentId: row.id,
+    provider: "getnet",
+    ipHash: await hashIp(clientIp(req), Deno.env.get("CARD_ATTEMPTS_IP_PEPPER") ?? undefined),
+  });
+  if (begin.kind === "blocked") {
+    const r = blockedResponse(begin.scope);
+    return json(r.body, r.status);
+  }
+  if (begin.kind === "error") return json({ ok: false, error: "card_attempts_unavailable" }, 503);
+  if (begin.kind === "unavailable") console.warn(JSON.stringify({ fn: "getnet_checkout", step: "card_attempts", missing: true }));
+  const attemptId = begin.kind === "allowed" ? begin.attemptId : null;
+  const finish = (o: CardAttemptOutcome) => finishCardAttempt(admin, attemptId, o);
+
   // 1) Tokenizar la tarjeta en Getnet (el PAN no se guarda ni se loguea).
   const tokUrl = `${auth.host}${API_TOKENIZE_PATH}`;
   let numberToken: string | null = null;
@@ -234,12 +271,15 @@ Deno.serve(async (req: Request) => {
     if (!numberToken) {
       const a = makeAttempt("tokenize", tokUrl, r.status, text, secrets);
       console.error(JSON.stringify({ fn: "getnet_checkout", intent: row.id, ...a }));
+      // Tarjeta mal cargada (400) o token rechazado: cuenta. 403 = comercio sin habilitar.
+      await finish(r.status === 403 ? "gateway" : "error");
       return json(
         { ok: false, error: "getnet_error", reason: r.status === 403 ? "not_enabled" : r.status === 400 ? "card_data" : "token" },
         502,
       );
     }
   } catch {
+    await finish("gateway");
     return json({ ok: false, error: "getnet_error", reason: "gateway", detail: "unreachable" }, 502);
   }
 
@@ -256,6 +296,7 @@ Deno.serve(async (req: Request) => {
     if (!r || !r.ok) {
       const a = makeAttempt("quotes", qUrl, r?.status ?? 0, text, secrets);
       console.error(JSON.stringify({ fn: "getnet_checkout", intent: row.id, ...a }));
+      await finish("gateway");
       return json({ ok: false, error: "plan_not_available" }, 400);
     }
     let parsed: unknown = null;
@@ -265,7 +306,10 @@ Deno.serve(async (req: Request) => {
       parsed = null;
     }
     quote = pickQuote(parseQuotes(parsed), installments, cents);
-    if (!quote) return json({ ok: false, error: "plan_not_available" }, 400);
+    if (!quote) {
+      await finish("gateway");
+      return json({ ok: false, error: "plan_not_available" }, 400);
+    }
   }
 
   // 3) Reservar el intento en el intent (idempotencia) y cobrar.
@@ -278,7 +322,10 @@ Deno.serve(async (req: Request) => {
     .eq("status", "pending")
     .is("mp_payment_id", null)
     .select("id");
-  if (!claimed || claimed.length === 0) return json({ error: "payment_in_review" }, 409);
+  if (!claimed || claimed.length === 0) {
+    await finish("review");
+    return json({ error: "payment_in_review" }, 409);
+  }
 
   const payUrl = `${auth.host}${API_PAYMENTS_PATH}`;
   let res: Response;
@@ -303,6 +350,7 @@ Deno.serve(async (req: Request) => {
     });
   } catch {
     // Sin respuesta: el payment_id queda reservado y el poll del POS lo resuelve.
+    await finish("review");
     return json({ ok: false, status: "pending_review", state: "NO_RESPONSE" }, 202);
   }
   const text = await res.text().catch(() => "");
@@ -313,6 +361,7 @@ Deno.serve(async (req: Request) => {
     body = null;
   }
   const outcome = classifyApiPayResponse(res.status, body, cents);
+  await finish(getnetAttemptOutcome(outcome));
 
   if (outcome.kind === "approved") {
     await admin

@@ -15,6 +15,11 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 - **Pantalla Acerca de con historial de versiones (PRD-64 · ADR-194).** Desde el menú del usuario (POS, panel del dueño y panel interno): logo, versión grande con el ambiente, tabla *Sistema* (versión, compilación = commit del build como en `/api/health`, publicada en hora de Argentina, dirección, ambiente, usuario, negocio / sucursal) y el *Historial de versiones* en línea de tiempo, con la actual abierta y la marca "VERSIÓN ACTUAL" y las anteriores colapsadas (título, fecha y "N cambios"). Las notas son para el cliente y viven en `lib/releases/history.json`: `pnpm release:prepare` ahora pide título y cambios (`--title`, `--change` repetible, `--notes-file` o preguntando en la terminal) y rechaza ids de tareas, migraciones, Edge Functions y backticks. Cargadas `0.1.0` y `0.2.0`. El staff NinjaSoft ve además el link al registro técnico `docs/releases/vX.Y.Z.md`. Función BASE (siempre visible, sin tablas ni migración ni feature de plan).
 
+
+### Security
+
+- **Tope persistente de intentos de tarjeta en los checkouts propios (SEC-64 · ADR-195).** `getnet_checkout` y `payway_checkout` (públicas: el link `/pagar/{intent}` es la credencial) sólo tenían 120/min por IP e isolate en memoria y servían para probar tarjetas robadas. Ahora cada intento se reserva en Postgres antes de tocar la tarjeta: máximo **5 intentos fallidos por cobro** (después el link queda bloqueado para tarjeta, 429 `card_attempts_exceeded` scope `intent`, y se audita `card_attempts_intent_blocked` una vez) y **20 fallidos por IP por hora** sumando todos los cobros (scope `ip`; la IP se guarda como sha256 con pepper, nunca en claro). El aprobado no cuenta, tampoco las fallas del comercio o del procesador. `info` devuelve `card_blocked` y `/pagar/[id]` muestra el estado. Migración `20270130100000_sec64_card_attempts.sql` (tabla `card_payment_attempts` sin policies + RPC `_card_attempt_begin` / `_card_attempt_finish` SECURITY DEFINER sólo para `service_role`). Redeploy: `getnet_checkout`, `payway_checkout`. Secret opcional `CARD_ATTEMPTS_IP_PEPPER`.
+
 ---
 
 ## [0.2.0] - 2026-11-18

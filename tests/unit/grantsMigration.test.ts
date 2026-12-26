@@ -31,6 +31,18 @@ const POST_SEC07_TABLE_GRANTS: Record<
   },
 };
 
+/**
+ * Tablas creadas DESPUÉS de SEC-07, con la migración que las crea y deja sus
+ * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
+ */
+const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // SEC-64 (ADR-195): intentos de tarjeta de los checkouts propios; sólo service_role.
+  card_payment_attempts: {
+    migration: "20270130100000_sec64_card_attempts.sql",
+    sql: "revoke all on table public.card_payment_attempts from anon, authenticated;",
+  },
+};
+
 describe("grants-migration", () => {
   it("objetivo: anon sin escritura y tablas sin policy sin grants; vistas intactas", () => {
     const out = mod.toTarget(
@@ -69,9 +81,13 @@ describe("grants-migration", () => {
     // La migración de SEC-07 ya está aplicada (inmutable): se compara contra el
     // objetivo de ese momento, deshaciendo los cambios de grants de tabla que
     // hicieron migraciones posteriores. Cada uno tiene que existir de verdad.
+    for (const [name, created] of Object.entries(POST_SEC07_NEW_TABLES)) {
+      expect(current.tables.some((t) => t.name === name), name).toBe(true);
+      expect(fs.readFileSync(path.join(ROOT, "supabase", "migrations", created.migration), "utf8")).toContain(created.sql);
+    }
     const expected: Snap = {
       ...current,
-      tables: current.tables.map((t) => {
+      tables: current.tables.filter((t) => !POST_SEC07_NEW_TABLES[t.name]).map((t) => {
         const later = POST_SEC07_TABLE_GRANTS[t.name];
         if (!later) return t;
         expect({ anon: t.anon, authenticated: t.authenticated }, `${t.name} (${later.migration})`).toEqual(later.now);

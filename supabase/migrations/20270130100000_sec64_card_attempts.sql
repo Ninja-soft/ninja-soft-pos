@@ -11,7 +11,8 @@
 --   * tenant_id / intent_id / provider del cobro.
 --   * ip_hash: sha256(pepper + IP) que calcula la Edge (la IP nunca en claro;
 --     null si no se conoce → sólo cuenta el tope por cobro).
---   * outcome: 'pending' (en curso) → approved | rejected | error | review |
+--   * outcome: 'pending' (en curso; cuenta sólo 10 min: un intento que la Edge
+--     no cerró no bloquea el cobro para siempre) → approved | rejected | error | review |
 --     gateway | mismatch. Cuentan para el tope: pending, rejected, error
 --     (espejo en supabase/functions/_shared/cardAttempts.ts, COUNTED_OUTCOMES).
 --
@@ -146,7 +147,8 @@ begin
   select count(*) into v_intent_fail
     from card_payment_attempts a
    where a.intent_id = p_intent
-     and a.outcome in ('pending', 'rejected', 'error');
+     and (a.outcome in ('rejected', 'error')
+          or (a.outcome = 'pending' and a.created_at > now() - interval '10 minutes'));
   if v_intent_fail >= p_intent_limit then
     perform _card_attempt_audit_block(p_intent, v_tenant, p_provider, v_intent_fail, p_intent_limit);
     return jsonb_build_object('ok', false, 'scope', 'intent', 'failures', v_intent_fail, 'limit', p_intent_limit);
@@ -157,7 +159,8 @@ begin
       from card_payment_attempts a
      where a.ip_hash = p_ip_hash
        and a.created_at > now() - make_interval(secs => p_ip_window_seconds)
-       and a.outcome in ('pending', 'rejected', 'error');
+       and (a.outcome in ('rejected', 'error')
+          or (a.outcome = 'pending' and a.created_at > now() - interval '10 minutes'));
     if v_ip_fail >= p_ip_limit then
       return jsonb_build_object('ok', false, 'scope', 'ip', 'failures', v_ip_fail, 'limit', p_ip_limit);
     end if;
@@ -235,7 +238,8 @@ begin
   select count(*) into v_failures
     from card_payment_attempts a
    where a.intent_id = v_intent
-     and a.outcome in ('pending', 'rejected', 'error');
+     and (a.outcome in ('rejected', 'error')
+          or (a.outcome = 'pending' and a.created_at > now() - interval '10 minutes'));
 
   if p_outcome in ('rejected', 'error') and v_failures >= p_intent_limit then
     perform _card_attempt_audit_block(v_intent, v_tenant, v_provider, v_failures, p_intent_limit);

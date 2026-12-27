@@ -138,6 +138,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # OPS-17 (ADR-221): tenant QA local (supabase/seed-e2e.sql) + sesión E2E
+      # del owner QA, exportada a $GITHUB_ENV; después se valida que el
+      # global-setup de Playwright la inyecta y que el tenant tiene lo que
+      # piden los specs. Base de OPS-18 (job e2e-full). Va al final para no
+      # sumar datos antes de la suite RLS ni del barrido.
+      - name: Tenant QA local y sesión E2E
+        run: node scripts/e2e-local-setup.mjs
+
+      - name: Verificar sesión E2E y tenant QA
+        run: |
+          eval "$(supabase status -o env | sed 's/^/export /')"
+          export SUPABASE_TEST_SERVICE_KEY="$SERVICE_ROLE_KEY"
+          export E2E_REQUIRE_LOCAL_SESSION=1
+          pnpm exec vitest run tests/integration/e2e-local-session.test.ts
+
   # Smoke E2E (OPS-15): build de producción + Playwright en "modo smoke" (sin
   # sesión: páginas públicas, /rest/v1 respondido vacío desde el navegador,
   # falla ante errores de consola). No requerido hasta OPS-04.

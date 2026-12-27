@@ -107,10 +107,16 @@ function hasPsql() {
 
 const PSQL_ARGS = ["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-"];
 
-/** @param {Record<string, string | undefined>} [env] */
-export function runSeed(env = process.env) {
+/**
+ * Aplica un SQL de seed (por defecto el demo) y devuelve el JSON de la línea de
+ * resumen que empieza con `marker` (o null). OPS-17 lo reusa para seed-e2e.sql.
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{ file?: string, marker?: string, label?: string }} [opts]
+ */
+export function runSeed(env = process.env, opts = {}) {
+  const { file = SEED_FILE, marker = "seed_demo ", label = "seed-demo" } = opts;
   const target = resolveTarget(env);
-  const sql = fs.readFileSync(SEED_FILE, "utf8");
+  const sql = fs.readFileSync(file, "utf8");
   const r =
     target.kind === "url" && hasPsql()
       ? spawnSync("psql", [target.url, ...PSQL_ARGS], {
@@ -134,17 +140,17 @@ export function runSeed(env = process.env) {
         );
   if (r.error)
     throw new Error(
-      `seed-demo: no se pudo ejecutar psql/docker: ${r.error.message}`,
+      `${label}: no se pudo ejecutar psql/docker: ${r.error.message}`,
     );
   if (r.status !== 0) {
     throw new Error(
-      `seed-demo: psql terminó con código ${r.status}\n${r.stderr ?? ""}`,
+      `${label}: psql terminó con código ${r.status}\n${r.stderr ?? ""}`,
     );
   }
   const line = (r.stdout ?? "")
     .split(/\r?\n/)
-    .find((l) => l.startsWith("seed_demo "));
-  return line ? JSON.parse(line.slice("seed_demo ".length)) : null;
+    .find((l) => l.startsWith(marker));
+  return line ? JSON.parse(line.slice(marker.length)) : null;
 }
 
 function isMain() {

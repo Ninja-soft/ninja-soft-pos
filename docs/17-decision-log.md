@@ -8020,3 +8020,31 @@ F1.5 pedía un seed demo reproducible para ventas, productos, clientes y caja. `
 ### Rollback
 
 Borrar `supabase/seed-demo.sql`, `scripts/seed-demo.mjs`, el script `db:seed:demo` y los tests. En una base local, `pnpm db:reset` lo elimina.
+
+## ADR-221: Tenant QA local y sesión E2E contra Supabase local (OPS-17)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-218 (seed demo, OPS-16), OPS-15 (smoke e2e en CI), `tests/e2e/README.md` (tenant QA)
+
+### Contexto
+
+Los specs de Playwright con sesión sólo corrían a mano contra producción con el tenant QA. Para llevarlos a CI (OPS-18) hace falta un tenant QA reproducible en el Supabase local y una sesión válida que `tests/e2e/global-setup.ts` acepte (`E2E_QA_TENANT_ID` igual al `current_tenant_id` del JWT). Esta máquina no tiene Docker (OPS-42): lo valida el job `rls` de CI.
+
+### Decisión
+
+1. **Seed aparte, `supabase/seed-e2e.sql`**, en vez de una sección del demo: los specs crean, anulan y dan de baja datos, y el demo tiene conteos fijos que verifica `seed-demo.test.ts`. Mismo patrón que ADR-218 (UUIDs fijos con prefijo `e2e00000-`, `insert … where not exists`, base como `service_role`, operaciones por RPC como el owner) y mismo aplicador (`runSeed` de `scripts/seed-demo.mjs`, que ahora acepta archivo y marcador).
+2. **Contenido = lo que pide el README de e2e**: negocio "NinjaSoft QA local", owner único, `cuenta_corriente` como addon otorgado (sin suscripción), `medidas_bultos` por ser BASE, una sucursal con la "Caja QA", 3 productos, "E2E Cliente QA" con límite y saldo (venta a cuenta con `create_sale` en un turno que se cierra contando lo esperado: la caja queda cerrada y el suite la abre) y un catálogo de Tiendita de regalo con 6 productos cargados por `catalog_sync_upsert_products` (el camino real del sync a `catalog_items` / `catalog_offers`).
+3. **`scripts/e2e-local-setup.mjs`** (`pnpm e2e:local`) toma las claves de `supabase status -o env`, aplica el seed, reusa `scripts/e2e-session.mjs` (magic link admin + verify) y exporta `E2E_*` y `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` locales (los necesita el build de OPS-18) a `$GITHUB_ENV`, con `::add-mask::` para los tokens, o a un `.env` / `.ps1` en el temporal del SO.
+4. **Guardarraíl**: aborta si la API o la base no son `127.0.0.1` / `localhost` (mismo `isLocalUrl` que ADR-218, que rechaza query strings) y si el JWT no es del tenant QA local; descarta `E2E_SUPABASE_REF` / tokens viejos del ambiente para no mezclar una sesión de prod.
+5. **Validación en CI sin levantar la app**: al final del job `rls`, `tests/integration/e2e-local-session.test.ts` llama al global-setup (debe imprimir "sesión inyectada" con cookies `sb-127-auth-token`), consulta como el owner sólo con el access token (no rota el refresh token) las features, la caja, el cliente con saldo y `catalog_search`, y corre el seed otra vez para probar idempotencia. Con `E2E_REQUIRE_LOCAL_SESSION=1` la falta de sesión es un error, no un skip.
+6. **Edge Functions sin servir**: los specs las mockean con `support/mocks.ts` (decisión por defecto de la tarjeta).
+
+**Alternativas descartadas.** Sección QA dentro de `seed-demo.sql`: menos archivos, pero el suite ensuciaría el negocio demo y rompería sus conteos. Generar la sesión con password (`grant_type=password`): más simple, pero se aparta del camino que ya usa el suite contra prod (magic link) y obliga a otra variable.
+
+### Riesgos residuales
+
+- El catálogo de Tiendita local es global (`catalog_stores` `E2EQA`): es visible sólo para el tenant QA y el staff interno, y sólo existe en bases locales.
+- Hasta OPS-18 nadie corre los specs con esta sesión en CI; diferencias de entorno (datos faltantes, Edges) aparecen recién ahí.
+
+### Rollback
+
+Borrar `supabase/seed-e2e.sql`, `scripts/e2e-local-setup.mjs`, el script `e2e:local`, los dos tests y los pasos del job `rls`. En una base local, `pnpm db:reset` borra el tenant.

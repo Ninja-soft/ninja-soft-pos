@@ -1,0 +1,25 @@
+{
+  "_doc": "Edges de plataforma (is_internal / internal_level / X-Cron-Secret / rpc('internal_*')) que escriben tablas directo con .from(t).insert|update|upsert|delete y no referencian audit_logs (SEC-33 · ADR-204). tests/unit/edgeAudit.test.ts exige que `writes` coincida exactamente con lo que la Edge escribe hoy: una escritura nueva obliga a auditarla o a justificarla acá. Cada excepción lleva motivo.",
+  "edges": [
+    {
+      "edge": "ai_assistant",
+      "writes": ["ai_conversations.insert", "ai_conversations.update", "ai_messages.insert", "ai_usage.insert"],
+      "reason": "Edge del negocio: is_internal sólo habilita el modo de prueba del staff, que no escribe. Lo que escribe es el historial de conversaciones del propio usuario (filtrado por tenant y usuario resueltos server-side, baja lógica) y la medición de consumo de ai_usage; no son acciones de plataforma."
+    },
+    {
+      "edge": "alerts_email",
+      "writes": ["system_emails.insert"],
+      "reason": "Cron de alertas: sólo encola mails en system_emails, que es la bandeja de salida y ya guarda destinatario, estado y fecha de cada envío; no modifica datos de negocio."
+    },
+    {
+      "edge": "arca_padron",
+      "writes": ["arca_padron_cache.upsert", "arca_padron_lookups.insert"],
+      "reason": "arca_padron_cache es un cache de datos públicos de ARCA y arca_padron_lookups es la bitácora propia de cada consulta (negocio, usuario, CUIT, origen y estado). La prueba del staff (internal_test) graba con arca_padron_test_record, que escribe audit_logs."
+    },
+    {
+      "edge": "internal_create_tenant",
+      "writes": ["system_emails.insert", "users.update"],
+      "reason": "El alta la hace la RPC internal_create_tenant, que escribe audit_logs en la misma transacción (si no audita, no hay alta). users.update sólo completa el full_name del dueño recién invitado (espejo de auth.users) y system_emails es la bandeja de salida del mail de bienvenida."
+    }
+  ]
+}

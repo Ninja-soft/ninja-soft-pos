@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Auditoría en las Edges de plataforma que escribían sin `audit_logs` (SEC-33 · ADR-204).** `staff_payouts` audita cada `mp_lookup` (consulta de una operación en la cuenta de Mercado Pago de NinjaSoft guardada en `staff_mp_lookups`: operación, monto esperado, resultado del control y cuenta, sin datos del pagador); `platform_billing` audita la consulta al padrón de ARCA cuando la hace el staff sobre un negocio; `platform_fx_sync` deja una fila de resumen por corrida (cron con `actor_user_id` null y `after_data.actor = "system:platform_fx_sync"`). `platform_mp_reconcile` no cambia: escribe sólo por `platform_recon_begin`/`platform_recon_finish` y la segunda ya audita. Helper `_shared/edgeAudit.ts` (`edgeAuditRow` puro + `writeEdgeAudit`, antes de responder). Nuevo guard estático `tests/unit/edgeAudit.test.ts`: toda Edge con guard de staff o de cron que hace `.from(t).insert/update/upsert/delete` directo audita o figura en `supabase/security/edge-audit-allowlist.json` con motivo y la lista exacta de escrituras (hoy 4: `ai_assistant`, `alerts_email`, `arca_padron`, `internal_create_tenant`).
+
 ---
 
 ## [0.2.2] - 2026-12-27

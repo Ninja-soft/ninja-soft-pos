@@ -11,6 +11,11 @@
 // (imputar, dejar a cuenta, registrar reintegro o contracargo) las hace el
 // staff en Cobranzas › Conciliación con internal_recon_resolve.
 //
+// Auditoría (SEC-33 · ADR-204): no escribe tablas directo. platform_recon_begin
+// abre la corrida (fila técnica en platform_mp_recon_runs) y
+// platform_recon_finish graba el resultado y la fila de audit_logs en la misma
+// transacción; todos los caminos (ok, degradada, error) pasan por finish.
+//
 // Sólo LEE Mercado Pago (GET /v1/payments/search). Nunca crea, devuelve ni
 // modifica pagos.
 //

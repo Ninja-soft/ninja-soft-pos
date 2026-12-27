@@ -7916,3 +7916,50 @@ Revertir el PR (sin migración): el middleware deja de llamar a `limitPublicCata
 ### Verificación
 
 `tests/unit/catalogEdgeLimit.test.ts` (rutas cubiertas y no cubiertas; tope configurable del limiter y sandbox en 60/min; 300 pasan y el 301 da 429 HTML con `Retry-After`; otra IP no se ve afectada; se libera en la ventana siguiente; el middleware corta antes de `updateSession` y no toca `/panel`; los prefetch de `/c` y `/p` pasan por el matcher, cuentan y no piden sesión; `getPublicCatalog` usa la clave por slug, `revalidate` de 10 s y devuelve `null` ante un error sin guardarlo), `tests/unit/apiSandboxPublico.test.ts` sin cambios, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-216: IP del cliente confiable para los límites públicos (SEC-51)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270202190000_sec51_trusted_client_ip.sql` · **Base:** ADR-205 (SEC-34, `_public_request_ip`), H10 (`public_catalog_order_create`)
+
+### Contexto
+
+`public_catalog_order_create` (tope de 5 pedidos por IP y negocio cada 10 minutos, 60 por negocio por hora) y `_public_request_ip()` de SEC-34 (`quote_public_get`, `quote_public_respond`, `public_catalog_order_status`) tomaban la IP del **primer** valor de `x-forwarded-for` de `request.headers`. Ese valor lo controla el cliente: mandando `x-forwarded-for: <cualquier cosa>` cada llamada caía en un bucket nuevo, se esquivaba el tope por IP y se agotaba el de 60/h del negocio reservando stock. Las Edge Functions (`clientIp` de `_shared/requestGuard.ts` y el de `mp_token_broker`, que además se usa para la allowlist de IP de la clave) tenían el mismo patrón.
+
+### Evidencia (sólo lectura, sin escrituras en prod)
+
+- Docs de Cloudflare ("HTTP headers"): `X-Forwarded-For` se **agrega** al que trae la request ("will append"), así que las entradas del cliente no son confiables; se recomienda `CF-Connecting-IP`, un único valor con la IP que abrió la conexión.
+- Discusión de Supabase `supabase/discussions/34647`: con un `x-forwarded-for` propio, PostgREST recibe `"spoofed,<ip real>"`; `cf-connecting-ip` trae la IP real. La guía "Securing your API" de Supabase toma el primer valor sin advertir del riesgo.
+- `edge_logs` de prod (24 h): `cf-connecting-ip` presente en el 100% de las llamadas a `/rest/v1/rpc/*` (14.579 de 14.579).
+- `function_edge_logs` de prod (24 h): `x-real-ip` = `cf-connecting-ip` en el 100% de las llamadas; `x-forwarded-for` sólo aparece cuando lo manda quien llama (los webhooks de Mercado Libre), con un valor único **distinto** de `cf-connecting-ip`. O sea: en las Edges ningún proxy confiable lo agrega, y ni la entrada de la derecha sirve.
+- Docs de Vercel ("Request headers"): Vercel **sobrescribe** `x-forwarded-for` y `x-real-ip` y no reenvía IP externas, "to prevent IP spoofing".
+- El cuerpo de `public_catalog_order_create` en prod tiene el mismo md5 que el de `20261125100100_catalogo_pedidos.sql` (copia fiel).
+
+### Decisión
+
+1. **PostgREST:** `_public_request_ip()` devuelve `cf-connecting-ip` validada con `::inet` (`host(...)`; basura, listas o más de 64 caracteres → null). Nunca lee `x-forwarded-for`.
+2. **`public_catalog_order_create`** usa `_public_request_ip()`. Sin IP confiable **no aplica el tope por IP** (antes todos los "sin IP" compartían un bucket de 5): queda el de 60 por negocio por hora, igual que la decisión por defecto de SEC-34 (sin cabecera, se limita por token / negocio). El resto del cuerpo, la firma y los grants no cambian.
+3. **Edge Functions:** `trustedClientIp(headers)` en `_shared/requestGuard.ts` = `cf-connecting-ip` o null (no `x-real-ip`: aunque hoy coincide, no hay garantía documentada de que el gateway lo pise); `clientIp(req)` devuelve `UNKNOWN_IP` (`"unknown"`) si es null, y `createIpLimiter` **no cuenta** esa clave (antes todas las requests sin cabecera compartían un bucket entre negocios y proveedores, que podía descartar webhooks legítimos). `hashIp` de `cardAttempts.ts` ya trataba `"unknown"` como null. `mp_token_broker` usa `trustedClientIp` para la allowlist (hoy ninguna clave tiene allowlist cargada, así que no rompe a nadie).
+4. **Next en Vercel:** `lib/api/ipRateLimit.ts` sigue con el primer `x-forwarded-for` (confiable en Vercel); se documenta en el helper que no se copie a Supabase. `/api/client-error` importaba el `clientIp` de las Edges (que ahora exige `cf-connecting-ip`, ausente en Vercel) y pasa al de `lib/api/ipRateLimit.ts`.
+
+Alternativas descartadas: **entrada de la derecha de `x-forwarded-for`**: en PostgREST la agrega el gateway, pero en las Edges no la agrega nadie (la manda el cliente); usar una sola regla (`cf-connecting-ip`) evita el error. **`x-real-ip` en PostgREST**: no está documentado qué llega; `cf-connecting-ip` sí está en todas las requests.
+
+### Fuera de alcance (seguimiento)
+
+- **TTL corto para reservas de pedidos públicos sin pagar:** la reserva dura `pos_order_config.reservation_minutes` del negocio, que también rige los pedidos "pago al retirar" legítimos (el cliente tiene ese tiempo para ir). Acortarla sólo para la web cambia una regla del negocio y la UI de la reserva: queda como tarjeta nueva (decidir con Lucas si va un tope tipo `min(reservation_minutes, 2 h)` para pedidos web sin pago, o un toggle por negocio).
+- **Captcha (Cloudflare Turnstile) en el checkout del catálogo:** con la IP real el tope por IP vuelve a frenar a un atacante con una sola IP; contra uno con muchas IP (botnet / proxies residenciales) el freno sigue siendo el tope de 60/h por negocio. Turnstile necesita site key y secret (humano) y verificación server-side en la RPC o en una ruta de Next: tarjeta nueva.
+- **Verificar después del deploy** que PostgREST recibe `cf-connecting-ip` (no está escrito en los docs de Supabase): un pedido de prueba del tenant QA debe dejar en `catalog_order_attempts` un `ip_hash` distinto de `sha256('sin-ip:' || tenant)`.
+
+### Riesgos
+
+- Si Supabase dejara de pasar `cf-connecting-ip` a PostgREST, el tope por IP se apaga en silencio (no bloquea compradores; queda el tope por negocio y por token). La verificación post-deploy de arriba lo detecta.
+- `public_catalog_order_status` se llama desde un Server Component: su IP es la de Vercel, igual que antes (por eso su tope por IP es alto, 300/min).
+- Los webhooks de Mercado Libre pasan a contarse por la IP de su salida (`cf-connecting-ip`) y no por el `x-forwarded-for` que mandan; con su volumen (~100/día) no se acerca al límite.
+
+### Rollback
+
+Migración nueva que recrea `_public_request_ip()` desde `20270201100000_sec34_public_rpc_rate_limit.sql` y `public_catalog_order_create` desde `20261125100100_catalogo_pedidos.sql` (vuelve a la IP falsificable). En las Edges, revertir `clientIp` y redeploy.
+
+### Verificación
+
+`tests/integration/rls-catalogo-pedidos.test.ts` (con 5 intentos sembrados para una IP, tres `x-forwarded-for` falsificados con el mismo `cf-connecting-ip` dan `rate_limited`; otro `cf-connecting-ip` pasa el tope; sin `cf-connecting-ip`, el `x-forwarded-for` se ignora), `tests/unit/requestGuard.test.ts` (un `x-forwarded-for` falsificado no cambia el bucket), `pnpm lint`, `pnpm typecheck`, `pnpm test`, job `rls` de CI.
+

@@ -4,10 +4,12 @@ import { MAX_REPORT_BYTES, redact } from "@/lib/errors/clientError";
 import { parseCspReport } from "@/lib/security/cspReport";
 import {
   BodyTooLargeError,
-  clientIp,
   createIpLimiter,
   readTextLimited,
 } from "@/supabase/functions/_shared/requestGuard";
+// En Vercel la IP confiable es x-forwarded-for (Vercel la sobrescribe); el
+// clientIp de las Edges usa cf-connecting-ip, que acá no existe (SEC-51).
+import { clientIp } from "@/lib/api/ipRateLimit";
 
 // Reporte de errores del front (ADR-098). Lo mandan los error boundaries con
 // sendBeacon; queda como una línea JSON `event: "client_error"` en los logs de
@@ -45,7 +47,7 @@ function sameOrigin(req: NextRequest): boolean {
 // `?kind=csp`: violación de la CSP en report-only (SEC-44 · ADR-197). Queda como
 // `event: "csp_violation"` en los logs, sin query strings ni muestras de código.
 async function cspReport(req: NextRequest): Promise<NextResponse> {
-  if (!cspLimiter.hit(clientIp(req))) return new NextResponse(null, { status: 429, headers: { "Retry-After": "60" } });
+  if (!cspLimiter.hit(clientIp(req.headers))) return new NextResponse(null, { status: 429, headers: { "Retry-After": "60" } });
   let text: string;
   try {
     text = await readTextLimited(req, MAX_REPORT_BYTES);
@@ -76,7 +78,7 @@ async function cspReport(req: NextRequest): Promise<NextResponse> {
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return new NextResponse(null, { status: 403 });
   if (req.nextUrl.searchParams.get("kind") === "csp") return cspReport(req);
-  if (!limiter.hit(clientIp(req))) return new NextResponse(null, { status: 429, headers: { "Retry-After": "60" } });
+  if (!limiter.hit(clientIp(req.headers))) return new NextResponse(null, { status: 429, headers: { "Retry-After": "60" } });
   let text: string;
   try {
     text = await readTextLimited(req, MAX_REPORT_BYTES);

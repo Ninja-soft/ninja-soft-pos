@@ -195,10 +195,28 @@ Para investigar un incidente:
 
 `GET /api/health?deep=1` suma `checks.supabase_auth` y `checks.supabase_db` (Auth y una lectura anónima por PostgREST, con la anon key y 3 s de timeout; el resultado se reutiliza 10 s por instancia). Si alguno falla responde **503** con `"status": "degraded"`. Es el que tiene que mirar el monitor de uptime. No expone secretos ni datos de negocio.
 
+#### Bloque `ops` (crons y colas, OPS-32 · ADR-220)
+
+`GET /api/health?deep=1&ops=1` con el header `x-health-token: <HEALTH_OPS_TOKEN>` suma `ops`. Sin la env, sin header o con un token distinto, la respuesta es la pública de arriba (sin `ops`).
+
+```json
+{ "status": "ok", "checks": { "supabase_auth": {…}, "supabase_db": {…} },
+  "ops": { "ok": true, "status": 200, "ms": 40, "breaches": [],
+           "counts": { "crons_failed_1h": 0, "crons_stale": 0, "crons_runs_1h": 530,
+                       "arca_dead_letter": 0, "webhook_errors_1h": 0, "offline_pending_24h": 0 } } }
+```
+
+- Sale de la RPC `ops_health_summary()` (sólo `service_role`, la llama la ruta con `SUPABASE_SERVICE_ROLE_KEY`); el resultado se reutiliza 30 s por instancia. Sólo conteos: ni tenants, ni nombres de jobs, ni mensajes.
+- `crons_*` miran las últimas 5000 corridas de `cron.job_run_details` por `runid` (~9 h); `crons_stale` = jobs `* * * * *` activos sin corrida en 10 minutos.
+- Umbrales (≥ = `degraded`, 503, clave en `ops.breaches`): `crons_failed_1h` 3, `crons_stale` 1, `arca_dead_letter` 1, `webhook_errors_1h` 5, `offline_pending_24h` 1 (`OPS_THRESHOLDS` en `lib/health.ts`).
+- `ops.error`: `not_configured` (falta la service key), `rpc_failed` (HTTP no 2xx, `ops.status`), `timeout` o `unreachable`.
+- Para el monitor: un segundo chequeo de uptime con el header, cada 5 minutos, alerta si no es 200.
+
 ### 9.2 Checklist de monitoreo del piloto (manual hasta tener alertas)
 
 **Configuración, una vez:**
 - [ ] Monitor de uptime externo (UptimeRobot o similar, plan gratis) contra `https://pos.soft.ninja/api/health?deep=1` cada 5 minutos, alerta por email/WhatsApp al responsable si no es 200 dos veces seguidas.
+- [ ] Monitor con el header `x-health-token` contra `https://pos.soft.ninja/api/health?deep=1&ops=1` cada 5 minutos (crons y colas, §9.1), alerta si no es 200.
 - [ ] Segundo monitor contra `https://pos.soft.ninja/login` (el front sirve aunque la API falle).
 - [ ] En Vercel, guardar la búsqueda de logs `client_error` (errores del front reportados por los error boundaries).
 

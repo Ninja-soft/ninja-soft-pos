@@ -160,7 +160,7 @@ No hay deploy automático de base ni de Edge Functions: se hace a mano (§4) con
 
 ### 6.1 Drift nocturno prod/repo (SEC-04)
 
-`.github/workflows/drift.yml` corre todos los días a las 09:00 UTC (y a mano con *Run workflow*) `node scripts/deploy-check.mjs --remote --advisors` contra producción, sólo lectura:
+`.github/workflows/drift.yml` corre todos los días a las 09:00 UTC como job `prod-drift` de `nightly.yml` (§6.2; desde OPS-19 no tiene `schedule` propio) y a mano con *Run workflow*, `node scripts/deploy-check.mjs --remote --advisors` contra producción, sólo lectura:
 
 - **Falla** ante errores: `M3` (migración del repo sin aplicar y más vieja que la última aplicada), `R1`/`R2` (Edge desplegada con un `verify_jwt` distinto de la lista pública), `A1` (un advisor de seguridad supera su umbral de `scripts/security-baseline.json`) o `A2` (SECURITY DEFINER ejecutable por anon fuera de `supabase/security/anon-allowlist.json`). Los avisos (`M4`, `W1`, `R3`, `A3`) quedan en el resumen sin cortar.
 - Si falla, abre un issue con label `drift` o, si ya hay uno abierto, le agrega un comentario con el resumen (sin secretos; el ref del proyecto se reemplaza por `<ref>`). Cerrar el issue al corregir.
@@ -174,6 +174,39 @@ No hay deploy automático de base ni de Edge Functions: se hace a mano (§4) con
 | `SUPABASE_PROJECT_REF` | Ref del proyecto de producción (el subdominio de `<ref>.supabase.co`). |
 
 Con `gh`: `gh secret set SUPABASE_ACCESS_TOKEN` y `gh secret set SUPABASE_PROJECT_REF` (piden el valor por stdin). **Sin los secrets el job termina en verde con un `::warning::`** y no consulta nada. Para probarlo: *Actions → Drift prod/repo → Run workflow*.
+
+### 6.2 Nightly contra producción (OPS-19, ADR-231)
+
+`.github/workflows/nightly.yml` corre todos los días a las 09:00 UTC (06:00 ART) y a mano (*Actions → Nightly prod → Run workflow*). Como todo `schedule` de GitHub, corre desde `main`: empieza a correr solo cuando la tanda llega a `main`.
+
+| Job | Qué hace | Contra prod | Se saltea si… |
+|---|---|---|---|
+| `prod-health` | `GET /api/health?deep=1` con 3 intentos; exige `200` y `"status":"ok"`. Con `HEALTH_OPS_TOKEN` suma `ops=1` y el header `x-health-token` (chequeo operativo de OPS-32). Al resumen sólo va el `ok` de cada chequeo. | Sólo lectura, público | Nunca (no necesita secrets). |
+| `prod-smoke` | Sesión del owner QA con `scripts/e2e-session.mjs` (magic link admin + verify; no manda email) y `pnpm test:smoke --retries=0 --trace=off` contra `https://pos.soft.ninja`; al final cierra la sesión (`/auth/v1/logout`). | **Escribe en el tenant QA** (producto de prueba creado y dado de baja, turno abierto y cerrado, venta anulada). El global setup aborta si el JWT no es de `E2E_QA_TENANT_ID`. | Falta la variable `NIGHTLY_PROD_SMOKE=1` o algún secret. |
+| `prod-drift` | `drift.yml` (§6.1) vía `workflow_call`. | Sólo lectura (Management API) | Faltan `SUPABASE_ACCESS_TOKEN` / `SUPABASE_PROJECT_REF`. |
+| `nightly-report` | Si algún job falló, abre el issue **"Nightly rojo"** (label `nightly`) o le comenta la corrida. El drift además abre su issue `drift`. | — | Todo verde o salteado. |
+
+**Sin secrets ni variable el workflow termina en verde:** `prod-health` corre, `prod-smoke` y `prod-drift` dejan un `::warning::` y no consultan nada.
+
+**Reglas (repo público):** el service role sólo entra al paso "Sesión QA"; los tokens de la sesión se enmascaran (`::add-mask::`) antes de pasar a `$GITHUB_ENV`; nunca se suben artefactos (las trazas y el reporte de Playwright llevan las cookies de sesión); el smoke no reintenta en prod (mejor un nightly rojo que escribir dos veces). Lo vigila `tests/unit/nightlyWorkflow.test.ts`.
+
+**Configuración (la hace Lucas, OPS-20):**
+
+1. *Settings → Environments → New environment* `prod-smoke`. En *Deployment branches* elegir **Selected branches → `main`**: es **el control que importa**, porque `workflow_dispatch` lee el workflow de la rama elegida y una rama con un `nightly.yml` modificado podría leer el service role (el chequeo de `github.ref` del workflow es sólo una defensa extra). Los `PROD_*` van **sólo** en el environment, nunca como secrets del repo. No poner *Required reviewers*: frenarían la corrida nocturna hasta que alguien apruebe.
+2. Secrets del environment `prod-smoke`:
+
+   | Secret | Valor |
+   |---|---|
+   | `PROD_SUPABASE_URL` | `https://<ref>.supabase.co` de producción. |
+   | `PROD_SERVICE_ROLE_KEY` | Service role de prod (sólo lo usa `e2e-session.mjs` para el magic link admin). |
+   | `PROD_ANON_KEY` | Anon key de prod (verify del magic link y logout). |
+   | `E2E_EMAIL` | Email del owner del tenant QA. |
+   | `E2E_QA_TENANT_ID` | Id del tenant QA ("NinjaSoft QA"). |
+
+3. Secrets del repo (*Secrets and variables → Actions*): `SUPABASE_ACCESS_TOKEN` y `SUPABASE_PROJECT_REF` (§6.1); opcional `HEALTH_OPS_TOKEN` (el mismo valor que la env de Vercel de OPS-32).
+4. Variable del repo (*Variables → New repository variable*): `NIGHTLY_PROD_SMOKE` = `1` para prender el smoke. Para apagarlo sin tocar secrets, borrarla o ponerle `0`. Opcional `PROD_BASE_URL` si el dominio cambia.
+
+**Prueba manual con secrets:** *Run workflow* desde `main`. Esperado: `prod-health` verde con `"status":"ok"` en el resumen; `prod-smoke` muestra `[e2e] sesión inyectada (…)` y los 2 tests del smoke en verde (`healthcheck responde sin sesión` y el recorrido completo) y `logout: HTTP 204`; `prod-drift` con la salida de `deploy-check --remote --advisors` y código 0. En el tenant QA queda un turno cerrado, una venta anulada y un producto `E2E-<run> smoke` dado de baja. Si `prod-smoke` falla con "la sesión no pertenece al tenant QA", `E2E_EMAIL` no es el owner del tenant QA o su `current_tenant_id` es otro.
 
 ## 7. Rollback
 
@@ -248,7 +281,7 @@ Copiar en el PR o en el hilo del deploy y tildar con la salida de cada comando.
   source "${TMPDIR:-/tmp}/ninjapos-e2e-session.env"
   BASE_URL=https://pos.soft.ninja pnpm test:smoke
   ```
-  Cubre: sesión → abrir caja → venta en efectivo → ticket → anulación → cierre con arqueo → reporte.
+  Cubre: sesión → abrir caja → venta en efectivo → ticket → anulación → cierre con arqueo → reporte. Con el nightly configurado (§6.2) alcanza con *Actions → Nightly prod → Run workflow* desde `main`.
 - [ ] 30 minutos después: sin `client_error` nuevos en los logs de Vercel ni 5xx nuevos en las Edge del ADR.
 
 ### 11.3 Si algo falla

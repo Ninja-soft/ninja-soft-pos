@@ -32,6 +32,7 @@ import {
 } from "../_shared/gocuotas_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -132,7 +133,7 @@ Deno.serve(async (req: Request) => {
         buildCheckoutUrl(env, {
           ...checkoutInput,
           orderReferenceId: intentId,
-          webhookUrl: `${hook}?intent=${intentId}`,
+          webhookUrl: await withHookToken(`${hook}?intent=${intentId}`, intentId), // SEC-30
         }),
         {
           method: "POST",

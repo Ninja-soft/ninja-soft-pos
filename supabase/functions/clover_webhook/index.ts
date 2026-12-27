@@ -18,7 +18,7 @@
 // Siempre 200 (salvo auth inválida: 401) para que Clover no desactive la URL;
 // el poll del POS sigue siendo el respaldo.
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { parseCloverWebhook, safeEqual } from "../_shared/clover.ts";
 import {
@@ -31,6 +31,11 @@ import {
 } from "../_shared/clover_server.ts";
 import { withWebhookLog } from "../_shared/webhookLog.ts";
 
+// SEC-30 (ADR-202): sólo límite por IP (URL fija por cuenta: no hay token por
+// cobro). En memoria por isolate, en los POST; al pasarse responde 200 sin
+// procesar (que el proveedor no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
+
 const ok = () => new Response("ok", { status: 200 });
 
 // Intents pendientes que se re-verifican por merchant notificado.
@@ -39,6 +44,10 @@ const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 Deno.serve(withWebhookLog("clover", "clover_webhook", async (req: Request, wh) => {
   if (req.method !== "POST") return new Response("method_not_allowed", { status: 405 });
+  if (!limiter.hit(clientIp(req))) {
+    wh.note(IP_RATE_LIMITED_NOTE);
+    return ok();
+  }
 
   let raw: unknown = null;
   try {

@@ -12,8 +12,13 @@
 //     Acredita sólo approved + referencia propia + monto exacto en centavos.
 //     Idempotente (updates condicionales; un intent approved no se toca).
 //     Siempre 200 para que GO Cuotas no reintente en loop.
+//   * SEC-30 (ADR-202): la webhook_url lleva `&t=` (HMAC del intent,
+//     _shared/hookToken.ts). Sin token válido → 200 sin re-consultar (nota
+//     `bad_token`). Más de IP_LIMITS.webhook POST/min por IP (por isolate) →
+//     200 sin procesar (nota `ip_rate_limited`).
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
+import { checkHookToken } from "../_shared/hookToken.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { extractWebhookHint } from "../_shared/gocuotas.ts";
 import { INTENT_COLS, loadApiKey, syncIntent, type IntentRow } from "../_shared/gocuotas_server.ts";
@@ -29,6 +34,10 @@ const html = (body: string) =>
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ok = () => new Response("ok", { status: 200 });
 
+// SEC-30 (ADR-202): límite por IP (en memoria por isolate) en los POST. Al
+// pasarse responde 200 sin procesar (que el proveedor no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
+
 Deno.serve(withWebhookLog("gocuotas", "gocuotas_webhook", async (req: Request, wh) => {
   const reqUrl = new URL(req.url);
 
@@ -41,6 +50,10 @@ Deno.serve(withWebhookLog("gocuotas", "gocuotas_webhook", async (req: Request, w
     );
   }
   if (req.method !== "POST") return new Response("method_not_allowed", { status: 405 });
+  if (!limiter.hit(clientIp(req))) {
+    wh.note(IP_RATE_LIMITED_NOTE);
+    return ok();
+  }
 
   try {
     const intentId = reqUrl.searchParams.get("intent") ?? "";
@@ -66,8 +79,16 @@ Deno.serve(withWebhookLog("gocuotas", "gocuotas_webhook", async (req: Request, w
       .eq("provider_key", "gocuotas")
       .maybeSingle();
     const row = data as IntentRow | null;
-    if (row) wh.tenant(row.tenant_id);
-    if (!row || row.status === "approved") return ok(); // idempotente
+    if (!row) return ok();
+    wh.tenant(row.tenant_id);
+    // SEC-30 (ADR-202): sin token válido no se re-consulta al proveedor.
+    const tok = await checkHookToken(row.id, reqUrl.searchParams.get("t"), row.created_at);
+    if (tok === "bad_token") {
+      wh.note("bad_token");
+      return ok();
+    }
+    if (tok === "legacy") wh.note("legacy_no_token");
+    if (row.status === "approved") return ok(); // idempotente
 
     // ADR-057: la API Key (negocio o sucursal) con la que se creó el cobro.
     const apiKey = await loadApiKey(admin, row.tenant_id, {

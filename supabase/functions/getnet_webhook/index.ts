@@ -15,8 +15,14 @@
 //   approved no se toca. Un intent que el POS dio por rechazado puede pasar a
 //   approved si Getnet lo confirma (queda en la conciliación como cobro sin
 //   venta). Siempre responde 200 para que Getnet no reintente en loop.
+//   * SEC-30 (ADR-202): la webhookUrl por orden (?intent=) lleva `&t=` (HMAC
+//     del intent, _shared/hookToken.ts); sin token válido → 200 sin
+//     re-consultar (nota `bad_token`). El aviso de Web Checkout (URL única del
+//     Portal) no lleva token: sólo el límite por IP. Más de IP_LIMITS.webhook
+//     POST/min por IP (por isolate) → 200 sin procesar (`ip_rate_limited`).
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
+import { checkHookToken } from "../_shared/hookToken.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import {
   decideFor,
@@ -37,8 +43,19 @@ const html = (body: string) =>
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ok = () => new Response("ok", { status: 200 });
 
-type Row = { id: string; tenant_id: string; status: string; amount: number | string; preference_id: string | null };
-const COLS = "id, tenant_id, status, amount, preference_id";
+type Row = {
+  id: string;
+  tenant_id: string;
+  status: string;
+  amount: number | string;
+  preference_id: string | null;
+  created_at: string;
+};
+const COLS = "id, tenant_id, status, amount, preference_id, created_at";
+
+// SEC-30 (ADR-202): límite por IP (en memoria por isolate) en los POST. Al
+// pasarse responde 200 sin procesar (que el proveedor no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
 
 Deno.serve(withWebhookLog("getnet", "getnet_webhook", async (req: Request, wh) => {
   const reqUrl = new URL(req.url);
@@ -54,6 +71,10 @@ Deno.serve(withWebhookLog("getnet", "getnet_webhook", async (req: Request, wh) =
     );
   }
   if (req.method !== "POST") return new Response("method_not_allowed", { status: 405 });
+  if (!limiter.hit(clientIp(req))) {
+    wh.note(IP_RATE_LIMITED_NOTE);
+    return ok();
+  }
 
   try {
     let body: unknown = null;
@@ -80,6 +101,16 @@ Deno.serve(withWebhookLog("getnet", "getnet_webhook", async (req: Request, wh) =
         .maybeSingle();
       row = (data as Row | null) ?? null;
       if (row && hinted && hinted !== String(row.preference_id)) return ok(); // notificación ajena
+      if (row) {
+        // SEC-30 (ADR-202): sin token válido no se re-consulta a Getnet.
+        wh.tenant(row.tenant_id);
+        const tok = await checkHookToken(row.id, reqUrl.searchParams.get("t"), row.created_at);
+        if (tok === "bad_token") {
+          wh.note("bad_token");
+          return ok();
+        }
+        if (tok === "legacy") wh.note("legacy_no_token");
+      }
     } else if (hinted) {
       // Web Checkout: el id del cuerpo sólo elige QUÉ intent re-consultar.
       const { data } = await admin

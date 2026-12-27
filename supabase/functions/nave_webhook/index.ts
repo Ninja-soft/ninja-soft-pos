@@ -20,7 +20,7 @@
 // (payload inválido / intent ajeno); 5xx ante fallas transitorias de Nave para
 // que Nave reintente (10 s, 70 s, 490 s, …).
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { parseNotification, resolvePaymentCheckUrl } from "../_shared/nave.ts";
 import {
@@ -33,6 +33,11 @@ import {
 } from "../_shared/nave_server.ts";
 import { intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { withWebhookLog } from "../_shared/webhookLog.ts";
+
+// SEC-30 (ADR-202): sólo límite por IP (URL fija por cuenta: no hay token por
+// cobro). En memoria por isolate, en los POST; al pasarse responde 200 sin
+// procesar (que el proveedor no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -51,6 +56,10 @@ Deno.serve(withWebhookLog("nave", "nave_webhook", async (req: Request, wh) => {
     );
   }
   if (req.method !== "POST") return new Response("method_not_allowed", { status: 405 });
+  if (!limiter.hit(clientIp(req))) {
+    wh.note(IP_RATE_LIMITED_NOTE);
+    return ok();
+  }
 
   let raw: unknown = null;
   try {

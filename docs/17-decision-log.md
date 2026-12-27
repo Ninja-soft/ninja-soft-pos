@@ -8021,6 +8021,40 @@ F1.5 pedía un seed demo reproducible para ventas, productos, clientes y caja. `
 
 Borrar `supabase/seed-demo.sql`, `scripts/seed-demo.mjs`, el script `db:seed:demo` y los tests. En una base local, `pnpm db:reset` lo elimina.
 
+## ADR-219: Matriz automática de RPC de escritura × rol (OPS-27)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203130000_ops27_table_order_voids_role_guard.sql` · **Base:** ADR-071 (viewer no escribe nunca), ADR-138 (capacidades), SEC-13/SEC-15 (anon allowlist y lint), SEC-49 (barrido de superficie)
+
+### Contexto
+
+`roles.test.ts`, `rls-permisos-capacidades.test.ts` y `rls-roles-personalizados.test.ts` prueban a mano unas 27 áreas. Nada detectaba una RPC **nueva** de escritura que un usuario de solo lectura pudiera ejecutar: hay 573 funciones de `public` VOLATILE que `authenticated` puede ejecutar (567 SECURITY DEFINER).
+
+### Decisión
+
+1. **Manifiesto** `tests/fixtures/rpcRoleManifest.ts`: cada RPC VOLATILE de `authenticated` (firma exacta, igual que `grants.expected.json`) con su rol mínimo: `internal` (113), `owner` (35), `manager` (75), `cashier` (330), `member` (12, cualquier miembro: preferencias, tours, puestas al día perezosas, guards de PIN y de medio de pago, con nota) o `token` (5, se autentican con su token / slug / nonce). Las 3 que no escriben van a `RPC_READ_ONLY` con motivo. La clasificación inicial salió de los guards de cada cuerpo y se corrigió con la corrida real.
+2. **Test** `tests/integration/rpc-matriz-roles.test.ts` (job `rls`, psql + Supabase local): lista el catálogo vivo (`pg_proc`, `provolatile = 'v'`, sin triggers ni extensiones, `has_function_privilege('authenticated', …)`) y falla si una RPC no está clasificada ("agregala al manifiesto", con la línea lista para pegar), si queda una entrada vieja, si **viewer** ejecuta sin error una RPC de `cashier` o más, si recibe un error de **datos** en vez de uno de **permiso** (42501, `forbidden*`, RLS…) sin marca, si el **dueño** de un negocio ejecuta una `internal`, si **anon** ejecuta con 2xx una VOLATILE que no está en `anon-allowlist.json`, o si una llamada cuelga. Los argumentos de relleno son del tipo justo (uuid del negocio para `p_tenant*`, primer valor del enum, motivo de 30 caracteres) y el negocio tiene todas las features prendidas, para que ni el tipo ni el plan tapen el rol. Detalle por RPC en el artefacto `rpc-role-matrix` del job.
+3. **Marcas de deuda con trinquete:** `viewer: "datos"` (131) = con IDs ficticios la RPC contesta `*_not_found` / `invalid_*` antes de llegar al guard de rol, así que la matriz no puede probar que el guard exista; `viewer: "trigger"` (3) = con IDs ficticios no toca filas y el corte real es `role_write_guard` de la tabla; `owner: "datos"` (2). Si una marcada pasa a negar por permiso, el test pide sacar la marca.
+4. **Arreglo encontrado:** `table_order_voids` no tenía `role_write_guard` (sí `delivery_order_voids`): un viewer podía marcar como impresas las anulaciones de comanda de mesa con `mark_comanda_void_printed` (sólo exige membresía). La migración le pone el mismo trigger en modo `operate`. Compatible hacia atrás.
+5. **anon:** las 49 SECURITY DEFINER del brief ya las cerró SEC-13 (quedan 19, todas en la allowlist y vigiladas por `security-lint.test.ts`); las 6 VOLATILE que anon ejecuta no contestan 2xx salvo las públicas por diseño. No hace falta ningún `it.fails`.
+
+**Alternativas descartadas.** Clasificar por análisis estático del cuerpo: los guards viven en ~70 helpers distintos (`_dining_assert_member`, `stock_my_role`, `*_assert`) y en triggers; da falsos negativos. Sembrar una entidad real por RPC para llegar al guard: correcto pero de varios días; queda como tarjeta.
+
+### Riesgos residuales
+
+- La frontera cashier / manager / owner del manifiesto es declarativa: la matriz sólo prueba que viewer (y owner, en las internas) quede afuera.
+- 131 RPC con `viewer: "datos"` no están probadas de punta a punta; 29 de ellas no tienen señal de rol en su propio cuerpo (dependen de un helper o del trigger de la tabla).
+- `price_labels_mark_printed` queda como `member` (imprimir etiquetas es lectura): revisar.
+- Un 42501 cuenta como permiso denegado aunque venga de RLS y no del guard de rol (en una INVOKER, RLS es la barrera real). Las `member` y `token` no se prueban como viewer. anon se prueba sólo sobre las VOLATILE que también ejecuta `authenticated` (las de sólo anon las vigila `security-lint.test.ts`) y sólo falla ante un 2xx.
+- Las 3 `viewer: "trigger"` aceptan 2xx con IDs ficticios; `mark_comanda_void_printed` además se prueba con una anulación real (viewer negado, dueño marca 1).
+
+### Rollback
+
+`drop trigger if exists role_write_guard on public.table_order_voids;` en una migración nueva. El test y el manifiesto se borran sin efecto en la base.
+
+### Verificación
+
+Job `rls` de CI (sin Docker local, OPS-42) con la matriz completa; demostración en el PR con una función temporal `ops27_probe_unclassified()` que hizo fallar sólo "toda RPC VOLATILE de authenticated está clasificada" (run 52140736189) y se revirtió. El arreglo se prueba con una fila real: viewer recibe `forbidden_read_only` y el dueño marca la anulación. `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
 ## ADR-221: Tenant QA local y sesión E2E contra Supabase local (OPS-17)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-218 (seed demo, OPS-16), OPS-15 (smoke e2e en CI), `tests/e2e/README.md` (tenant QA)
@@ -8048,3 +8082,36 @@ Los specs de Playwright con sesión sólo corrían a mano contra producción con
 ### Rollback
 
 Borrar `supabase/seed-e2e.sql`, `scripts/e2e-local-setup.mjs`, el script `e2e:local`, los dos tests y los pasos del job `rls`. En una base local, `pnpm db:reset` borra el tenant.
+
+## ADR-222: Guard antes de buscar en `internal_staff_delete_bank_account` y una sola firma de `internal_save_plan` (SEC-66)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203150000_sec66_plan_overload_staff_order.sql` · **Base:** ADR-219 (matriz RPC × rol, OPS-27), ADR-121 (participación del staff)
+
+### Contexto
+
+La matriz de OPS-27 marcó dos RPC internas con `viewer: "datos"` / `owner: "datos"`:
+
+- `internal_save_plan` tenía dos sobrecargas: la de 9 argumentos (`20260608110000`, reescrita por `20260608420000_email_autosend`) y la de 12 (`20260608170000_save_plan_extended`). Llamada con 9 argumentos, PostgREST contesta PGRST203 (ambigua: los 3 extra de la de 12 tienen default). El front (`modules/internal/api.ts` → `savePlan`, usado por `PlanEditorModal`) manda siempre los 12; ninguna Edge Function, script ni test llama a la de 9. En prod existen las dos con grant a `authenticated`.
+- `internal_staff_delete_bank_account` buscaba la cuenta antes del guard: cualquiera con sesión distinguía `account_not_found` de `forbidden`, un oráculo de existencia de IDs. El cuerpo en prod es el de `20261116300000_staff_participacion` (md5 de `prosrc` = `390caebd49dd364bd53e7dee8684f0ee` en los dos).
+
+### Decisión
+
+1. `drop function if exists public.internal_save_plan(uuid, text, text, text, text, numeric, integer, jsonb, boolean)`. No es destructivo de datos: es una función sin llamadores.
+2. `internal_staff_delete_bank_account` reescrita con el mismo cuerpo, salvo el orden: primero `staff_is_owner() or exists (staff_my_member_ids())` → `forbidden`; después la búsqueda filtrada por `staff_is_owner() or member_id in (staff_my_member_ids())` → `account_not_found`. Una cuenta ajena y una inexistente contestan lo mismo. Baja lógica, reasignación de la predeterminada y `staff_audit` sin cambios.
+3. Se sacan las marcas de deuda de las dos del manifiesto (`tests/fixtures/rpcRoleManifest.ts`) y la firma de 9 de `grants.expected.json` y `types/database.ts`.
+
+**Alternativas descartadas.** Mantener `forbidden` para la cuenta ajena de otra persona del staff: sigue revelando que el ID existe. Dejar la sobrecarga de 9 con `revoke`: deja código muerto que diverge (ver riesgo).
+
+### Riesgos residuales
+
+- Cambia el error que ve una persona del staff al borrar una cuenta ajena (`forbidden` → `account_not_found`); el panel no ofrece borrar cuentas ajenas.
+- **Seguimiento:** `20260608420000_email_autosend` pasó el aviso de aumento de precio a la plantilla `price_increase` (`enqueue_system_email`) sólo en la firma de 9, que nadie llamaba; la de 12 (la que usa el editor) sigue con el `insert into system_emails` de HTML armado a mano. Esta migración no lo cambia (manda emails a negocios reales): queda como tarea aparte.
+- `internal_save_plan` usa `is_internal()` y no `internal_scope()` (sin cambios acá).
+
+### Rollback
+
+Migración nueva que recree la firma de 9 desde `20260608420000_email_autosend` (con su `revoke`/`grant`) y el cuerpo anterior de `internal_staff_delete_bank_account` desde `20261116300000_staff_participacion`.
+
+### Verificación
+
+Job `rls` de CI: `rpc-matriz-roles.test.ts` (las dos ya niegan por permiso y la firma de 9 ya no está) y `rls-staff-participacion.test.ts` (sin staff → `forbidden` para cuenta propia, ajena o inexistente; staff → misma respuesta para ajena e inexistente; la propia se borra con auditoría; `internal_save_plan` con 9 argumentos contesta `forbidden`, no PGRST203). `pnpm lint`, `pnpm typecheck`, `pnpm test`.

@@ -8,7 +8,8 @@
 //     sin el header de scope no ve nada; un dueño de negocio no ve nada.
 //   · Los insumos del cálculo (staff_settlement_inputs) son sólo service_role.
 //   · Cuentas de cobro: la persona carga las suyas, no las de otro; CBU
-//     validado.
+//     validado. Borrar no revela si una cuenta existe (SEC-66, ADR-222).
+//   · internal_save_plan tiene una sola firma (SEC-66): sin PGRST203.
 //   · rls_internal_scope_leaks() = 0.
 //
 // Corre contra un Supabase LOCAL con las migraciones aplicadas (mismas
@@ -17,6 +18,7 @@
 // =============================================================================
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { randomUUID } from "node:crypto";
 
 const URL_ = process.env.SUPABASE_TEST_URL;
 const ANON = process.env.SUPABASE_TEST_ANON_KEY;
@@ -54,6 +56,7 @@ const ctx = {} as {
   anaUser: string;
   juanMember: string;
   anaMember: string;
+  juanAccount: string;
 };
 
 async function signIn(email: string, internalScope: boolean): Promise<SupabaseClient> {
@@ -180,6 +183,64 @@ describe.skipIf(!enabled)("F21 · participación del staff", () => {
       p_is_default: false,
     });
     expect(other.error?.message).toMatch(/forbidden/);
+    ctx.juanAccount = ok.data as string;
+  });
+
+  it("SEC-66: borrar una cuenta no revela si existe (guard antes de buscar)", async () => {
+    const ana = await rpc(ctx.superAdmin, "internal_staff_save_bank_account", {
+      p_id: null,
+      p_member: ctx.anaMember,
+      p: { bank_name: "X", holder_name: "Ana", alias: `ana.${STAMP}`.slice(0, 20) },
+      p_is_default: true,
+    });
+    expect(ana.error).toBeNull();
+    const anaAccount = ana.data as string;
+    const ghost = randomUUID();
+    // Sin staff (dueño de negocio, o staff sin el header de scope): forbidden,
+    // exista o no la cuenta.
+    for (const c of [ctx.owner, ctx.juanNoScope]) {
+      for (const id of [ghost, anaAccount, ctx.juanAccount]) {
+        expect((await rpc(c, "internal_staff_delete_bank_account", { p_id: id })).error?.message).toMatch(/forbidden/);
+      }
+    }
+    // Staff: la cuenta ajena contesta igual que una inexistente.
+    const foreign = await rpc(ctx.juan, "internal_staff_delete_bank_account", { p_id: anaAccount });
+    const missing = await rpc(ctx.juan, "internal_staff_delete_bank_account", { p_id: ghost });
+    expect(foreign.error?.message).toMatch(/account_not_found/);
+    expect(missing.error?.message).toBe(foreign.error?.message);
+    const { data: still } = await ctx.admin.from("staff_bank_accounts").select("deleted_at").eq("id", anaAccount).single();
+    expect((still as { deleted_at: string | null }).deleted_at).toBeNull();
+    // La propia sí se borra (baja lógica) y queda auditada.
+    expect((await rpc(ctx.juan, "internal_staff_delete_bank_account", { p_id: ctx.juanAccount })).error).toBeNull();
+    const { data: gone } = await ctx.admin.from("staff_bank_accounts").select("deleted_at").eq("id", ctx.juanAccount).single();
+    expect((gone as { deleted_at: string | null }).deleted_at).not.toBeNull();
+    const { data: audit } = await ctx.admin
+      .from("audit_logs")
+      .select("id")
+      .eq("entity_id", ctx.juanAccount)
+      .eq("action", "staff_bank_account_deleted");
+    expect(audit ?? []).toHaveLength(1);
+    // El dueño (super_admin) puede borrar la de cualquiera.
+    expect((await rpc(ctx.superAdmin, "internal_staff_delete_bank_account", { p_id: anaAccount })).error).toBeNull();
+  });
+
+  it("SEC-66: internal_save_plan tiene una sola firma (sin PGRST203)", async () => {
+    const nine = {
+      p_id: null,
+      p_key: `sec66-${STAMP}`,
+      p_name: "SEC-66",
+      p_description: null,
+      p_icon: null,
+      p_monthly_price: 1,
+      p_trial_days: 0,
+      p_limits: {},
+      p_is_active: false,
+    };
+    for (const c of [ctx.owner, ctx.support]) {
+      const r = (await c.rpc("internal_save_plan" as never, nine as never)) as unknown as { error: { code?: string; message: string } | null };
+      expect(r.error?.code).not.toBe("PGRST203");
+      expect(r.error?.message).toMatch(/forbidden/);
+    }
   });
 
   it("rls_internal_scope_leaks() = 0", async () => {

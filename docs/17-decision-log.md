@@ -7691,3 +7691,34 @@ Los tests de RLS prueban casos escritos a mano y el lint de SEC-15 mira el catá
 ### Verificación
 
 `tests/unit/surfaceSweep.test.ts` (guard de destino, PRNG y args por tipo, parámetros de negocio, clasificación, severidades, diff de conteos, SQL del catálogo, markdown), corrida en el job `rls` de CI, `pnpm lint`, `pnpm typecheck`.
+
+## ADR-210: Guards cross-tenant en PIN de supervisor, rol por local y panel del dueño (SEC-49a / SEC-49b)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202140000_sec49ab_cross_tenant_guards.sql` · **Base:** ADR-209 (barrido de superficie), ADR-060 (PIN autenticador), ADR-051 (PIN de supervisor)
+
+### Contexto
+
+La fase 3 del barrido (ownerA con IDs del negocio B) marcó seis RPC que responden 2xx:
+
+- **SEC-49a.** `supervisor_unlock(p_user_id)`, `supervisor_methods_reset(p_user_id)`, `supervisor_clear_pin(p_user_id)` y `account_clear_supervisor_pin(p_user_id)` devolvían `{ ok: true }` con un usuario de B. Todas sus escrituras filtran por `current_tenant_id()`, así que B no se tocaba, pero `supervisor_unlock` y `supervisor_methods_reset` insertaban siempre una fila de `audit_logs` en A sobre un `user_id` ajeno (las dos de borrar PIN sólo auditan `if found`, que con un usuario ajeno nunca pasa).
+- **SEC-49b.** `user_store_role(<local de B>)` devolvía `"owner"` y `owner_dashboard_stats(<local de B>)` devolvía datos.
+
+### Veredicto SEC-49b: no es fuga, es una respuesta engañosa
+
+- `user_store_role` (última definición `20261013110000`) lee `tenant_users` con `tenant_id = current_tenant_id()` y `user_id = auth.uid()`: el dueño devuelve su propio rol antes de mirar el local. Para el resto, `p_store_id` sólo filtra `staff_branch_assignments` del mismo negocio y del mismo usuario. Nunca lee una fila de B: `"owner"` es el rol de ownerA en A.
+- `owner_dashboard_stats` (última definición `20261017130000`) filtra `stores`, `sales` y `cash_shifts` por `tenant_id = v_tenant` **y** `= any (user_allowed_store_ids())` (sucursales de A). Con un local de B devuelve `by_store: []`, `by_hour` con 24 ceros, `open_shifts: 0` y `staff` con los conteos del personal **de A** (ese bloque no filtra por sucursal). La marca de B del barrido nunca aparece. Es lo que ve el barrido como `data` → `review`.
+
+### Decisión
+
+1. **SEC-49a.** Las cuatro funciones, copia exacta de su última definición (`20261023100000` para las tres `supervisor_*`, `20261011200300` para `account_clear_supervisor_pin`), suman tras los chequeos de rol y antes de escribir: si el usuario objetivo no tiene fila en `tenant_users` del negocio (cualquier `status`: una persona dada de baja sigue siendo del negocio y el dueño puede limpiar su PIN; `tenant_users` nunca se borra físicamente), `raise 'forbidden'` con `42501`. Es el código que el front ya maneja (`modules/customers/account.ts` lo traduce; `modules/security/api.ts` muestra el mensaje) y no distingue "no existe" de "es de otro negocio". El propio usuario siempre es miembro: el caso `p_user_id` null no cambia.
+2. **SEC-49b.** Sin fuga, pero se corrige la respuesta: `user_store_role(p)` devuelve null si `p` no es un local del negocio (con `p` null sigue igual). Es seguro para todos los llamadores SQL (`create_sale` y familia, `void_sale`, ventas en espera, cobros en espera): usan `coalesce(user_store_role(..), v_role)` o le pasan el `store_id` de una fila del propio negocio. `owner_dashboard_stats(p)` devuelve null si `p` no está entre las sucursales permitidas del usuario; la UI (`OwnerLive`) sólo ofrece esas, y con null `fetchOwnerStats` tira error y el panel muestra su aviso neutro.
+3. Grants, `SECURITY DEFINER` y `search_path` sin cambios (`grants.expected.json` no cambia). Sin key de plan nueva: es endurecimiento, no función del producto.
+
+### Alternativas descartadas
+
+- **Código `user_not_in_tenant` / `member_not_found`:** el front no lo traduce en estos flujos y la UI nunca manda un usuario ajeno; `forbidden` es lo que ya maneja.
+- **Dejar `owner_dashboard_stats` con la forma vacía:** sigue mostrando el personal de todo el negocio con una sucursal que no se puede ver, y el barrido lo sigue viendo como `data`.
+
+### Verificación
+
+`tests/integration/rls-sec49ab-cross-tenant.test.ts` (dos negocios: forbidden y sin audit con un usuario de B, el PIN de B sigue, el flujo normal audita; `user_store_role` y `owner_dashboard_stats` null con un local de B y correctos con el propio), job `rls` de CI y barrido, `pnpm lint`, `pnpm typecheck`, `pnpm test`.

@@ -21,17 +21,23 @@ test.describe("configuración", () => {
     allowConsole(/functions\/v1|status of 503/);
     await guardEdgeFunctions(page);
     await gotoClean(page, "/configuracion");
-    const buttons = nav(page).getByRole("button");
-    const labels = (await buttons.allInnerTexts()).map((t) => t.trim()).filter(Boolean);
-    expect(labels.length).toBeGreaterThan(10);
-    for (const label of labels) {
-      await nav(page).getByRole("button", { name: label, exact: true }).click();
+    // Sólo las secciones (ítems de lista): los títulos de grupo ("Personal",
+    // "Negocio"…) también son botones pero pliegan el grupo (OPS-18). Por
+    // índice: el nombre accesible de una sección con candado suma "No incluida
+    // en tu plan".
+    const buttons = nav(page).getByRole("listitem").getByRole("button");
+    const total = await buttons.count();
+    expect(total).toBeGreaterThan(10);
+    for (let i = 0; i < total; i++) {
+      const button = buttons.nth(i);
+      const label = (await button.innerText()).trim();
+      await button.click();
       // Sección con candado: abre el UpgradeModal en vez de entrar.
       if (await appears(page.getByRole("dialog"), 800)) {
         await closeDialogs(page);
         continue;
       }
-      await expect(page).toHaveURL(/[?&]seccion=/);
+      await expect(page, `sección ${label}`).toHaveURL(/[?&]seccion=/);
       await expect(sectionTitle(page), `sección ${label}`).toBeVisible();
       await expect(page.getByText(/Algo salió mal|Error al cargar/).first()).toHaveCount(0);
     }

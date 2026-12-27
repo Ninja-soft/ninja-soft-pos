@@ -22,7 +22,11 @@ test.describe("panel del dueño", () => {
     // Etiqueta en mayúsculas por CSS: texto plano (sin distinguir mayúsculas).
     await expect(hoy.getByText("Vendido hoy").first()).toBeVisible();
     await expect(hoy.getByRole("link", { name: /^Cajas abiertas/ }).first()).toBeVisible();
-    await expect(hoy.getByRole("region", { name: "Sucursales" })).toBeVisible();
+    // "Sucursales" (BranchOverviewGrid, ADR-057) sólo aparece si alguna tiene
+    // alertas; el monitor de cajas abiertas está siempre (OPS-18).
+    await expect(
+      hoy.getByRole("region", { name: "Sucursales" }).or(hoy.getByText("Cajas abiertas", { exact: true })).first(),
+    ).toBeVisible();
 
     for (const h of ["Accesos rápidos", "Equipo", "Suscripción"]) {
       await expect(page.getByRole("heading", { level: 2, name: h, exact: true })).toBeVisible();

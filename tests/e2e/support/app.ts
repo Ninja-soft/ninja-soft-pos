@@ -223,6 +223,18 @@ export async function openCheckout(page: Page): Promise<Locator> {
 }
 
 /**
+ * Vacía la venta en curso del POS con "Limpiar" (ADR-106) y su confirmación.
+ * Sin productos en el carrito no hace nada (el botón está deshabilitado).
+ */
+export async function clearCart(page: Page) {
+  const clear = page.getByRole("group", { name: "Venta en curso" }).getByRole("button", { name: /^Limpiar/ });
+  if (!(await appears(clear, 2_000)) || !(await clear.first().isEnabled())) return;
+  await clear.first().click();
+  await dialog(page, "¿Limpiar la venta?").getByRole("button", { name: /Sí, limpiar/ }).click();
+  await expect(page.getByText("El carrito está vacío").first()).toBeVisible();
+}
+
+/**
  * Cierra el modal de ticket que aparece tras la venta y devuelve el número
  * de venta si el ticket lo muestra ("#123").
  */
@@ -230,6 +242,11 @@ export async function closeTicket(page: Page): Promise<string | null> {
   // ADR-111: la ventana se titula "Venta <número>" ("Ticket" mientras no hay resumen).
   const ticket = dialog(page, /^(Ticket|Venta\b)/);
   await expect(ticket).toBeVisible({ timeout: 30_000 });
+  // La ventana abre como "Ticket" y pasa a "Venta <número>" cuando carga el
+  // resumen: leerla enseguida devolvía null contra un Supabase rápido (OPS-18).
+  await expect(ticket)
+    .toContainText(/#\s?\d+|Venta(?: cobrada)?\s+\d+/i, { timeout: 15_000 })
+    .catch(() => undefined);
   const text = (await ticket.innerText().catch(() => "")) ?? "";
   const n = text.match(/#\s?(\d+)/)?.[1] ?? text.match(/Venta(?: cobrada)?\s+(\d+)/i)?.[1] ?? null;
   // "Nueva venta" es la acción principal y cierra la ventana; si no está, Escape.

@@ -9,8 +9,9 @@
 --
 -- Qué deja (UUIDs fijos, prefijo e2e00000-…), lo que pide tests/e2e/README.md:
 --   * Negocio "NinjaSoft QA local" (slug ninjasoft-qa-local) con cuenta_corriente
---     otorgada (subscription_addons source 'granted', sin suscripción: sin
---     límites de plan, igual que el demo). medidas_bultos es BASE (is_basic).
+--     otorgada (subscription_addons source 'granted') y, desde OPS-18, suscripción
+--     activa al plan público con más módulos (como el tenant QA de prod, para
+--     que los specs vean las funciones OPTIONAL). medidas_bultos es BASE (is_basic).
 --   * Owner qa-owner@e2e.ninjasoft.local (password fija "E2e-ninja-1234!",
 --     sólo local; el suite entra por magic link, ver scripts/e2e-session.mjs).
 --   * 1 sucursal "Casa central" y la "Caja QA" (el suite abre el turno si
@@ -71,6 +72,19 @@ select 'e2e00000-0000-4000-8000-000000000001', 'cuenta_corriente', 'active', 'gr
  where not exists (select 1 from public.subscription_addons
                     where tenant_id = 'e2e00000-0000-4000-8000-000000000001'
                       and addon_key = 'cuenta_corriente');
+
+-- OPS-18: el tenant QA de prod está en el plan más alto y los specs recorren
+-- funciones OPTIONAL (listas de precios, compras, conciliación, ficha 360…).
+-- Sin suscripción el negocio queda "Sin plan" y esas pantallas muestran el
+-- upsell. Se suscribe al plan público activo con más módulos prendidos.
+insert into public.subscriptions (tenant_id, plan_id, status, billing_cycle, current_period_start, current_period_end)
+select 'e2e00000-0000-4000-8000-000000000001', p.id, 'active', 'yearly', now() - interval '1 day', now() + interval '365 days'
+  from public.plans p
+ where p.tenant_id is null and p.is_active
+   and not exists (select 1 from public.subscriptions where tenant_id = 'e2e00000-0000-4000-8000-000000000001')
+ order by (select count(*) from jsonb_each_text(coalesce(p.limits -> 'modules', '{}'::jsonb)) m where m.value = 'true') desc,
+          p.monthly_price_ars desc nulls last
+ limit 1;
 
 insert into public.tenant_users (tenant_id, user_id, role, status)
 select 'e2e00000-0000-4000-8000-000000000001', 'e2e00000-0000-4000-8000-0000000000a1', 'owner', 'active'

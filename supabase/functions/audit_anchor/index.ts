@@ -36,6 +36,7 @@ import {
 } from "../_shared/auditAnchor.ts";
 import { sendWithChain } from "../_shared/mailer.ts";
 import { edgeAuditRow, writeEdgeAudit } from "../_shared/edgeAudit.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -251,9 +252,8 @@ Deno.serve(async (req: Request) => {
 
     const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
     if (!cronSecret) return json({ error: "forbidden" }, 403);
-    const { data: sec } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = (sec?.secrets as { token?: string } | null)?.token ?? "";
-    if (!token || cronSecret !== token) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "audit_anchor");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     return await run(admin);
   } catch (e) {
     return json({ error: "internal", detail: errText(e) }, 500);

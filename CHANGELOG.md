@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Fixed
+
+- **Las 11 Edge de cron restantes validan el secreto con `verifyCronSecret` (OPS-58b · ADR-208).** `account_reminders`, `alerts_email`, `audit_anchor`, `ml_full`, `ml_worker`, `mp_update_subscription_amount`, `nubceo_sync`, `platform_fx_sync`, `platform_mp_reconcile`, `settlements` y `shipping`: un error al leer `platform_secrets` responde 503 `secret_lookup_failed` en vez de 403, y todas comparan en tiempo constante (seis usaban `!==`). El resto de los modos (usuario, dueño, staff) no cambia. Se borran las copias locales de `safeEqual`. Test estático en `tests/unit/cronAuth.test.ts`: ninguna Edge lee `internal_cron` inline. Sin migración. Redeploy de esas 11 Edges.
+
 ---
 
 ## [0.2.5] - 2026-12-27

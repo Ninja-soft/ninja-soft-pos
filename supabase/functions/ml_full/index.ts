@@ -23,7 +23,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { readJsonLimited } from "../_shared/requestGuard.ts";
 import { MlApiError } from "../_shared/mercadolibre/client.ts";
 import { checkInboundReception, syncFullAccount, syncFullCosts } from "../_shared/mercadolibre/full.ts";
-import { accountClient, adminClient, cors, json, mlConfig, rpcOf, safeEqual } from "../_shared/mercadolibre/runtime.ts";
+import { accountClient, adminClient, cors, json, mlConfig, rpcOf } from "../_shared/mercadolibre/runtime.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MANAGE = new Set(["sync", "costs"]);
@@ -123,9 +124,9 @@ Deno.serve(async (req: Request) => {
   // ---- Cron ----------------------------------------------------------------
   if (b.mode === "cron") {
     const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
-    const { data: row } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-    if (!cronSecret || !token || !safeEqual(cronSecret, token)) return json({ error: "forbidden" }, 403);
+    if (!cronSecret) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "ml_full");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const cfg = await mlConfig(admin);
     if (!cfg.ok) return json({ error: cfg.error, message: cfg.message }, 503);
     const due = ((await rpc("ml_full_accounts_due", {})) ?? []) as Array<{ account_id: string; ml_user_id: number; costs_due: boolean }>;

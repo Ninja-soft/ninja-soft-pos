@@ -39,6 +39,7 @@ import {
 } from "../_shared/shipping/worker.ts";
 import type { CarrierContext, FetchLike, LabelFile, Package, Quote, TrackingEvent } from "../_shared/shipping/types.ts";
 import { openRowSecrets, sealSecrets } from "../_shared/secretBox.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -52,13 +53,6 @@ const BUCKET = "shipping-labels";
 const CRON_BUDGET_MS = 45_000;
 const CARRIER_TIMEOUT_MS = 12_000;
 const fetcher: FetchLike = (url, init) => fetch(url, init);
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let r = 0;
-  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return r === 0;
-}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID_RE.test(v);
@@ -276,9 +270,8 @@ Deno.serve(async (req: Request) => {
   // --- Cron --------------------------------------------------------------------
   const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
   if (cronSecret) {
-    const { data: row } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-    if (!token || !safeEqual(cronSecret, token)) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "shipping");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const t0 = Date.now();
     try {
       const done = await runJobs(admin, { limit: 200, deadline: t0 + CRON_BUDGET_MS, worker: "cron" });

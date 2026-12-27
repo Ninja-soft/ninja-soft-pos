@@ -177,7 +177,9 @@ const DISPATCH_COLS_L5 =
     "items:dispatch_items(id, sku, qty_ordered, qty_damaged, qty_rejected, qty_missing, qty_rescheduled, qty_settled, product_id,",
   ) +
   ", parent_dispatch_id, delivery_result, issue_open, issue_summary, awaiting_transfer_id, stock_arrived_at, scan_alerts, " +
-  "parent:dispatches!dispatches_parent_dispatch_id_fkey(number)";
+  // OPS-60: FK autorreferenciada → PostgREST no acepta el nombre de la FK como
+  // hint (PGRST200, y el fallback perdía todo L5); se desambigua por columna.
+  "parent:dispatches!parent_dispatch_id(number)";
 const MISSING_L5_COLS = /qty_ordered|qty_damaged|parent_dispatch_id|issue_open|awaiting_transfer_id|scan_alerts|delivery_result|parent|relationship/;
 const OPEN_DISPATCH = ["pendiente", "armando", "listo", "en_transito", "despachado"];
 

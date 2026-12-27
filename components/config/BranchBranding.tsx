@@ -31,8 +31,8 @@ export function BranchLogoField({ storeId }: { storeId: string }) {
 
   const onFile = (file: File | undefined) => {
     if (!file) return;
-    if (!/^image\/(png|jpe?g|webp|svg\+xml)$/.test(file.type)) {
-      return toast({ title: "Usá una imagen PNG, JPG, WEBP o SVG", variant: "error" });
+    if (!/^image\/(png|jpe?g|webp)$/.test(file.type)) {
+      return toast({ title: "Usá una imagen PNG, JPG o WEBP", variant: "error" });
     }
     if (file.size > 1_000_000) return toast({ title: "La imagen pesa más de 1 MB", variant: "error" });
     mut.upload.mutate(
@@ -61,7 +61,7 @@ export function BranchLogoField({ storeId }: { storeId: string }) {
             <input
               ref={input}
               type="file"
-              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+              accept="image/png,image/jpeg,image/webp"
               className="hidden"
               onChange={(e) => onFile(e.target.files?.[0])}
             />

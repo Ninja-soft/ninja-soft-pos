@@ -296,6 +296,10 @@ export async function closeShift(page: Page, note: string): Promise<string | nul
   await expect(d).toBeVisible();
   await d.getByLabel("Efectivo contado").fill("0");
   await d.getByLabel("Notas (opcional)").fill(note);
+  // Si el sistema espera efectivo (p. ej. un cobro de cuenta corriente de
+  // cuentas.spec.ts), cerrar con $0 pide el motivo.
+  const why = d.getByLabel(/¿Por qué cerrás con \$0\?/);
+  if (await appears(why, 1_000)) await why.fill(note);
   const carry = d.getByRole("radio", { name: /Pasarlos a la próxima apertura/ });
   if (await appears(carry, 1_000)) await carry.check();
   await d.getByRole("button", { name: "Cerrar caja", exact: true }).click();

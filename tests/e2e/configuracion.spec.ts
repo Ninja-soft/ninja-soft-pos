@@ -75,7 +75,7 @@ test.describe("configuración", () => {
 
   test("sucursales y cajas: tarjeta y ficha de la sucursal", async ({ page }) => {
     await gotoClean(page, "/configuracion?seccion=sucursales");
-    await expect(page.getByText(/^\d+ sucursal(es)?$/).first()).toBeVisible();
+    await expect(page.getByText(/^\d+ sucursal(es)?( de \d+ en tu plan)?$/).first()).toBeVisible();
     await expect(page.getByRole("button", { name: "Nueva sucursal" })).toBeVisible();
     const card = page.getByRole("article").first();
     await expect(card.getByRole("heading", { level: 3 })).toBeVisible();

@@ -238,18 +238,50 @@ jobs:
             next-start.log
           retention-days: 7
 
+  # ¿El PR toca algo que puede romper el E2E completo? (OPS-18, decisión por
+  # defecto de la tarjeta: e2e-full casi duplica el tiempo de CI). En push
+  # siempre corre.
+  e2e-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.diff.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Archivos que afectan al E2E
+        id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          if printf '%s\n' "$files" | grep -qE '^(app|components|modules|lib|hooks|types|supabase|tests/e2e)/|^scripts/(e2e-|seed-demo|db/)|^(middleware\.ts|next\.config\.mjs|playwright\.config\.ts|package\.json|pnpm-lock\.yaml|\.github/workflows/ci\.yml)$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "e2e-full se saltea: el PR no toca app, componentes, módulos, lib, supabase ni el suite."
+          fi
+
   # Suite E2E completa con sesión (OPS-18, ADR-222) contra un Supabase local:
   # tenant QA local (seed-e2e.sql) + sesión del owner QA (OPS-17). Las Edge
   # Functions no se sirven: los specs las mockean (tests/e2e/support/mocks.ts).
   # Se excluyen los specs que necesitan un servicio externo real (@external:
-  # asistente IA) o un service worker (@pwa). Todavía no es check requerido.
+  # asistente IA) o un service worker (@pwa). Falla en rojo (sin
+  # continue-on-error) pero todavía no es check requerido (OPS-04).
   e2e-full:
+    needs: e2e-changes
+    if: ${{ needs.e2e-changes.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       NEXT_PUBLIC_APP_URL: http://localhost:3005
       APP_ENV: preview
       BASE_URL: http://localhost:3005
+      # Specs que escriben datos y por eso sólo corren contra un stack local.
+      E2E_PEDIDOS: "1"
+      E2E_OFFLINE: "1"
     steps:
       - uses: actions/checkout@v4
 

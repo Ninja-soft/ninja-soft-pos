@@ -78,14 +78,15 @@ select 'e2e00000-0000-4000-8000-000000000001', 'cuenta_corriente', 'active', 'gr
 -- auditoría, medios de pago…). Las matrices de los planes públicos se editan
 -- en el panel interno de prod, así que en una base local los planes casi no
 -- tienen módulos: sin esto el negocio ve el upsell. Plan propio del tenant
--- (plans.tenant_id, como los planes a medida) clonado del plan público más
--- caro, con TODAS las features de la tabla `features` prendidas salvo el
--- add-on del asistente IA (servicio externo; asistente.spec.ts es @external).
+-- (plans.tenant_id, como los planes a medida) sobre el plan público más caro,
+-- con TODAS las features de la tabla `features` prendidas salvo el add-on del
+-- asistente IA (servicio externo; asistente.spec.ts es @external) y sin cupos.
 insert into public.plans (key, name, description, monthly_price_ars, yearly_price_ars, limits, is_active, tenant_id, base_plan_key)
 select 'qa_e2e_full', 'QA e2e (todo prendido)',
        'Plan propio del tenant QA local (OPS-18): todas las features prendidas. Sólo bases locales.',
        0, 0,
-       jsonb_set(coalesce(b.limits, '{}'::jsonb), '{modules}',
+       -- Sin cupos (max_stores, max_products…): igual que sin plan, "sin límite".
+       jsonb_build_object('modules',
                  coalesce(b.limits -> 'modules', '{}'::jsonb)
                  || coalesce((select jsonb_object_agg(f.key, true) from public.features f
                                where f.key not in ('asistente_ia', 'ai_assistant')), '{}'::jsonb)),

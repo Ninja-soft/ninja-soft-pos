@@ -30,10 +30,12 @@ export const HOOK_TOKEN_INFO = "hook-url-v1";
 /**
  * Transición: los cobros creados antes de este deploy tienen una URL sin `t`.
  * Se aceptan sin token si su created_at es anterior a esta fecha. Los cobros
- * viven minutos/horas: pasados 7 días (2027-01-03) se puede quitar la
+ * viven minutos/horas. La fecha da margen para desplegar las Edges de
+ * creación antes del corte (un cobro nuevo sin `t` creado por una Edge vieja
+ * se sigue aceptando hasta acá). Pasados 7 días del corte (2027-01-10) se puede quitar la
  * excepción (borrar el camino "legacy" de decideHookToken).
  */
-export const HOOK_TOKEN_SINCE = "2026-12-27T12:00:00Z";
+export const HOOK_TOKEN_SINCE = "2027-01-03T03:00:00Z";
 
 const enc = new TextEncoder();
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;

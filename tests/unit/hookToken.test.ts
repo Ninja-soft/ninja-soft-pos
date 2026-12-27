@@ -92,7 +92,7 @@ describe("hookToken · verify", () => {
 
 describe("hookToken · decisión del webhook", () => {
   const OLD = "2026-12-20T10:00:00Z";
-  const NEW = "2026-12-28T10:00:00Z";
+  const NEW = "2027-01-05T10:00:00Z";
 
   it("la transición está fijada en el código", () => {
     expect(Number.isFinite(Date.parse(HOOK_TOKEN_SINCE))).toBe(true);

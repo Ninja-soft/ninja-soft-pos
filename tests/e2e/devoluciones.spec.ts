@@ -28,14 +28,16 @@ let saleNumber: string | null = null;
 
 async function openRefundStep(page: Page) {
   await gotoClean(page, "/ventas");
-  if (saleNumber) await page.getByPlaceholder("Buscar por N°, ticket o cliente…").fill(saleNumber);
-  const row = page
-    .getByRole("row")
-    .filter({ hasText: "Completada" })
-    .filter({ has: page.getByTitle("Devolución / cambio") })
+  if (saleNumber) await page.getByPlaceholder("N°, ticket o cliente").fill(saleNumber);
+  // Ventas rediseñada (OPS-18): cada venta es un ítem de lista con "Devolver".
+  const card = page
+    .getByRole("list", { name: "Ventas" })
+    .getByRole("listitem")
+    .filter({ has: page.locator('[aria-label^="Venta "][aria-label$=", Completada"]') })
+    .filter({ has: page.getByRole("button", { name: "Devolver" }) })
     .first();
-  await expect(row).toBeVisible();
-  await row.getByTitle("Devolución / cambio").click();
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Devolver" }).click();
   const wizard = dialog(page, "Devolución / cambio");
   await expect(wizard).toBeVisible();
   await wizard.getByRole("button", { name: "Todo", exact: true }).click();

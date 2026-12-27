@@ -35,14 +35,16 @@ test.describe("cuenta corriente", () => {
     for (const stat of ["Saldo", "Disponible", "Vencido"]) {
       await expect(page.getByText(stat, { exact: true }).first()).toBeVisible();
     }
-    await expect(page.getByRole("button", { name: "Estado de cuenta" })).toBeVisible();
+    // Pestañas y filtros son radios (segmented control), no botones (OPS-18).
+    await expect(page.getByRole("radio", { name: "Estado de cuenta" })).toBeVisible();
 
     // Cobro chico en efectivo (sólo si hay saldo a cobrar).
     await page.getByRole("button", { name: "Cobrar", exact: true }).click();
     const collect = dialog(page, /^Cobrar ·/);
     await expect(collect).toBeVisible();
     await collect.getByLabel("Monto a cobrar").fill("1");
-    await collect.getByRole("button", { name: "Efectivo", exact: true }).click();
+    // Medios de cobro por línea: un select "Medio" (Efectivo por defecto).
+    await collect.getByRole("combobox", { name: "Medio" }).first().selectOption({ label: "Efectivo" });
     const nota = collect.getByLabel("Nota (opcional)");
     if (await appears(nota, 1_000)) await nota.fill(`${RUN_PREFIX} cobro`);
     const submit = collect.getByRole("button", { name: "Registrar cobro" });
@@ -56,8 +58,8 @@ test.describe("cuenta corriente", () => {
     await collect.getByRole("button", { name: "Listo" }).click();
 
     // El cobro aparece en el estado de cuenta (filtro "Cobros").
-    await page.getByRole("button", { name: "Estado de cuenta" }).click();
-    await page.getByRole("button", { name: "Cobros", exact: true }).click();
+    await page.getByRole("radio", { name: "Estado de cuenta" }).click();
+    await page.getByRole("radio", { name: "Cobros", exact: true }).click();
     await expect(page.getByText(/Recibo #?\d+|Cobro/).first()).toBeVisible();
   });
 

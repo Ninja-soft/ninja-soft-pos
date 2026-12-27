@@ -1,6 +1,7 @@
 import { test, expect, requireSession } from "./support/fixtures";
 import { AUTH_STATE_PATH, RUN_PREFIX } from "./support/env";
 import { appears, closeDialogs, createSimpleProduct, deleteProduct, dialog, gotoClean } from "./support/app";
+import { guardEdgeFunctions } from "./support/mocks";
 
 // Compras: proveedores (listado, alta y archivo) y una orden de compra en
 // borrador que se cancela. Todo lleva el prefijo de la corrida y queda dado
@@ -13,6 +14,13 @@ const PRODUCT = `${RUN_PREFIX} Compra item`;
 test.describe("compras", () => {
   requireSession();
   test.describe.configure({ mode: "serial" });
+
+  // El alta de proveedor consulta el padrón de ARCA (Edge arca_padron): no
+  // sale del navegador y contra el Supabase local no se sirve (OPS-18).
+  test.beforeEach(async ({ page, allowConsole }) => {
+    allowConsole(/functions\/v1|status of 503/);
+    await guardEdgeFunctions(page);
+  });
 
   test.afterAll(async ({ browser }) => {
     const page = await browser.newPage({ storageState: AUTH_STATE_PATH });
@@ -55,7 +63,13 @@ test.describe("compras", () => {
     await wizard.getByRole("button", { name: "Siguiente" }).click();
 
     await wizard.getByLabel("Buscar producto").fill(PRODUCT);
-    await wizard.getByRole("button", { name: new RegExp(PRODUCT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first().click();
+    // Buscador combobox (ProductSearchCombobox): resultados como opciones de
+    // un listbox, no botones (OPS-18).
+    await page
+      .getByRole("listbox", { name: "Productos" })
+      .getByRole("option", { name: new RegExp(PRODUCT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })
+      .first()
+      .click();
     await expect(wizard.getByLabel("Cantidad").first()).toBeVisible();
     await wizard.getByLabel("Cantidad").first().fill("2");
     await wizard.getByLabel("Costo unitario").first().fill("500");

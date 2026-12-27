@@ -8219,3 +8219,35 @@ Descartado: (a) 503 sólo en Mobbex (el único con reintento documentado): deja 
 - Confirmar con tráfico real (o con Getnet / Payway) que reintentan ante 503 y con qué intervalo; `webhook_events` lo va a mostrar (filas `error` seguidas de la misma `payload_ref`).
 - Riesgo aceptado (heredado de ADR-188 §6): si la auditoría falla después de acreditar, la fila de `audit_logs` se pierde (queda en el log de la Edge). Para cerrarlo haría falta update + auditoría en una sola RPC.
 - Edges a redesplegar: `getnet_webhook`, `payway_webhook`, `mobbex_webhook` (`nave_webhook` no cambia en este PR).
+---
+
+## ADR-226: Job `e2e-full`: suite Playwright con sesión contra Supabase local en CI (OPS-18)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-221 (tenant QA local, OPS-17), ADR-208 (crons de prod desprogramados en bases de CI), OPS-15 (`e2e-smoke`)
+
+### Contexto
+
+Los specs con sesión (`smoke-piloto`, `pos`, `ventas`, `devoluciones`, `compras`, `clientes`, `cuentas`, `configuracion`, `conciliacion`…) sólo corrían a mano contra prod con el tenant QA. OPS-17 dejó el tenant QA local y la sesión; faltaba el job que levanta la app y corre el suite. La primera corrida real dio 18 fallas sobre 24 specs: casi todas por diferencias de entorno (plan del tenant) o por specs desactualizados respecto de la UI.
+
+### Decisión
+
+1. **Job `e2e-full` en `ci.yml`**, en paralelo a `rls`: `supabase start` → `scripts/db/unschedule-prod-crons.mjs` → URL y anon key locales a `$GITHUB_ENV` → `pnpm build` → `scripts/e2e-local-setup.mjs` (justo antes del suite: el access token local dura 1 h) → `pnpm start -p 3005` → `pnpm test:e2e --grep-invert "@external|@pwa"`. `session-end.spec.ts` sigue como proyecto teardown y consume la sesión al final. Timeout 30 min. Si falla sube reporte, trazas y log de `next start` (sin `test-results/.e2e-auth/`, que tiene la sesión).
+2. **Exclusiones por tag**: `asistente.spec.ts` lleva `@external` (servicio de IA real) y `pwa-offline.spec.ts` ya tenía `@pwa` (service worker). `pedidos-despacho.spec.ts` y `venta-offline.spec.ts`, que escriben datos y sólo corren contra un stack local, se habilitan en el job (`E2E_PEDIDOS=1`, `E2E_OFFLINE=1`).
+3. **Plan del tenant QA local**: `seed-e2e.sql` crea un plan propio `qa_e2e_full` (`plans.tenant_id` = el tenant, como un plan a medida) con todas las features de `features` prendidas salvo `asistente_ia` y sin cupos, y una suscripción activa. Las matrices de los planes públicos se editan en el panel interno de prod y en una base local casi no tienen módulos: sin esto el negocio veía el upsell en listas de precios, compras, conciliación, ficha 360, auditoría, medios de pago y terminales. Una feature nueva entra sola al plan.
+4. **Specs al día con la UI actual** (arreglos del lado del test, sin tocar la app): Ventas en lista y `Select` propio, pestañas y filtros como radios, "Limpiar" del POS (`clearCart`), medios de cobro de cuenta corriente por línea, cobros dentro del detalle de la venta, resultados del buscador de compras como opciones, secciones de Configuración por ítem de lista (los títulos de grupo pliegan), "Sucursales" del panel del dueño sólo con alertas. Helpers: `closeTicket` espera el número de venta, `closeShift` completa el motivo de cerrar con $0, el pago mixto no reintenta "Confirmar venta" si ya cobró. `compras.spec.ts` corta las Edge (`arca_padron`).
+5. **Cuándo corre** (decisión por defecto de la tarjeta, porque casi duplica el tiempo de CI: ~15 min contra ~7 de `quality`): el job `e2e-changes` lo saltea en PRs que no tocan `app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`, `supabase/`, `tests/e2e/`, los scripts de seed / e2e / db, `middleware.ts`, `next.config.mjs`, `playwright.config.ts`, `package.json`, el lockfile ni `ci.yml`. En push corre siempre. Con `git diff` sobre la base, sin acciones de terceros.
+6. **No requerido todavía**: falla en rojo (sin `continue-on-error`) pero no entra a los checks requeridos hasta OPS-04, después de unas corridas estables.
+
+**Alternativas descartadas.** `continue-on-error` al principio: esconde las regresiones que el job viene a cazar. Prender features con addons otorgados uno por uno: más filas y se desactualiza con cada feature nueva. Servir las Edge Functions en CI: más tiempo y secretos; los specs ya las mockean.
+
+### Riesgos residuales y seguimiento
+
+- **Venta offline**: abrir la hoja de cobro por primera vez ya sin conexión, sin service worker activo, cae en "Hay una versión nueva" (ChunkLoadError del chunk diferido). El spec la abre una vez con conexión antes de cortar; el bug queda como tarjeta.
+- **Expedición**: contra el stack local, `parent:dispatches!dispatches_parent_dispatch_id_fkey(number)` responde 400 PGRST200 aunque la FK existe; el flujo termina igual. El spec permite sólo ese 400; hay que ver si pasa en prod y corregir el embed.
+- **Seguridad y auditoría** (menor): sin la feature `auditoria`, la sección llama igual a `audit_log_search` y deja un 400 `feature_not_in_plan` en la consola.
+- `pos.spec.ts` "Directo" se saltea: el tenant QA local no tiene Directo configurado.
+- Los specs dependen de copys de la UI (no hay `data-testid`): un rediseño los rompe y ahora se entera el PR, no la corrida manual.
+
+### Rollback
+
+Borrar los jobs `e2e-changes` y `e2e-full` de `ci.yml`. El plan `qa_e2e_full` sólo existe en bases locales (`pnpm db:reset` lo borra).

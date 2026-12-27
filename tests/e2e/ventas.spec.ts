@@ -9,7 +9,8 @@ test.describe("ventas", () => {
 
   test("detalle de venta: pestaña Cobros", async ({ page }) => {
     await gotoClean(page, "/ventas");
-    const ticketBtn = page.getByRole("row").getByRole("button", { name: "Ticket" }).first();
+    // Ventas rediseñada: lista de ventas (no tabla) con "Ticket" por venta.
+    const ticketBtn = page.getByRole("list", { name: "Ventas" }).getByRole("button", { name: "Ticket" }).first();
     test.skip(!(await appears(ticketBtn, 8_000)), "El tenant QA no tiene ventas (corré pos.spec.ts antes)");
     await ticketBtn.click();
 
@@ -19,48 +20,46 @@ test.describe("ventas", () => {
     await expect(tabs.getByRole("radio", { name: "Ticket" })).toHaveAttribute("aria-checked", "true");
     await tabs.getByRole("radio", { name: "Cobros" }).click();
 
-    const cobros = page.getByRole("dialog", { name: "Cobros de la venta" });
-    await expect(cobros).toBeVisible();
-    await expect(cobros.getByText(/^\d+ cobros?/).first()).toBeVisible();
-    await expect(cobros.getByText(/\$\s?[\d.]+,\d{2}/).first()).toBeVisible();
+    // Los cobros se ven en la misma ventana (pestaña "Cobros"), no en otra (OPS-18).
+    await expect(tabs.getByRole("radio", { name: "Cobros" })).toHaveAttribute("aria-checked", "true");
+    await expect(detail.getByText(/^\d+ cobros?/).first()).toBeVisible();
+    await expect(detail.getByText(/\$\s?[\d.]+,\d{2}/).first()).toBeVisible();
     // Volver a Ticket.
-    await cobros.getByRole("radiogroup", { name: "Vista del detalle" }).getByRole("radio", { name: "Ticket" }).click();
-    await expect(page.getByRole("dialog", { name: "Ticket" })).toBeVisible();
+    await tabs.getByRole("radio", { name: "Ticket" }).click();
+    await expect(tabs.getByRole("radio", { name: "Ticket" })).toHaveAttribute("aria-checked", "true");
     await closeDialogs(page);
   });
 
   test("filtro Con alertas", async ({ page }) => {
     await gotoClean(page, "/ventas");
-    const status = page.locator("select").filter({ has: page.locator('option[value="completed"]') }).first();
+    // Select propio (combobox + listbox), no un <select> nativo.
+    const status = page.getByRole("combobox", { name: "Estado" });
     await expect(status).toBeVisible();
-    const hasAlerts = (await status.locator('option[value="alerts"]').count()) > 0;
-    test.skip(!hasAlerts, "Filtro Con alertas (ADR-064) todavía no está desplegado");
-
-    await status.selectOption("alerts");
-    await expect(status).toHaveValue("alerts");
+    await status.click();
+    const alertsOpt = page.getByRole("listbox", { name: "Estado" }).getByRole("option", { name: /^Con alertas/ });
+    test.skip(!(await appears(alertsOpt, 3_000)), "Filtro Con alertas (ADR-064) todavía no está desplegado");
+    await alertsOpt.click();
+    await expect(status).toContainText("Con alertas");
 
     // El link de los avisos (/ventas?alertas=1) deja el filtro aplicado.
     await gotoClean(page, "/ventas?alertas=1");
-    await expect(status).toHaveValue("alerts");
+    await expect(status).toContainText("Con alertas");
     await settle(page);
     await expect(page.getByText("Error al cargar")).toHaveCount(0);
     // Con alertas: sólo ventas marcadas; sin alertas en QA: estado vacío del
     // filtro (no el de "todavía no vendiste") con "Limpiar filtros".
-    const body = page.locator("tbody");
-    const filteredEmpty = body.getByText("No hay ventas con alertas en este período");
-    const legacyEmpty = body.getByText("Todavía no hay ventas");
-    const alertRow = body.locator("tr").filter({ hasText: /contracargo|reclamo|devoluci|devuelto|reintegr/i });
-    await expect(filteredEmpty.or(legacyEmpty).or(alertRow).first()).toBeVisible();
-    test.skip(
-      await legacyEmpty.isVisible(),
-      "Estado vacío filtrado de Ventas todavía no desplegado (muestra 'Todavía no hay ventas')",
-    );
+    const filteredEmpty = page.getByText("No hay ventas con alertas en este período");
+    const alertSale = page
+      .getByRole("list", { name: "Ventas" })
+      .getByRole("listitem")
+      .filter({ hasText: /contracargo|reclamo|devoluci|devuelto|reintegr/i });
+    await expect(filteredEmpty.or(alertSale).first()).toBeVisible();
     if (await filteredEmpty.isVisible()) {
-      await body.getByRole("button", { name: "Limpiar filtros" }).click();
-      await expect(status).toHaveValue("");
+      await page.getByRole("button", { name: "Limpiar filtros" }).click();
     } else {
-      await status.selectOption("");
-      await expect(status).toHaveValue("");
+      await status.click();
+      await page.getByRole("listbox", { name: "Estado" }).getByRole("option", { name: "Todos los estados" }).click();
     }
+    await expect(status).toContainText("Todos los estados");
   });
 });

@@ -51,6 +51,35 @@ specs con sesión se saltean. Si falla sube `playwright-report/`, `test-results/
 y el log de `next start` como artifact. Todavía no es check requerido (OPS-04).
 Ojo: cualquier `console.error` o excepción en una página pública lo hace fallar.
 
+## CI completo (`e2e-full`, OPS-18)
+
+El job `e2e-full` corre el suite **con sesión** contra un Supabase local en
+cada PR que toca `app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`,
+`supabase/`, `tests/e2e/`, los scripts de seed/e2e, `middleware.ts`,
+`next.config.mjs`, `playwright.config.ts`, `package.json`, el lockfile o
+`ci.yml` (job `e2e-changes`; en push a `main` siempre):
+
+1. `supabase start` + `scripts/db/unschedule-prod-crons.mjs` (la base de CI
+   nunca le pega a las Edge de prod, ADR-208);
+2. `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` del stack local a `$GITHUB_ENV` y
+   `pnpm build`;
+3. `node scripts/e2e-local-setup.mjs` (tenant QA local + sesión, OPS-17) justo
+   antes del suite: el access token local dura 1 h;
+4. `pnpm start -p 3005` y `pnpm test:e2e --grep-invert "@external|@pwa"`, con
+   `E2E_PEDIDOS=1` y `E2E_OFFLINE=1` (specs que escriben datos y sólo corren
+   contra un stack local).
+
+Se excluyen por tag `asistente.spec.ts` (`@external`: servicio de IA real) y
+`pwa-offline.spec.ts` (`@pwa`: service worker). `session-end.spec.ts` (teardown)
+consume la sesión al final. Falla en rojo, pero todavía no es check requerido
+(OPS-04). Si falla sube `playwright-report/`, `test-results/` (sin
+`.e2e-auth/`) y el log de `next start` como artifact `playwright-report-e2e-full`.
+
+El tenant QA local está suscripto a un plan propio `qa_e2e_full` con todas las
+features de la tabla `features` prendidas (salvo `asistente_ia`) y sin cupos,
+como el tenant QA de prod que está en el plan más alto: si una función nueva
+entra a `features`, el suite la ve sin tocar el seed.
+
 ## Tenant QA
 
 Los flujos **crean y anulan datos reales** en el tenant de la sesión, por eso

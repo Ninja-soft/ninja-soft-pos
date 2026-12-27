@@ -172,8 +172,12 @@ test.describe("pos", () => {
         await expect(sheet.getByRole("list", { name: "Pagos" })).toContainText("Efectivo");
         await tender(sheet, "Transferencia");
         await sheet.getByRole("button", { name: /^(Cobrar|Confirmar venta) \$/ }).click();
+        // Si el primer click ya cobró, "Confirmar venta" aparece deshabilitado
+        // mientras se registra y se desmonta con la hoja (OPS-18): no esperar.
         const confirm = sheet.getByRole("button", { name: /^Confirmar venta/ });
-        if (await appears(confirm, 1_500)) await confirm.click();
+        if ((await appears(confirm, 1_500)) && (await confirm.isEnabled().catch(() => false))) {
+          await confirm.click({ timeout: 5_000 }).catch(() => undefined);
+        }
         await finishAndVoid(page);
       } finally {
         await resetPosPreset(page);

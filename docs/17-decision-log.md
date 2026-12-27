@@ -7823,3 +7823,55 @@ H116b dejaba pendiente avisarle al supervisor cuando alguien usa su PIN. Hoy só
 ### Verificación
 
 `tests/integration/rls-pin-notify.test.ts` (dos negocios: el cajero autoriza con el PIN de la dueña y aparece exactamente una notificación, para ella, con acción, monto, cajero y sucursal; RLS la oculta al encargado, al cajero y al otro negocio; autorizarse a sí misma no avisa; tres fallos contra el encargado dejan un aviso de bloqueo; campana apagada no avisa y mail prendido deja el aviso en `alert_email_pending` con el email de la dueña; el cajero no guarda preferencias; nadie lee las tablas nuevas ni ejecuta `_pin_notify`), job `rls` de CI con `GRANTS_PARITY_STRICT=1`, `tests/unit/grantsMigration.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-214: Secretos del PIN autenticador sellados con una clave de Vault (SEC-38)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202180000_sec38_pin_secrets_vault.sql` · **Base:** ADR-206 §6 (diseño), ADR-060 (PIN autenticador), ADR-210 y ADR-213 (últimas definiciones de las RPC del PIN)
+
+### Contexto
+
+`supervisor_pin_methods.rotating_secret`, `totp_secret` y `totp_pending_secret` son `bytea` en claro. RLS y los grants los dejan fuera del Data API, pero un volcado, un backup filtrado o una lectura con `service_role` alcanzan para generar los códigos de cualquier supervisor. El HMAC se calcula dentro de Postgres (`supervisor_authorize`, `supervisor_rotating_code`, `supervisor_totp_confirm`), así que la clave no puede vivir sólo en la Edge (`secretBox`, ADR-206).
+
+### Decisión
+
+1. **Clave en Vault.** La migración crea `pin_secrets_kek` en `vault.secrets` si no existe: `encode(gen_random_bytes(32), 'base64')`, generada adentro de la migración, nunca impresa ni devuelta. Si ya existe, no se toca. Sin `supabase_vault` (no pasa en prod ni en el stack local de la CLI, que lo trae instalado) se avisa con un `notice` y no se crea nada.
+2. **Helpers internos** (`revoke all from public, anon, authenticated`; `search_path` fijo):
+   - `_pin_kek()` (DEFINER) lee `vault.decrypted_secrets` por SQL dinámico (compila aunque no exista Vault; sin Vault o sin la clave devuelve null).
+   - `_pin_is_sealed(bytea)`: el sobre es `'NSP' || 0x01` (versión) `|| pgp_sym_encrypt_bytea(secreto, kek, 'cipher-algo=aes256')`. Se reconoce por los 4 bytes de prefijo **y** largo > 36. Los secretos heredados miden 20 (TOTP) o 32 (rotativo) bytes y un sobre mide bastante más, así que un secreto heredado nunca se confunde con un sobre, aunque empiece con esos bytes.
+   - `_pin_seal(bytea)` (DEFINER): sella; lo ya sellado queda igual (idempotente). Sin clave: `pin_kek_missing`.
+   - `_pin_open(bytea)` (DEFINER): lo no sellado (heredado) pasa tal cual; un sobre que no abre lanza `pin_secret_unreadable` sin detalle (nunca se usa el sobre como secreto). Sin clave y con un sobre: `pin_kek_missing`.
+3. **RPC recreadas** (copia exacta de su última definición, cambiando sólo dónde se escribe o se lee el secreto):
+
+| Función | Copiada de | Cambio |
+|---|---|---|
+| `supervisor_rotating_enable` | `20261023100000` | guarda `_pin_seal(gen_random_bytes(32))` |
+| `supervisor_rotating_code` | `20261023100000` | abre el secreto en memoria antes del HMAC |
+| `supervisor_totp_begin` | `20261023100000` | guarda el pendiente sellado; el base32 del QR sale del secreto en memoria, como antes |
+| `supervisor_totp_confirm` | `20261023100000` | abre el pendiente para validar; guarda `totp_secret = _pin_seal(totp_pending_secret)` (si el pendiente era heredado queda sellado) |
+| `supervisor_authorize` | `20270202173900` (SEC-39) | abre el TOTP o el rotativo sólo en la rama que lo usa |
+
+   El resto de las funciones que tocan esas columnas sólo miran "null / no null" (`supervisor_ready_modes`, `supervisor_my_pins`, `supervisor_rotating_disable`, `supervisor_totp_disable`) o borran la fila (`supervisor_methods_reset`, `20270202140000`): no cambian. `supervisor_set_pin` es el PIN fijo (`account_supervisor_pins`, hash `crypt`): fuera de alcance.
+4. **Backfill idempotente** `_pin_secrets_backfill()` (DEFINER, sólo `service_role`): sella las columnas no selladas y devuelve cuántas filas tocó. Corre al final de la migración, en la misma transacción. Sin clave no hace nada (lo heredado se sigue leyendo).
+5. `grants.expected.json` suma los cinco helpers (ninguno ejecutable por anon ni authenticated). Sin key de plan nueva: es endurecimiento de `pin_autenticador`.
+
+### Rollback
+
+Migración nueva (las aplicadas son inmutables) que:
+
+1. corre `update supervisor_pin_methods set rotating_secret = _pin_open(rotating_secret), totp_secret = _pin_open(totp_secret), totp_pending_secret = _pin_open(totp_pending_secret);` (abre todo de vuelta, con la clave todavía en Vault);
+2. recrea las cinco RPC con su definición anterior (`20261023100000` para las cuatro de enrolar / código y `20270202173900` para `supervisor_authorize`);
+3. borra los helpers (`_pin_secrets_backfill`, `_pin_seal`, `_pin_open`, `_pin_is_sealed`, `_pin_kek`) y saca sus entradas de `grants.expected.json`. El secreto de Vault puede quedar (no lo lee nadie) o borrarse a mano después de verificar que no quedan sobres (`select count(*) from supervisor_pin_methods where _pin_is_sealed(...)` antes del paso 3).
+
+El orden importa: si se recrean las RPC viejas antes de abrir, leerían el sobre como secreto y ningún rotativo / TOTP autorizaría hasta el reenrolamiento.
+
+### Riesgos
+
+- **Perder `pin_secrets_kek` = perder los secretos sellados.** Si el secreto de Vault se borra o se reemplaza, `_pin_open` lanza `pin_kek_missing` / `pin_secret_unreadable` y `supervisor_authorize` falla en las ramas TOTP y rotativo (el PIN fijo y el de un uso siguen andando). La salida es que cada supervisor reenrole: `supervisor_methods_reset` (dueño) o `*_disable` + volver a activar, y vincular la app de nuevo. No hay recuperación posible sin la clave. Un restore de la base completa trae la clave con los datos (Vault vive en la misma base).
+- Protege contra volcados y backups que no incluyan Vault descifrado, no contra un rol de servidor: `service_role` / superusuario pueden leer `vault.decrypted_secrets`.
+- Sin AAD: un sobre copiado a otra fila abre igual. Quien escribe en esa tabla ya puede reenrolar a cualquiera.
+- Rotación de clave: el byte de versión permite un `0x02` con otra clave; hoy no hay `kid`. Rotar = abrir con la vieja y sellar con la nueva en una migración.
+- Costo: un `pgp_sym_decrypt_bytea` (S2K iterado) por intento TOTP / rotativo; despreciable frente al tope de 30 intentos por minuto.
+
+### Verificación
+
+`tests/integration/rls-pin-autenticador-vault.test.ts` (rotativo y TOTP se guardan con el prefijo del sobre y siguen autorizando; el `totp_secret` crudo leído con `service_role` no es el secreto ni genera códigos que autoricen; una fila heredada en claro autoriza por TOTP y rotativo y el rotativo del servidor coincide con el calculado en claro; `_pin_secrets_backfill` la sella, una segunda corrida no la cambia y sigue autorizando; anon, la dueña y la cajera no ejecutan los helpers), `tests/integration/rls-pin-autenticador.test.ts` y `rls-pin-notify.test.ts` sin cambios, job `rls` de CI con `GRANTS_PARITY_STRICT=1`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.

@@ -1,5 +1,5 @@
 // =============================================================================
-// Manifiesto de RPC de escritura × rol mínimo (OPS-27 · ADR-218).
+// Manifiesto de RPC de escritura × rol mínimo (OPS-27 · ADR-219).
 // Lo usa tests/integration/rpc-matriz-roles.test.ts: toda función de `public`
 // VOLATILE que `authenticated` puede ejecutar tiene que estar acá (o en
 // RPC_READ_ONLY). Clave = firma exacta (`proname(identity args)`, igual que

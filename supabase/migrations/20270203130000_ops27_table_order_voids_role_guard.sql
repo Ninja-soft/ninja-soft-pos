@@ -1,5 +1,5 @@
 -- =============================================================================
--- OPS-27 · ADR-218: `role_write_guard` en table_order_voids.
+-- OPS-27 · ADR-219: `role_write_guard` en table_order_voids.
 --
 -- La matriz RPC × rol (tests/integration/rpc-matriz-roles.test.ts) mostró que
 -- `mark_comanda_void_printed` deja a un usuario de solo lectura marcar como

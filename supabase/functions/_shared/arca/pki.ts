@@ -2,7 +2,7 @@
 // Certificados, claves y firma CMS para WSAA (ADR-072).
 //
 // node-forge por import "desnudo": en la Edge lo resuelve el deno.json de la
-// función (npm:node-forge@1.3.1) y en los tests el node_modules. Sin efectos
+// función (npm:node-forge@1.5.0) y en los tests el node_modules. Sin efectos
 // de red ni de base: todo es determinístico salvo la generación de claves.
 //
 //   · signCms: CMS PKCS#7 SignedData con el TRA ADENTRO (attached), SHA-256,

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isLocalUrl, resolveTarget } from "@/scripts/seed-demo.mjs";
+import {
+  isLocalDockerHost,
+  isLocalUrl,
+  resolveTarget,
+} from "@/scripts/seed-demo.mjs";
 
 describe("seed-demo · guardarraíl de base local (OPS-16)", () => {
   it("acepta 127.0.0.1, localhost y ::1", () => {
@@ -68,5 +72,33 @@ describe("seed-demo · guardarraíl de base local (OPS-16)", () => {
       url: "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
     });
     expect(resolveTarget({})).toEqual({ kind: "docker" });
+  });
+
+  it("rechaza parámetros de query que pisan el host (libpq ?host=)", () => {
+    expect(
+      isLocalUrl(
+        "postgresql://postgres:postgres@127.0.0.1:54322/postgres?host=db.abc.supabase.co",
+      ),
+    ).toBe(false);
+    expect(
+      isLocalUrl("postgresql://postgres@localhost/postgres?service=prod"),
+    ).toBe(false);
+    expect(() =>
+      resolveTarget({
+        DB_URL:
+          "postgresql://u:p@127.0.0.1:54322/postgres?password=secreto&host=remoto",
+      }),
+    ).toThrow(/^(?!.*secreto).*$/s);
+  });
+
+  it("docker: sólo el daemon local", () => {
+    expect(isLocalDockerHost(undefined)).toBe(true);
+    expect(isLocalDockerHost("unix:///var/run/docker.sock")).toBe(true);
+    expect(isLocalDockerHost("npipe:////./pipe/docker_engine")).toBe(true);
+    expect(isLocalDockerHost("tcp://127.0.0.1:2375")).toBe(true);
+    expect(isLocalDockerHost("tcp://build.example.com:2376")).toBe(false);
+    expect(() => resolveTarget({ DOCKER_HOST: "tcp://remoto:2376" })).toThrow(
+      /DOCKER_HOST/,
+    );
   });
 });

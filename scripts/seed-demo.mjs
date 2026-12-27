@@ -29,7 +29,11 @@ const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 export function isLocalUrl(url) {
   if (!url) return false;
   try {
-    return LOCAL_HOSTS.has(new URL(url).hostname.toLowerCase());
+    const u = new URL(url);
+    // libpq acepta ?host= / ?hostaddr= / ?service= que pisan el host de la
+    // URL: cualquier parámetro en la query se rechaza (fail closed).
+    if (u.search !== "") return false;
+    return LOCAL_HOSTS.has(u.hostname.toLowerCase());
   } catch {
     return false;
   }
@@ -52,13 +56,34 @@ export function resolveTarget(env = process.env) {
       `seed-demo: SUPABASE_TEST_URL no es local (${env.SUPABASE_TEST_URL}); sólo 127.0.0.1 / localhost`,
     );
   }
+  if (!dbUrl && !isLocalDockerHost(env.DOCKER_HOST)) {
+    throw new Error(
+      `seed-demo: DOCKER_HOST no es local (${redact(env.DOCKER_HOST ?? "")}); sólo el daemon de esta máquina`,
+    );
+  }
   return dbUrl ? { kind: "url", url: dbUrl } : { kind: "docker" };
+}
+
+/**
+ * Sin DOCKER_HOST (socket por defecto), unix:// o npipe:// es el daemon local;
+ * tcp:// sólo si apunta a 127.0.0.1 / localhost.
+ * @param {string | undefined} dockerHost
+ */
+export function isLocalDockerHost(dockerHost) {
+  if (!dockerHost) return true;
+  if (/^(unix|npipe):\/\//i.test(dockerHost)) return true;
+  try {
+    return LOCAL_HOSTS.has(new URL(dockerHost).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 function redact(url) {
   try {
     const u = new URL(url);
     if (u.password) u.password = "***";
+    u.search = "";
     return u.toString();
   } catch {
     return "<url inválida>";

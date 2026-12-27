@@ -14,12 +14,12 @@
 // =============================================================================
 import { describe, it, expect, beforeAll } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { runSeed } from "@/scripts/seed-demo.mjs";
+import { isLocalUrl, runSeed } from "@/scripts/seed-demo.mjs";
 
 const URL_ = process.env.SUPABASE_TEST_URL;
 const ANON = process.env.SUPABASE_TEST_ANON_KEY;
 const SERVICE = process.env.SUPABASE_TEST_SERVICE_KEY;
-const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/.test(URL_ ?? "");
+const isLocal = isLocalUrl(URL_);
 const enabled = Boolean(URL_ && ANON && SERVICE && isLocal);
 
 const TENANT = "d0000000-0000-4000-8000-000000000001";

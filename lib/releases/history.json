@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.2",
+    "date": "2026-12-27",
+    "time": "02:24",
+    "title": "Cobros más protegidos y catálogo más liviano",
+    "changes": [
+      "Las notificaciones de pago de Ualá Bis, Talo y Viumi ahora llevan una firma propia: se ignoran los avisos falsos.",
+      "Límite de pedidos por dirección en los avisos de Mercado Pago, dLocal Go y compras del catálogo, y en las conexiones con Mercado Pago y Mercado Libre.",
+      "La sincronización del catálogo de productos escribe sólo lo que cambió, avanza en lotes chicos y se pausa sola si la base se pone lenta."
+    ]
+  },
+  {
     "version": "0.2.1",
     "date": "2026-12-26",
     "time": "19:29",

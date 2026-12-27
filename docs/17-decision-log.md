@@ -7963,3 +7963,32 @@ Migración nueva que recrea `_public_request_ip()` desde `20270201100000_sec34_p
 
 `tests/integration/rls-catalogo-pedidos.test.ts` (con 5 intentos sembrados para una IP, tres `x-forwarded-for` falsificados con el mismo `cf-connecting-ip` dan `rate_limited`; otro `cf-connecting-ip` pasa el tope; sin `cf-connecting-ip`, el `x-forwarded-for` se ignora), `tests/unit/requestGuard.test.ts` (un `x-forwarded-for` falsificado no cambia el bucket), `pnpm lint`, `pnpm typecheck`, `pnpm test`, job `rls` de CI.
 
+## ADR-217: Tipos MIME y tamaño máximo en los buckets públicos de Storage (SEC-65)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270202200000_sec65_public_bucket_limits.sql` · **Base:** pentest SEC-50, ADR-055 (`transfer-logos` con límites), ADR-109 (copia de fotos de Tiendita)
+
+### Contexto
+
+El pentest SEC-50 encontró que 7 de los 8 buckets públicos (`product-images`, `tenant-assets`, `user-avatars`, `plan-assets`, `brand-assets`, `ai-assets`, `catalog-assets`) no tenían `allowed_mime_types` ni `file_size_limit`. Las policies sólo limitan la carpeta (tenant o usuario), no el tipo: un usuario de un negocio podía subir HTML, SVG con `<script>` o PDF a su carpeta y servirlo desde una URL pública del proyecto (phishing o XSS con el dominio de Supabase). `transfer-logos` ya estaba cerrado (512 KB, PNG/JPEG/WebP, ADR-055).
+
+### Decisión
+
+1. **Sólo imágenes raster** en los 7 buckets: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/avif`. Es la misma lista que acepta `isImageContentType` (`supabase/functions/_shared/productImage.ts`) para las copias de Tiendita. **SVG afuera en todos**: puede llevar script y ningún flujo lo necesita. El único que lo ofrecía era el logo por sucursal (`components/config/BranchBranding.tsx`), que deja de aceptarlo en el mismo PR.
+2. **Tope por bucket**, según el código que sube y lo que hay en prod (el objeto más grande de los buckets públicos pesa 680 KB, un PNG de `catalog-assets`):
+   - `product-images` **8 MB**: `tiendita_copy_image` copia WebP/GIF/AVIF tal cual hasta `MAX_SOURCE_BYTES` (8 MB). El cliente sube WebP de 900 px y `ai_cover_image` JPEG de 900 px.
+   - `catalog-assets` **5 MB**: panel interno (fotos maestras del catálogo).
+   - `tenant-assets`, `user-avatars`, `plan-assets`, `ai-assets`, `brand-assets` **2 MB**: todo se convierte a WebP en el cliente (`resizeToWebp` / `cropToWebp`); el logo por sucursal tiene tope de 1 MB en la UI. `brand-assets` no se usa en el código (existe en prod, creado fuera de migraciones) y se cierra igual.
+3. **Sólo `UPDATE`**, sin crear buckets: compatible hacia atrás. Storage valida en la subida, así que los objetos ya subidos no se tocan.
+4. **Guard:** `tests/unit/storageBucketLimits.test.ts` lee las migraciones y falla si un bucket público termina sin tipo y tope, o con SVG/HTML. `tests/integration/rls-storage-bucket-limits.test.ts` verifica contra Supabase local que cada bucket público rechaza HTML, SVG y archivos más grandes que el tope, y acepta un PNG.
+
+**Alternativas descartadas.** Validar sólo en el front: lo esquiva cualquiera que llame a la API de Storage con su JWT. Pasar los buckets a privados con URLs firmadas: cambia todas las URLs guardadas (`image_url`, `logo_url`, avatares) y el catálogo público; desproporcionado para este riesgo.
+
+### Riesgos residuales
+
+- El tipo que valida Storage es el `Content-Type` que manda el cliente, no el contenido real: alguien puede subir HTML declarado como `image/png`. Storage lo sirve con el `Content-Type` guardado (`image/png`) y el navegador no lo ejecuta como HTML, que es lo que importa.
+- Un logo SVG por sucursal subido antes de este cambio sigue servido (en prod no hay ninguno: 0 objetos `image/svg+xml` en buckets públicos al 2026-12-27).
+- Si el catálogo de Tiendita tiene una foto de más de 8 MB, la copia falla y queda la foto externa (degradación ya prevista en `tiendita_copy_image`).
+
+### Rollback
+
+Migración nueva con `update storage.buckets set allowed_mime_types = null, file_size_limit = null where id in (…)`.

@@ -8023,7 +8023,7 @@ Borrar `supabase/seed-demo.sql`, `scripts/seed-demo.mjs`, el script `db:seed:dem
 
 ## ADR-218: Matriz automática de RPC de escritura × rol (OPS-27)
 
-**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270202210000_ops27_table_order_voids_role_guard.sql` · **Base:** ADR-071 (viewer no escribe nunca), ADR-138 (capacidades), SEC-13/SEC-15 (anon allowlist y lint), SEC-49 (barrido de superficie)
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203130000_ops27_table_order_voids_role_guard.sql` · **Base:** ADR-071 (viewer no escribe nunca), ADR-138 (capacidades), SEC-13/SEC-15 (anon allowlist y lint), SEC-49 (barrido de superficie)
 
 ### Contexto
 

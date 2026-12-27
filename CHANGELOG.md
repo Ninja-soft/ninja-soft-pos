@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.3] - 2026-12-27
+
 ### Security
 
 - **Token HMAC por intent y límite por IP en los demás webhooks de cobro sin firma (SEC-30 · ADR-202).** Las Edges que crean el cobro en GO Cuotas (`gocuotas`), Mobbex (`mobbex_create_qr`), Directo (`directo`), Getnet API Geopagos (`getnet`) y la compra de catálogos (`catalog_purchase_checkout`) agregan `&t=` (HMAC del intent, `_shared/hookToken.ts`, misma transición `HOOK_TOKEN_SINCE` que SEC-29) a la URL de notificación; sus webhooks no re-consultan al proveedor sin un token válido (200 con la nota `bad_token`; los intents anteriores al corte sin `t` se aceptan con `legacy_no_token`). En Mobbex el retorno del navegador va sin token. Nave, Payway, MODO, Clover y el aviso de Web Checkout de Getnet tienen URL fija por cuenta o por app: sólo límite por IP (token por conexión queda como deuda). Los 9 webhooks (`getnet_webhook`, `gocuotas_webhook`, `nave_webhook`, `payway_webhook`, `mobbex_webhook`, `modo_webhook`, `clover_webhook`, `directo_webhook`, `catalog_purchase_webhook`) usan `IP_LIMITS.webhook` (120/min por IP, sólo POST, 200 sin procesar con `ip_rate_limited`). Sin migración. Test `tests/unit/sec30HookTokens.test.ts`. Redeploy: las 5 Edges de creación antes del 2027-01-03 y los 9 webhooks (con `--no-verify-jwt`; las de creación, con JWT).

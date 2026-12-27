@@ -99,7 +99,10 @@ function projectId() {
   return m[1];
 }
 
-/** Guardarraíl: sólo el daemon Docker de esta máquina. */
+/**
+ * Guardarraíl: sólo el daemon Docker de esta máquina.
+ * @param {Record<string, string | undefined>} [env]
+ */
 export function assertLocalDocker(env = process.env) {
   if (env.DOCKER_CONTEXT && env.DOCKER_CONTEXT !== "default") {
     throw new Error(`restore-drill: DOCKER_CONTEXT=${env.DOCKER_CONTEXT}; sólo el contexto default (daemon local)`);
@@ -180,54 +183,63 @@ export function tableDigestSql(tables) {
   );
 }
 
+// Huella del esquema, una fila por objeto: "tipo:clave|definición en base64".
 // search_path fijo: regclass, pg_get_*def y las vistas se imprimen calificados
 // igual en las dos bases, aunque difiera el search_path por base.
-const SCHEMA_SQL = `
+const b64 = (expr) => `translate(encode(convert_to(${expr}, 'UTF8'), 'base64'), E'\\n', '')`;
+export const SCHEMA_SQL = `
 set search_path = pg_catalog;
-select 'functions|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
-  from (select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
-               || '|' || p.prosecdef || '|' || coalesce(p.proacl::text, '') || '|' || md5(pg_get_functiondef(p.oid)) d
-          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-         where n.nspname not in (${skipList}) and p.prokind in ('f', 'p')) s
+select 'function:' || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'
+       || ${b64("p.prosecdef::text || '|' || coalesce(p.proacl::text, '') || '|' || pg_get_functiondef(p.oid)")}
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname not in (${skipList}) and p.prokind in ('f', 'p')
 union all
-select 'policies|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
-  from (select schemaname || '.' || tablename || '.' || policyname || '|' || permissive || '|' || roles::text || '|' || cmd
-               || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '') d
-          from pg_policies where schemaname not in (${skipList})) s
+select 'policy:' || schemaname || '.' || tablename || '.' || policyname || '|'
+       || ${b64("permissive || '|' || roles::text || '|' || cmd || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '')")}
+  from pg_policies where schemaname not in (${skipList})
 union all
-select 'triggers|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
-  from (select t.tgrelid::regclass::text || '.' || t.tgname || '|' || t.tgenabled::text || '|' || pg_get_triggerdef(t.oid) d
-          from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
-         where not t.tgisinternal and n.nspname not in (${skipList})) s
+select 'trigger:' || t.tgrelid::regclass::text || '.' || t.tgname || '|' || ${b64("t.tgenabled::text || '|' || pg_get_triggerdef(t.oid)")}
+  from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
+ where not t.tgisinternal and n.nspname not in (${skipList})
 union all
-select 'indexes|' || count(*) || '|' || md5(coalesce(string_agg(indexdef, E'\\n' order by indexdef collate "C"), ''))
+select 'index:' || schemaname || '.' || indexname || '|' || ${b64("indexdef")}
   from pg_indexes where schemaname not in (${skipList})
 union all
-select 'constraints|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
-  from (select c.conrelid::regclass::text || '.' || c.conname || '|' || pg_get_constraintdef(c.oid) d
-          from pg_constraint c join pg_namespace n on n.oid = c.connamespace
-         where n.nspname not in (${skipList}) and c.conrelid <> 0) s
+select 'constraint:' || c.conrelid::regclass::text || '.' || c.conname || '|' || ${b64("pg_get_constraintdef(c.oid)")}
+  from pg_constraint c join pg_namespace n on n.oid = c.connamespace
+ where n.nspname not in (${skipList}) and c.conrelid <> 0
 union all
-select 'rls_enabled|' || count(*) filter (where c.relrowsecurity) || '|forced=' || count(*) filter (where c.relforcerowsecurity)
+select 'rls:' || n.nspname || '.' || c.relname || '|' || c.relrowsecurity::text || ',' || c.relforcerowsecurity::text
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
- where c.relkind in ('r', 'p') and n.nspname = 'public'
+ where c.relkind in ('r', 'p') and n.nspname not in (${skipList})
 union all
-select 'rls_off_public|' || coalesce(string_agg(c.relname, ',' order by c.relname), '')
-  from pg_class c join pg_namespace n on n.oid = c.relnamespace
- where c.relkind in ('r', 'p') and n.nspname = 'public' and not c.relrowsecurity
+select 'grant:' || grantee || ':' || table_schema || '.' || table_name || ':' || privilege_type || '|'
+  from information_schema.role_table_grants
+ where table_schema not in (${skipList}) and grantee in ('anon', 'authenticated', 'service_role', 'PUBLIC')
 union all
-select 'table_grants|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
-  from (select grantee || '|' || table_schema || '.' || table_name || '|' || privilege_type d
-          from information_schema.role_table_grants
-         where table_schema not in (${skipList})
-           and grantee in ('anon', 'authenticated', 'service_role', 'public')) s
-union all
-select 'views|' || count(*) || '|' || md5(coalesce(string_agg(schemaname || '.' || viewname || '|' || definition, E'\\n' order by schemaname collate "C", viewname collate "C"), ''))
+select 'view:' || schemaname || '.' || viewname || '|' || ${b64("definition")}
   from pg_views where schemaname not in (${skipList})
 union all
-select 'extensions|' || coalesce(string_agg(extname || '@' || extversion, ',' order by extname), '')
-  from pg_extension where extname <> 'pg_cron';
+select 'extension:' || extname || '|' || extversion from pg_extension where extname <> 'pg_cron';
 `;
+
+/** Filas de SCHEMA_SQL → resumen por tipo (cuántos objetos). */
+export function schemaKinds(rows) {
+  const out = {};
+  for (const k of rows.keys()) {
+    const kind = k.slice(0, k.indexOf(":"));
+    out[kind] = (out[kind] ?? 0) + 1;
+  }
+  return out;
+}
+
+/** Primer tramo distinto entre dos textos (para el reporte). */
+export function firstDifference(a, b, ctx = 60) {
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  const from = Math.max(0, i - ctx);
+  return { at: i, src: a.slice(from, i + ctx), dst: b.slice(from, i + ctx) };
+}
 
 // ALTER DATABASE … SET (pg_dump no los copia: van con la base, no con el dump).
 // Sólo los nombres: los valores pueden ser secretos.
@@ -429,14 +441,21 @@ async function main() {
 
     // 3c. Huella del esquema
     const srcSchema = parseRows(q(SRC_DB, SCHEMA_SQL));
-    const sDiff = diffMaps(srcSchema, parseRows(q(DST_DB, SCHEMA_SQL)));
+    const dstSchema = parseRows(q(DST_DB, SCHEMA_SQL));
+    const decode = (v) => (v && v !== "(falta)" ? Buffer.from(v, "base64").toString("utf8") : String(v));
+    const sDiff = diffMaps(srcSchema, dstSchema).map((d) => {
+      if (d.src === "(falta)" || d.dst === "(falta)" || d.key.startsWith("extension:") || d.key.startsWith("rls:")) return d;
+      const f = firstDifference(decode(d.src), decode(d.dst));
+      return { key: d.key, src: `…${f.src}…`, dst: `…${f.dst}…` };
+    });
+    const kinds = schemaKinds(srcSchema);
+    const rlsOn = [...srcSchema].filter(([k, v]) => k.startsWith("rls:public.") && v.startsWith("true")).length;
     check(
       "Esquema (funciones, policies, triggers, índices, constraints, RLS, grants, vistas, extensiones)",
       sDiff.length === 0,
       sDiff.length
-        ? `${sDiff.length} distintos`
-        : ["functions", "policies", "triggers", "indexes", "constraints"].map((k) => `${k}=${srcSchema.get(k)?.split("|")[0]}`).join(", ") +
-            `, rls ${srcSchema.get("rls_enabled")?.split("|")[0]} tablas`,
+        ? `${sDiff.length} objetos distintos`
+        : Object.entries(kinds).map(([k, n]) => `${k}=${n}`).join(", ") + `; RLS activa en ${rlsOn} tablas de public`,
       sDiff,
     );
 

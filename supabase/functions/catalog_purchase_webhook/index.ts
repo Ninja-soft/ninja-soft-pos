@@ -8,8 +8,13 @@
 // reintente en loop.
 //
 // verify_jwt = false (se setea al desplegar).
+//
+// SEC-30 (ADR-202): la notification_url lleva `&t=` (HMAC del intent,
+// _shared/hookToken.ts). Sin token válido → 200 sin consultar a MP
+// (console.warn `bad_token`; esta Edge no usa withWebhookLog).
 // =============================================================================
 import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
+import { checkHookToken } from "../_shared/hookToken.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 
 const APPROVED = new Set(["approved", "authorized"]);
@@ -63,10 +68,17 @@ Deno.serve(async (req: Request) => {
 
     const { data: intent } = await admin
       .from("catalog_payment_intents")
-      .select("id, status, tenant_id, catalog_id, amount")
+      .select("id, status, tenant_id, catalog_id, amount, created_at")
       .eq("id", intentId)
       .maybeSingle();
     if (!intent) return ok();
+    // SEC-30 (ADR-202): sin token válido no se consulta el pago en MP.
+    const tok = await checkHookToken(intent.id, reqUrl.searchParams.get("t"), intent.created_at);
+    if (tok === "bad_token") {
+      console.warn("[catalog_purchase_webhook] bad_token");
+      return ok();
+    }
+    if (tok === "legacy") console.warn("[catalog_purchase_webhook] legacy_no_token");
     // Idempotencia barata: si ya está aprobado, no re-procesamos.
     if (intent.status === "approved") return ok();
 

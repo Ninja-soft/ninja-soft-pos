@@ -22,6 +22,7 @@
 // =============================================================================
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { bodyTenantMismatch } from "../_shared/tenantMember.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -164,7 +165,11 @@ Deno.serve(async (req: Request) => {
     return fail("intent_failed", 500, intErr as PgError);
   }
 
-  const notificationUrl = `${url}/functions/v1/catalog_purchase_webhook?intent=${intent.id}`;
+  // SEC-30 (ADR-202): `&t=` = HMAC del intent; MP agrega sus parámetros al final.
+  const notificationUrl = await withHookToken(
+    `${url}/functions/v1/catalog_purchase_webhook?intent=${intent.id}`,
+    intent.id,
+  );
 
   const prefRes = await fetch("https://api.mercadopago.com/checkout/preferences", {
     method: "POST",

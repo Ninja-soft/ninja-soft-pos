@@ -4,21 +4,21 @@
   "functions": [
     {
       "name": "catalog_purchase_webhook",
-      "auth": ["reconsulta"],
+      "auth": ["url_token", "reconsulta"],
       "ipLimit": true,
       "bodyLimit": true,
       "unitTest": null,
-      "tasks": ["SEC-32"],
-      "notes": "MP (cuenta de plataforma) avisa la compra de un catálogo. Re-lee /v1/payments/{id} con el token de plataforma; exige external_reference = intent y monto ±0,01; finalize_catalog_purchase idempotente. Sin firma x-signature aunque la plataforma ya tiene webhook_secret; el payment_id del cuerpo va al path de MP sin validar formato; sin withWebhookLog."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "MP (cuenta de plataforma) avisa la compra de un catálogo. Re-lee /v1/payments/{id} con el token de plataforma; exige external_reference = intent y monto ±0,01; finalize_catalog_purchase idempotente. Sin firma x-signature aunque la plataforma ya tiene webhook_secret; el payment_id del cuerpo va al path de MP sin validar formato; sin withWebhookLog. SEC-30: notification_url con ?intent=&t= (HMAC del intent); sin t válido → 200 sin consultar a MP (bad_token por console.warn; intents previos a HOOK_TOKEN_SINCE sin t se aceptan)."
     },
     {
       "name": "clover_webhook",
       "auth": ["static_token", "reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-32"],
-      "notes": "Clover (webhook por app). X-Clover-Auth = CLOVER_WEBHOOK_AUTH (safeEqual) y re-consulta de hasta 20 intents pendientes por merchant. El POST { verificationCode } no se autentica: sólo se loguea."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "Clover (webhook por app). X-Clover-Auth = CLOVER_WEBHOOK_AUTH (safeEqual) y re-consulta de hasta 20 intents pendientes por merchant. El POST { verificationCode } no se autentica: sólo se loguea. SEC-30: URL fija por app (Developer Dashboard): sólo límite IP_LIMITS.webhook por IP en los POST, además del X-Clover-Auth."
     },
     {
       "name": "delivery_channel_webhook",
@@ -31,12 +31,12 @@
     },
     {
       "name": "directo_webhook",
-      "auth": ["reconsulta"],
-      "ipLimit": false,
+      "auth": ["url_token", "reconsulta"],
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-32"],
-      "notes": "Directo, ?intent=<uuid>. Re-consulta get_by_notification/{id}; acredita sólo Success + merchantOrderId del intent. El monto no se exige (crédito: capital_differs se marca, ADR-181)."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "Directo, ?intent=<uuid>. Re-consulta get_by_notification/{id}; acredita sólo Success + merchantOrderId del intent. El monto no se exige (crédito: capital_differs se marca, ADR-181). SEC-30: ?intent=&t= (HMAC del intent); sin t válido → 200 sin re-consultar (bad_token; intents previos a HOOK_TOKEN_SINCE sin t se aceptan). Límite IP_LIMITS.webhook por IP en los POST."
     },
     {
       "name": "dlocalgo_webhook",
@@ -58,21 +58,21 @@
     },
     {
       "name": "getnet_webhook",
-      "auth": ["reconsulta"],
-      "ipLimit": false,
+      "auth": ["url_token", "reconsulta"],
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-32"],
-      "notes": "Getnet, ?intent=<uuid> o sin intent (Web Checkout, busca por preference_id del cuerpo). Re-lee la orden con el token del negocio y exige monto exacto."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "Getnet, ?intent=<uuid> o sin intent (Web Checkout, busca por preference_id del cuerpo). Re-lee la orden con el token del negocio y exige monto exacto. SEC-30: la webhookUrl por orden (API Geopagos, ?intent=) lleva &t= (HMAC del intent) y sin t válido → 200 sin re-consultar (bad_token); el aviso de Web Checkout (URL única del Portal, sin ?intent) no lleva token. Límite IP_LIMITS.webhook por IP en los POST."
     },
     {
       "name": "gocuotas_webhook",
-      "auth": ["reconsulta"],
-      "ipLimit": false,
+      "auth": ["url_token", "reconsulta"],
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-32"],
-      "notes": "GO Cuotas (sin firma documentada), ?intent=<uuid>. Re-consulta con la API Key; exige order_reference_id = intent y monto exacto en centavos."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "GO Cuotas (sin firma documentada), ?intent=<uuid>. Re-consulta con la API Key; exige order_reference_id = intent y monto exacto en centavos. SEC-30: ?intent=&t= (HMAC del intent); sin t válido → 200 sin re-consultar (bad_token; intents previos a HOOK_TOKEN_SINCE sin t se aceptan). Límite IP_LIMITS.webhook por IP en los POST."
     },
     {
       "name": "ml_oauth_callback",
@@ -94,21 +94,21 @@
     },
     {
       "name": "mobbex_webhook",
-      "auth": ["reconsulta"],
-      "ipLimit": false,
+      "auth": ["url_token", "reconsulta"],
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-32"],
-      "notes": "Mobbex, ?intent=<id>. Re-consulta la operación con api_key + access_token del negocio; exige reference = intent y monto (requestedTotal). El intent del query no se valida como uuid antes de la consulta (la base lo rechaza)."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "Mobbex, ?intent=<id>. Re-consulta la operación con api_key + access_token del negocio; exige reference = intent y monto (requestedTotal). El intent del query no se valida como uuid antes de la consulta (la base lo rechaza). SEC-30: ?intent=&t= (HMAC del intent); sin t válido → 200 sin re-consultar (bad_token; intents previos a HOOK_TOKEN_SINCE sin t se aceptan). Límite IP_LIMITS.webhook por IP en los POST. El return_url del navegador va sin t."
     },
     {
       "name": "modo_webhook",
       "auth": ["reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/modoWebhook.test.ts",
-      "tasks": ["SEC-32", "SEC-63"],
-      "notes": "MODO, ?intent=<id>. external_intention_id = intent obligatorio; re-consulta a MODO con las credenciales del negocio (contrato de MODO sin confirmar). Sólo aplica el estado que devuelve MODO (approved con monto); si la re-consulta falla responde 503 sin escribir y sin credenciales 200 sin escribir: nunca aplica el estado del cuerpo (SEC-63). Handler en _shared/modoWebhookHandler.ts. No usa state de un solo uso."
+      "tasks": ["SEC-32", "SEC-63", "SEC-30"],
+      "notes": "MODO, ?intent=<id>. external_intention_id = intent obligatorio; re-consulta a MODO con las credenciales del negocio (contrato de MODO sin confirmar). Sólo aplica el estado que devuelve MODO (approved con monto); si la re-consulta falla responde 503 sin escribir y sin credenciales 200 sin escribir: nunca aplica el estado del cuerpo (SEC-63). Handler en _shared/modoWebhookHandler.ts. No usa state de un solo uso. SEC-30: hoy MODO no recibe URL por cobro (callback account-level pendiente): sólo límite IP_LIMITS.webhook por IP en los POST."
     },
     {
       "name": "mp_billing_webhook",
@@ -158,11 +158,11 @@
     {
       "name": "nave_webhook",
       "auth": ["reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-32"],
-      "notes": "Nave. external_payment_id (uuid) ubica el intent; payment_check_url sólo si es un host Nave del ambiente (anti-SSRF), si no se arma desde la base confiable; APPROVED + correlación + monto exacto. 5xx ante fallas transitorias."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "Nave. external_payment_id (uuid) ubica el intent; payment_check_url sólo si es un host Nave del ambiente (anti-SSRF), si no se arma desde la base confiable; APPROVED + correlación + monto exacto. 5xx ante fallas transitorias. SEC-30: URL fija por cuenta (no hay token por cobro): sólo límite IP_LIMITS.webhook por IP en los POST."
     },
     {
       "name": "payway_checkout",
@@ -176,11 +176,11 @@
     {
       "name": "payway_webhook",
       "auth": ["reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-32"],
-      "notes": "Legado (el checkout propio aprueba en forma sincrónica). ?i=<12 hex> contra intents payway pendientes de 48 h (ambiguo = no acredita); re-consulta con la apikey privada: approved + monto exacto + site_transaction_id."
+      "tasks": ["SEC-32", "SEC-30"],
+      "notes": "Legado (el checkout propio aprueba en forma sincrónica). ?i=<12 hex> contra intents payway pendientes de 48 h (ambiguo = no acredita); re-consulta con la apikey privada: approved + monto exacto + site_transaction_id. SEC-30: URL fija por cuenta (no hay token por cobro): sólo límite IP_LIMITS.webhook por IP en los POST."
     },
     {
       "name": "send_password_recovery",

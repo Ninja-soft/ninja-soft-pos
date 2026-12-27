@@ -49,6 +49,7 @@ import {
   type IntentRow,
 } from "../_shared/directo_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope } from "../_shared/paymentSecrets.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -220,7 +221,7 @@ Deno.serve(async (req: Request) => {
       amount,
       fullName: buyer.fullName,
       dni: buyer.dni,
-      notifyUrl: `${hooksBase()}/directo?intent=${intentId}`,
+      notifyUrl: await withHookToken(`${hooksBase()}/directo?intent=${intentId}`, intentId), // SEC-30
       returnUrlSuccess: `${appUrl}/pagar/listo?estado=ok&medio=directo${brandQs}`,
       returnUrlError: `${appUrl}/pagar/listo?estado=error&medio=directo${brandQs}`,
     });

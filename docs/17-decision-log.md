@@ -7337,3 +7337,39 @@ Causa raíz, en orden de peso:
 ### Verificación
 
 `pnpm vitest run tests/unit/catalogSyncThrottle.test.ts tests/unit/catalogSync*.test.ts`, tests de migraciones, `deno check supabase/functions/catalog_sync/index.ts`, `pnpm lint`, `node scripts/deploy-check.mjs`, CI (Supabase local aplica la migración y corre las pruebas RLS de catálogo).
+
+## ADR-202: Token HMAC por intent y límite por IP en los demás webhooks de cobro sin firma (SEC-30)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+ADR-199 (SEC-29) ató la URL de notificación de Ualá Bis, Talo y Viumi a un token HMAC del intent. Quedaban sin firma y sin token `getnet_webhook`, `gocuotas_webhook`, `nave_webhook`, `payway_webhook`, `mobbex_webhook`, `modo_webhook`, `clover_webhook`, `directo_webhook` y `catalog_purchase_webhook`: ninguno acredita con un cuerpo falso (re-consultan), pero un POST anónimo con un `?intent=` válido dispara una consulta saliente con la credencial del negocio (o de la plataforma, en catálogos) y, salvo `catalog_purchase_webhook` (SEC-32), no tenían límite por IP. Revisando el código de creación de cada uno:
+
+- **URL por cobro:** `gocuotas` (`webhook_url` del checkout), `mobbex_create_qr` (`webhook` del checkout), `directo` (`notifyUrl` de la orden, vía `hooks.soft.ninja`), `getnet` (`webhookUrl` de la orden en la API Geopagos) y `catalog_purchase_checkout` (`notification_url` de la preference de MP).
+- **URL fija por cuenta o por app:** `nave` (se informa en el onboarding), `payway` (legado: el checkout propio no manda `notifications_url`), `modo` (`modo_create_qr` no manda callback; el account-level queda pendiente), `clover` (webhook por app en el Developer Dashboard) y el aviso de Web Checkout de Getnet (URL única del Portal, sin `?intent`).
+
+### Decisión
+
+- **Token (mismo patrón y misma `HOOK_TOKEN_SINCE` que ADR-199, sin cambiar `_shared/hookToken.ts`)** en GO Cuotas, Mobbex, Directo, Getnet (`?intent=`) y la compra de catálogos: la Edge de creación arma la URL con `withHookToken` y el webhook, después de leer el intent (agrega `created_at` donde no se leía), decide con `checkHookToken` **antes** de re-consultar. `bad_token` → 200 sin re-consultar (nota `bad_token` en `webhook_events`; en `catalog_purchase_webhook`, que no usa `withWebhookLog`, `console.warn`); `legacy` (intent anterior al corte sin `t`) procesa con la nota `legacy_no_token`. En Mobbex el `return_url` del navegador (antes igual a la URL del webhook) pasa a la URL sin token (`buildCheckoutBody` suma `returnUrl` opcional) para no exponer `t` al cliente.
+- **Sólo límite por IP** (decisión por defecto del backlog) en Nave, Payway, MODO, Clover y el camino de Web Checkout de Getnet. **No** se implementa token por conexión en `payment_secrets`: pide guardar un secreto por conexión, cambiar la URL registrada en cada proveedor y coordinar el corte con cada comercio. Queda como deuda.
+- **Límite por IP en los 8 webhooks que no lo tenían** con el umbral de SEC-32 (`createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS)` = 120/min por isolate), sólo en los POST y dentro de `withWebhookLog`, igual que `mp_webhook` / `dlocalgo_webhook`: al pasarse responde 200 sin procesar con la nota `ip_rate_limited` (no 429/5xx, para que el proveedor no reintente en loop; Nave sigue respondiendo 5xx sólo ante fallas transitorias de su API).
+- Registro SEC-28 (`supabase/security/public-edges.json`): los 9 pasan a `ipLimit: true` y los 5 con token suman `url_token` (el test de registro exige `await checkHookToken(`). Test nuevo `tests/unit/sec30HookTokens.test.ts`: por proveedor, token ok / ausente + intent viejo / ausente + intent nuevo / falso, con la URL tal como la devuelve el proveedor (MP agrega `data.id` y `type`; GO Cuotas la lleva dentro del query del checkout); que cada Edge de creación firme la URL y cada webhook verifique antes de re-consultar; y el umbral de webhooks en los 9.
+
+### Alternativas descartadas
+
+- **Token por conexión para los de URL fija:** ver arriba; el límite por IP acota la amplificación sin tocar la configuración de cada comercio.
+- **Umbral 60/min de ADR-199:** se usa `IP_LIMITS.webhook` (120/min) para que la política quede en un solo lugar (ADR-200); el riesgo es el mismo.
+- **Límite por IP antes de `withWebhookLog`** (como en Talo): se prefirió el patrón de SEC-32, que deja la nota `ip_rate_limited` en `webhook_events` para ver la ráfaga en el panel interno; el costo es una fila por POST cortado.
+
+### Riesgos
+
+- **Transición:** las Edges de creación tienen que estar desplegadas antes de `HOOK_TOKEN_SINCE` (2027-01-03 03:00 UTC). Un intent creado después del corte por una Edge vieja (sin `t`) queda como `bad_token` y lo rescata el poll del POS (o, en catálogos, no se acredita por webhook: el dueño reintenta la compra o el staff lo concilia).
+- Si un proveedor descartara el query de la URL o reescribiera `&t=`, los avisos nuevos quedarían como `bad_token` (los cobros siguen por poll). GO Cuotas, Mobbex, Directo, Getnet y MP ya devuelven hoy el `?intent=`; el token viaja igual. Verificar con un cobro real de cada uno después del deploy.
+- Getnet: el camino sin `?intent` (Web Checkout) sigue sin token; quien conozca el id de la orden en Getnet puede disparar la consulta (acotado por IP).
+- Rotar `SUPABASE_SERVICE_ROLE_KEY` (o `HOOK_URL_SECRET`) invalida los tokens de los cobros en curso (igual que ADR-199).
+- El límite es por IP y por isolate: si un proveedor manda más de 120 avisos por minuto desde una IP se pierden avisos (los cubre el poll).
+
+### Verificación
+
+`pnpm vitest run tests/unit/sec30HookTokens.test.ts tests/unit/hookToken.test.ts tests/unit/publicEdgesRegistry.test.ts tests/unit/sec32IpLimits.test.ts tests/unit/mobbexSandbox.test.ts tests/unit/publicEdgesMalicious.test.ts tests/unit/modoWebhook.test.ts`, `deno check` de las 14 Edges tocadas, `pnpm lint`, `pnpm typecheck`. Tras desplegar: un cobro nuevo de GO Cuotas, Mobbex, Directo, Getnet (Geopagos) y una compra de catálogo llevan `&t=` en la URL de notificación y acreditan por webhook; un POST manual sin `t` a un intent nuevo queda `ignored` con `bad_token`.

@@ -18,8 +18,13 @@
 // cliente puede reintentar) y sólo `checkout:expired` sin pago aprobado lo
 // rechaza. Si no se puede verificar, NO se acredita. Siempre responde 200.
 // Lógica pura en _shared/mobbex.ts (tests/unit/mobbexSandbox.test.ts).
+// SEC-30 (ADR-202): el webhook del checkout lleva `&t=` (HMAC del intent,
+// _shared/hookToken.ts); sin token válido → 200 sin re-consultar (nota
+// `bad_token`). Más de IP_LIMITS.webhook POST/min por IP (por isolate) → 200
+// sin procesar (nota `ip_rate_limited`).
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
+import { checkHookToken } from "../_shared/hookToken.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import {
   type MobbexPayment,
@@ -32,6 +37,10 @@ import {
 } from "../_shared/mobbex.ts";
 import { intentSecretScope, loadProviderSecret } from "../_shared/paymentSecrets.ts";
 import { withWebhookLog } from "../_shared/webhookLog.ts";
+
+// SEC-30 (ADR-202): límite por IP (en memoria por isolate) en los POST. Al
+// pasarse responde 200 sin procesar (que el proveedor no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
 
 Deno.serve(withWebhookLog("mobbex", "mobbex_webhook", async (req: Request, wh) => {
   const ok = () =>
@@ -46,6 +55,10 @@ Deno.serve(withWebhookLog("mobbex", "mobbex_webhook", async (req: Request, wh) =
     const reqUrl = new URL(req.url);
     const intentId = reqUrl.searchParams.get("intent");
     if (!intentId || req.method !== "POST") return ok();
+    if (!limiter.hit(clientIp(req))) {
+      wh.note(IP_RATE_LIMITED_NOTE);
+      return ok();
+    }
     wh.ref(intentId);
 
     // El body sólo se usa como PISTA (id de la operación y tipo de webhook).
@@ -60,12 +73,19 @@ Deno.serve(withWebhookLog("mobbex", "mobbex_webhook", async (req: Request, wh) =
 
     const { data: intent } = await admin
       .from("mp_payment_intents")
-      .select("id, tenant_id, amount, status")
+      .select("id, tenant_id, amount, status, created_at")
       .eq("id", intentId)
       .eq("provider_key", "mobbex")
       .maybeSingle();
     if (!intent) return ok();
     wh.tenant(intent.tenant_id);
+    // SEC-30 (ADR-202): sin token válido no se re-consulta a Mobbex.
+    const tok = await checkHookToken(intent.id, reqUrl.searchParams.get("t"), intent.created_at);
+    if (tok === "bad_token") {
+      wh.note("bad_token");
+      return ok();
+    }
+    if (tok === "legacy") wh.note("legacy_no_token");
     if (intent.status === "approved") return ok(); // idempotencia barata.
 
     const secretRow = await loadProviderSecret(admin, intent.tenant_id, "mobbex", { scopeStoreId: await intentSecretScope(admin, intent.id) });

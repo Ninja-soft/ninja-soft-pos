@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Fixed
+
+- **La sincronización del catálogo ya no satura el disco de la base (OPS-57 · ADR-201).** Incidente del 2026-12-26: una lectura completa de `catalog_sync` agotó el Disk IO budget (~8 h de 503 en PostgREST y timeouts de Auth y pg_cron). Causa: `catalog_sync_upsert_catalog` reescribía **todas** las ofertas recibidas aunque no hubieran cambiado (`on conflict do update` sin `where`: `feed_seen_at` y `last_seen_at` cambian siempre), ~1M de filas con sus índices por corrida completa, y los contadores sólo mostraban las cambiadas. Ahora una oferta igual no se escribe (en una completa sólo se marca `feed_seen_at` una vez por corrida, para el cierre) y la RPC devuelve `filas_escritas`. La Edge guarda en lotes chicos por filas (`catalog_sync_config.batch_rows`, 500), espera entre lotes (`batch_pause_ms`, 2 s), corta la tanda a las `max_rows_per_invocation` filas escritas (10.000), **se auto-pausa** si un lote tarda más de `slow_batch_seconds` (20 s) o da timeout/503 (`pause_reason = health`, queda en `audit_logs`; la reanuda el staff) y no arranca un lote sin lease por delante. Las completas **automáticas** sólo avanzan en la ventana `full_window_start`–`full_window_end` (02–07 h AR; fuera de ella quedan pausadas y `catalog_sync_tick` las reanuda solo); las manuales del staff corren siempre. `fillfactor` 90 en `catalog_items`/`catalog_offers` para actualizaciones HOT. Migración aditiva `20270131200000_ops57_catalog_sync_throttle.sql`; redeploy de `catalog_sync` después. Cómo relanzar por partes: `docs/39-catalogo-sync.md` § "Relanzar después del incidente de Disk IO".
+
 ---
 
 ## [0.2.1] - 2026-12-26

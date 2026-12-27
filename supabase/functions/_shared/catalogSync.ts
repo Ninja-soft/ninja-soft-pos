@@ -215,6 +215,21 @@ export function mergeUpsertResults(a: UpsertResult, b: UpsertResult): UpsertResu
   };
 }
 
+/**
+ * OPS-57: lo guardado de una página que se cortó a mitad (freno por salud o
+ * fin del lease). Se suman sólo nuevos y actualizados: al reprocesar la página
+ * esas filas ya no se escriben (el upsert no reescribe lo igual), así que no
+ * se cuentan dos veces. Recibidos y faltantes (que se cuentan por lo recibido,
+ * no por lo escrito) se cuentan cuando la página se completa.
+ */
+export function partialPageResult(r: UpsertResult): UpsertResult {
+  const por_tienda: UpsertResult["por_tienda"] = {};
+  for (const [k, v] of Object.entries(r.por_tienda ?? {})) {
+    por_tienda[k] = { nuevas: v.nuevas ?? 0, actualizadas: v.actualizadas ?? 0, faltantes: 0 };
+  }
+  return { ...r, recibidos: 0, ofertas: 0, faltantes: 0, por_tienda };
+}
+
 /** Productos por página pedidos al feed (el feed acepta hasta 500). */
 export const FEED_PAGE_LIMIT = 250;
 /** Presupuesto de una invocación de la Edge. */

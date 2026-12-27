@@ -16,8 +16,13 @@
 //     pagada (sólo cambia el estado a la vista; se puede volver a pedir).
 //   * Siempre 200 para que Ualá no reintente en loop (reintenta 3 veces más
 //     ante otro código; el POS y el cron de cobros en espera son el respaldo).
+//   * SEC-29 (ADR-199): la URL de notificación lleva `&t=` (HMAC del intent o
+//     de la devolución, _shared/hookToken.ts). Sin token válido → 200 vacío
+//     sin re-consultar (nota `bad_token`). Más de 60 POST/min por IP (por
+//     isolate) → 200 vacío sin procesar ni registrar.
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, readJsonLimited } from "../_shared/requestGuard.ts";
+import { checkHookToken } from "../_shared/hookToken.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { parseWebhook, refundStateFromOrder, UUID_RE } from "../_shared/ualabis.ts";
 import {
@@ -38,8 +43,11 @@ const html = (body: string) =>
   );
 
 const ok = () => new Response("ok", { status: 200 });
+/** SEC-29: token inválido o ráfaga → 200 vacío (el proveedor no reintenta). */
+const empty = () => new Response(null, { status: 200 });
+const limiter = createIpLimiter(60, 60_000);
 
-Deno.serve(withWebhookLog("ualabis", "ualabis_webhook", async (req: Request, wh) => {
+const handler = withWebhookLog("ualabis", "ualabis_webhook", async (req: Request, wh) => {
   const reqUrl = new URL(req.url);
 
   if (req.method === "GET") {
@@ -55,6 +63,7 @@ Deno.serve(withWebhookLog("ualabis", "ualabis_webhook", async (req: Request, wh)
   try {
     const intentParam = reqUrl.searchParams.get("intent") ?? "";
     const refundParam = reqUrl.searchParams.get("refund") ?? "";
+    const tokenParam = reqUrl.searchParams.get("t");
 
     let hint = null as ReturnType<typeof parseWebhook>;
     try {
@@ -74,14 +83,22 @@ Deno.serve(withWebhookLog("ualabis", "ualabis_webhook", async (req: Request, wh)
       wh.ref(refundParam);
       const { data: rf } = await admin
         .from("ualabis_refunds")
-        .select("id, tenant_id, intent_id, order_uuid, status")
+        .select("id, tenant_id, intent_id, order_uuid, status, created_at")
         .eq("id", refundParam)
         .maybeSingle();
       const refund = rf as
-        | { id: string; tenant_id: string; intent_id: string; order_uuid: string; status: string }
+        | { id: string; tenant_id: string; intent_id: string; order_uuid: string; status: string; created_at: string }
         | null;
-      if (!refund || refund.order_uuid !== hint.uuid) return ok();
+      if (!refund) return ok();
       wh.tenant(refund.tenant_id);
+      // SEC-29: sin token válido no se re-consulta a Ualá.
+      const tok = await checkHookToken(refund.id, tokenParam, refund.created_at);
+      if (tok === "bad_token") {
+        wh.note("bad_token");
+        return empty();
+      }
+      if (tok === "legacy") wh.note("legacy_no_token");
+      if (refund.order_uuid !== hint.uuid) return ok();
       if (refund.status === "refunded") return ok(); // idempotente
 
       const { data: irow } = await admin
@@ -139,8 +156,16 @@ Deno.serve(withWebhookLog("ualabis", "ualabis_webhook", async (req: Request, wh)
       .eq("provider_key", "ualabis")
       .maybeSingle();
     const row = data as IntentRow | null;
-    if (row) wh.tenant(row.tenant_id);
-    if (!row || row.status === "approved") return ok(); // idempotente
+    if (!row) return ok();
+    wh.tenant(row.tenant_id);
+    // SEC-29: sin token válido no se re-consulta a Ualá.
+    const tok = await checkHookToken(row.id, tokenParam, row.created_at);
+    if (tok === "bad_token") {
+      wh.note("bad_token");
+      return empty();
+    }
+    if (tok === "legacy") wh.note("legacy_no_token");
+    if (row.status === "approved") return ok(); // idempotente
     // La orden del cuerpo tiene que ser la que creamos para este intent.
     if (!row.preference_id || row.preference_id !== hint.uuid) {
       wh.fail("orden distinta a la del cobro");
@@ -168,4 +193,10 @@ Deno.serve(withWebhookLog("ualabis", "ualabis_webhook", async (req: Request, wh)
     wh.fail(e);
   }
   return ok();
-}));
+});
+
+// SEC-29: el límite por IP va antes del registro para que una ráfaga no
+// llene webhook_events. Sólo POST: las GET son las pantallas de retorno.
+Deno.serve((req: Request) =>
+  req.method === "POST" && !limiter.hit(clientIp(req)) ? empty() : handler(req)
+);

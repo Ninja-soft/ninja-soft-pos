@@ -48,6 +48,15 @@
 // Primera corrida (y la primera después de ADR-109): completa. Siguientes:
 // incremental con `since` = inicio de la última corrida OK (menos 1 h).
 //
+// OPS-57 (ADR-201), después del incidente de Disk IO del 2026-12-26: lotes
+// chicos por filas (catalog_sync_config.batch_rows), pausa entre lotes, tope de
+// filas escritas por invocación, freno por salud (un lote lento o con timeout /
+// 503 auto-pausa la corrida con pause_reason = health) y ventana horaria para
+// las COMPLETAS automáticas. Nunca se arranca un lote sin lease por delante
+// (no hay dos invocaciones escribiendo a la vez). Lógica pura en
+// ../_shared/catalogSyncThrottle.ts. Deployar DESPUÉS de la migración
+// 20270131200000 (sin ella usa los valores por defecto y no aplica la ventana).
+//
 // Deploy: verify_jwt = true (el cron manda el anon key como Bearer para pasar
 // el gateway; la autenticación real es el X-Cron-Secret o el JWT del staff).
 // =============================================================================
@@ -67,10 +76,9 @@ import {
   MAX_FEED_ERRORS,
   mapCatalogPage,
   mergeUpsertResults,
+  partialPageResult,
   RECOUNT_BATCH_ITEMS,
   runClosing,
-  UPSERT_CHUNK,
-  upsertResilient,
   runMode,
   storeFaltantes,
   type CloseBatchResult,
@@ -85,6 +93,17 @@ import {
   type StoresState,
   type UpsertResult,
 } from "../_shared/catalogSync.ts";
+import {
+  batchHealth,
+  chunkByRows,
+  closeBatchLimit,
+  healthPauseMessage,
+  leaseSafe,
+  throttleConfig,
+  waitsForWindow,
+  writtenRows,
+  type ThrottleConfig,
+} from "../_shared/catalogSyncThrottle.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -107,7 +126,9 @@ function safeEqual(a: string, b: string): boolean {
 
 interface RunRow {
   id: string;
+  trigger: string;
   force_full: boolean;
+  pause_reason?: string | null;
   invocations: number;
   stores: StoresState;
   feed: FeedState | null;
@@ -143,6 +164,62 @@ interface Progress {
 
 /** La corrida fue pausada o cancelada desde el panel: cortar la tanda. */
 class RunStopped extends Error {}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Freno de catalog_sync_config (OPS-57); sin la fila o la migración, valores por defecto. */
+async function loadThrottle(admin: SupabaseClient): Promise<ThrottleConfig> {
+  const { data, error } = await admin.from("catalog_sync_config").select("*").maybeSingle();
+  if (error) console.error(JSON.stringify({ fn: "catalog_sync", error: `config: ${error.message}` }));
+  return throttleConfig((data ?? null) as Record<string, unknown> | null);
+}
+
+/**
+ * Pausa la corrida desde la Edge (OPS-57): por salud de la base (la reanuda el
+ * staff; queda en audit_logs) o fuera de la ventana horaria (la reanuda sola
+ * catalog_sync_tick). Suelta el lease.
+ */
+async function pauseRun(
+  admin: SupabaseClient,
+  runId: string,
+  reason: "health" | "window",
+  message: string,
+  cfg: ThrottleConfig,
+) {
+  const patch: Record<string, unknown> = {
+    paused_at: new Date().toISOString(),
+    locked_until: null,
+    current_store: null,
+    last_error: message.slice(0, 500),
+  };
+  if (cfg.migrated) patch.pause_reason = reason;
+  const { data, error } = await admin
+    .from("catalog_sync_runs")
+    .update(patch)
+    .eq("id", runId)
+    .eq("status", "running")
+    .is("paused_at", null)
+    .select("id");
+  if (error) {
+    console.error(JSON.stringify({ fn: "catalog_sync", run: runId, error: `pausa: ${error.message}` }));
+    return;
+  }
+  console.warn(JSON.stringify({ fn: "catalog_sync", run: runId, paused: reason, message }));
+  if (reason === "health" && data?.length) {
+    await admin.from("audit_logs").insert({
+      tenant_id: null,
+      actor_user_id: null,
+      entity_type: "catalog_sync_runs",
+      entity_id: runId,
+      action: "catalog_sync_auto_paused",
+      after_data: { run_id: runId, reason: "health", message: message.slice(0, 500) },
+    });
+  }
+}
+
+function windowMessage(cfg: ThrottleConfig): string {
+  return `En espera: las completas automáticas corren de ${cfg.window.start} a ${cfg.window.end} h (hora Argentina).`;
+}
 
 async function assertActive(admin: SupabaseClient, runId: string) {
   const { data, error } = await admin.from("catalog_sync_runs").select("status, paused_at").eq("id", runId).maybeSingle();
@@ -227,26 +304,69 @@ async function processSlice(admin: SupabaseClient, feed: Feed, run: RunRow): Pro
     closing: run.closing ?? emptyClosing(),
   };
   let pages = 0;
+  // OPS-57: freno y filas escritas de verdad en esta invocación.
+  const cfg = await loadThrottle(admin);
+  let written = 0;
+  /** Freno por salud después de cada lote (lectura y cierre); si no, la pausa entre lotes. */
+  const afterBatch = async (ms: number, error: string | null): Promise<boolean> => {
+    const verdict = batchHealth({ ms, error }, cfg);
+    if (verdict.pause) {
+      await pauseRun(admin, run.id, "health", healthPauseMessage(verdict.reason), cfg);
+      return true;
+    }
+    if (cfg.pauseMs > 0) await sleep(cfg.pauseMs);
+    return false;
+  };
 
   try {
     if (!p.feed) p = await initRun(admin, feed, run, p.totals);
+
+    // Completa automática fuera de la ventana horaria: espera (la reanuda el tick).
+    if (waitsForWindow({ ...run, feed: p.feed }, cfg, new Date())) {
+      await pauseRun(admin, run.id, "window", windowMessage(cfg), cfg);
+      throw new RunStopped("paused");
+    }
 
     while (hasTime(t0, Date.now())) {
       await assertActive(admin, run.id);
       const st = p.feed as FeedState;
       // 1) Lectura del feed maestro, página por página.
       if (!st.done) {
+        // Tope de escrituras por invocación: el cron sigue en el próximo minuto.
+        if (written >= cfg.maxRowsPerInvocation) break;
         try {
           const page = await feedGet<FeedCatalogPage>(feed, feedCatalogUrl(feed.url, st.since, st.cursor));
           if (!page || !Array.isArray(page.items)) throw new Error("respuesta del feed inválida");
           const rows = mapCatalogPage(page.items);
           let result: UpsertResult = EMPTY_RESULT;
-          for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
-            const part = await upsertResilient(rows.slice(i, i + UPSERT_CHUNK), async (chunk) => {
-              const { data, error } = await admin.rpc("catalog_sync_upsert_catalog", { p_run: run.id, p_items: chunk });
-              return { data: (data ?? null) as UpsertResult | null, error: error ? { message: error.message } : null };
-            });
-            result = mergeUpsertResults(result, part);
+          let cut: "health" | "lease" | null = null;
+          for (const chunk of chunkByRows(rows, cfg.batchRows)) {
+            // Sin lease por delante no se arranca otro lote (nunca dos escritores).
+            if (!leaseSafe(t0, Date.now(), LEASE_SECONDS)) {
+              cut = "lease";
+              break;
+            }
+            const b0 = Date.now();
+            const { data, error } = await admin.rpc("catalog_sync_upsert_catalog", { p_run: run.id, p_items: chunk });
+            if (!error) {
+              const part = (data ?? EMPTY_RESULT) as UpsertResult;
+              result = mergeUpsertResults(result, part);
+              written += writtenRows(part);
+            }
+            if (await afterBatch(Date.now() - b0, error?.message ?? null)) {
+              cut = "health";
+              break;
+            }
+            if (error) throw new Error(`upsert: ${error.message}`);
+          }
+          if (cut) {
+            // Página a medias: se guarda lo escrito sin mover el cursor; la
+            // próxima tanda la reprocesa sin reescribir lo que ya quedó igual.
+            const partial = applyPage(st, p.stores, p.totals, page, partialPageResult(result));
+            p = { ...p, stores: partial.stores, totals: partial.totals };
+            await saveRun(admin, run.id, p);
+            if (cut === "health") throw new RunStopped("paused");
+            break;
           }
           p = { ...p, ...applyPage(st, p.stores, p.totals, page, result) };
           pages++;
@@ -267,36 +387,43 @@ async function processSlice(admin: SupabaseClient, feed: Feed, run: RunRow): Pro
       //    de cada catálogo afectado y aviso. Cada lote dura < 2 s; el avance
       //    queda en la corrida y la próxima invocación sigue desde ahí.
       const full = st.full && !st.error;
+      // OPS-57: cada lote del cierre pasa por el freno por salud; si pausa, el
+      // próximo assertActive corta la tanda.
+      const timed = async <T>(call: () => Promise<{ data: unknown; error: { message: string } | null }>): Promise<T> => {
+        const b0 = Date.now();
+        const { data, error } = await call();
+        await afterBatch(Date.now() - b0, error?.message ?? null);
+        if (error) throw new Error(error.message);
+        return data as T;
+      };
       const deps: ClosingDeps = {
         assertActive: () => assertActive(admin, run.id),
-        closeStoreBatch: async (store, cursor, counted) => {
-          const { data, error } = await admin.rpc("catalog_sync_close_store_batch", {
-            p_run: run.id,
-            p_store: store,
-            p_full: full,
-            p_after_item: cursor?.item ?? null,
-            p_after_vendor: cursor?.vendor ?? null,
-            p_limit: CLOSE_BATCH_ROWS,
-            p_counted: counted,
-          });
-          if (error) throw new Error(error.message);
-          return data as CloseBatchResult;
-        },
+        closeStoreBatch: (store, cursor, counted) =>
+          timed<CloseBatchResult>(async () =>
+            await admin.rpc("catalog_sync_close_store_batch", {
+              p_run: run.id,
+              p_store: store,
+              p_full: full,
+              p_after_item: cursor?.item ?? null,
+              p_after_vendor: cursor?.vendor ?? null,
+              p_limit: Math.min(CLOSE_BATCH_ROWS, closeBatchLimit(cfg)),
+              p_counted: counted,
+            }),
+          ),
         listCatalogs: async (storeKeys) => {
           if (!storeKeys.length) return [];
           const { data, error } = await admin.from("catalog_store_map").select("catalog_id").in("store_key", storeKeys);
           if (error) throw new Error(`catálogos afectados: ${error.message}`);
           return ((data ?? []) as { catalog_id: string }[]).map((r) => r.catalog_id);
         },
-        recountStep: async (catalogId, restart) => {
-          const { data, error } = await admin.rpc("catalog_recount_step", {
-            p_catalog_id: catalogId,
-            p_restart: restart,
-            p_limit: RECOUNT_BATCH_ITEMS,
-          });
-          if (error) throw new Error(error.message);
-          return data as RecountStepResult;
-        },
+        recountStep: (catalogId, restart) =>
+          timed<RecountStepResult>(async () =>
+            await admin.rpc("catalog_recount_step", {
+              p_catalog_id: catalogId,
+              p_restart: restart,
+              p_limit: RECOUNT_BATCH_ITEMS,
+            }),
+          ),
         finalize: async () => {
           const { error } = await admin.rpc("catalog_sync_finalize", { p_run: run.id });
           if (error) throw new Error(error.message);

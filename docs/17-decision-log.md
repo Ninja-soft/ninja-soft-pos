@@ -7223,6 +7223,40 @@ La tarjeta pedía `script-src 'self'` + `sha256-` de los 3 scripts inline nuestr
 
 ---
 
+## ADR-199: Token HMAC por intent en las URLs de notificación sin firma (SEC-29)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+`ualabis_webhook`, `talo_webhook` y `viumi_webhook` reciben avisos **sin firma** del proveedor. Nunca confían en el cuerpo (re-consultan la orden o el pago con la credencial del negocio), pero cada POST anónimo con un `?intent=` válido (y un cuerpo con el id externo correcto) disparaba esa consulta saliente: gastaba el rate limit del proveedor a nombre del comercio (en Talo, además, un token) y llenaba `webhook_events`. Las tres Edges que crean el cobro (`ualabis`, `talo`, `viumi`) ya arman una URL de notificación **por intent** (Ualá también por devolución, `?refund=`), así que se puede atar la URL a un secreto nuestro. Viumi acepta `webhookUrl` por orden (tope 255 caracteres; la URL con token queda en ~100).
+
+### Decisión
+
+- `supabase/functions/_shared/hookToken.ts`: `t = base64url(HMAC-SHA256(secreto, id))` truncado a 22 caracteres (132 bits); `verifyHookToken` compara en tiempo constante (`timingSafeEqualStr` de `_shared/deliveryChannels/signature.ts`). Secreto: `HOOK_URL_SECRET` si existe; si no, HKDF-SHA256 (WebCrypto) de `SUPABASE_SERVICE_ROLE_KEY` con info `hook-url-v1`. **No hay secret nuevo obligatorio.**
+- Las Edges de creación agregan `&t=` a la URL de notificación (`withHookToken`): `ualabis` (intent y devolución), `talo` y `viumi`.
+- Los webhooks, después de leer el intent (o la devolución), deciden con `decideHookToken` (pura): `t` válido → procesa; `t` presente e inválido → `bad_token` **siempre**; sin `t` → `legacy` sólo si `created_at < HOOK_TOKEN_SINCE` (`2027-01-03T03:00:00Z` = 00:00 AR del 3 de enero, constante en código; da margen para desplegar las Edges de creación antes del corte), si no `bad_token`. `bad_token` responde **200 vacío** sin re-consultar y deja la nota `bad_token` en `webhook_events` (`wh.note`, estado `ignored`); `legacy` procesa con la nota `legacy_no_token`.
+- `createIpLimiter(60, 60_000)` en los tres webhooks, sólo para POST y **antes** de `withWebhookLog`: si se pasa, 200 vacío sin procesar ni registrar (no 429, para que el proveedor no reintente en loop y la ráfaga no llene `webhook_events`).
+- Registro SEC-28: nueva clave `url_token`; las tres Edges pasan a `ipLimit: true`. `tests/unit/publicEdgesRegistry.test.ts` exige `await checkHookToken(` en las que la declaran.
+
+### Alternativas descartadas
+
+- **Secret nuevo obligatorio:** suma un paso de deploy que, si se olvida, rompe los tres cobros. HKDF de la service role key da un secreto propio sin tocar la configuración; `HOOK_URL_SECRET` queda como override.
+- **Token aleatorio guardado en el intent:** pide migración y una lectura igual; el HMAC no guarda nada.
+- **Verificar antes de leer el intent:** con `t` presente se podría, pero sin `t` hace falta `created_at` para la transición; se lee el intent (consulta local barata) y la decisión queda en un solo lugar. Lo caro (la consulta al proveedor) no se hace.
+- **429 al pasar el límite:** Ualá reintenta ante cualquier código que no sea 2xx.
+
+### Riesgos
+
+- Rotar `SUPABASE_SERVICE_ROLE_KEY` (o cambiar `HOOK_URL_SECRET`) invalida los tokens de los cobros en curso: sus avisos quedan como `bad_token` y los rescata el poll del POS / el cron de cobros en espera.
+- El límite es por IP y por isolate; los avisos legítimos de un proveedor salen de pocas IPs. 60/min alcanza para el volumen actual; si un proveedor lo supera se pierden avisos (los cubre el poll). Si `x-forwarded-for` llegara con la IP del proxy de `hooks.soft.ninja`, el límite sería compartido entre todos los avisos de esa Edge.
+- La URL completa (con `t`) la conoce el proveedor: el token no evita que él (o quien vea esa URL) dispare la consulta; sí evita que la dispare cualquiera con sólo el uuid del intent.
+- **Transición:** pensada para 7 días. Después del 2027-01-10 se puede quitar la excepción `legacy` de `decideHookToken` (los cobros viven minutos u horas).
+
+### Verificación
+
+`pnpm vitest run tests/unit/hookToken.test.ts tests/unit/publicEdgesRegistry.test.ts tests/unit/publicEdgesMalicious.test.ts`, `pnpm lint`, `pnpm typecheck`. Tras desplegar: un cobro nuevo de cada proveedor tiene `&t=` en la URL de notificación y acredita por webhook; un POST manual sin `t` a un intent nuevo queda `ignored` con `bad_token` en `webhook_events`.
+
 ## ADR-200: Límite por IP en las Edges públicas restantes de MP / OAuth y bloqueo de claves del broker (SEC-32)
 
 **Fecha:** 2026-12-27 · **Estado:** propuesta · migración `20270131100000_sec32_broker_lockout.sql` · **Hito:** seguridad
@@ -7262,3 +7296,44 @@ La matriz de Edges públicas (SEC-28, `docs/security-reviews/2026-11-edges-publi
 ### Verificación
 
 `pnpm vitest run tests/unit/sec32IpLimits.test.ts tests/unit/publicEdgesRegistry.test.ts`, `pnpm test:rls` (job `rls`), `deno check` de las 8 Edges, `node scripts/deploy-check.mjs`.
+
+## ADR-201: Sincronización del catálogo sin reescribir lo igual, con freno por salud y ventana horaria (OPS-57)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta · migración `20270131200000_ops57_catalog_sync_throttle.sql` · Edge `catalog_sync` · **Hito:** operaciones
+
+### Contexto
+
+El 2026-12-26 una lectura completa de `catalog_sync` (feed maestro del scraper en Railway, ~1M de publicaciones) agotó el Disk IO budget de la base de Supabase: ~8 h de 503 en PostgREST, timeouts de Auth, consultas de 7-8 min y `job startup timeout` en pg_cron. Se pausó con 225.499 productos recibidos, 788 nuevos y 71.767 actualizados; la base se recuperó subiendo el cómputo y se quitó el secret `CATALOG_FEED_URL`.
+
+Causa raíz, en orden de peso:
+
+1. **Ofertas reescritas siempre.** `catalog_sync_upsert_catalog` (`20261115200000_catalogo_sin_ean.sql`, l. 376-395) hace `on conflict (store_key, item_id, vendedor_key) do update set … last_seen_at = excluded.last_seen_at, feed_seen_at = excluded.feed_seen_at` **sin `where`**. `feed_seen_at` es el inicio de la corrida y `last_seen_at` lo manda el scraper: cambian en cada corrida, así que **cada oferta recibida** generaba una versión nueva de la fila (WAL, full-page images después de cada checkpoint, trabajo de vacuum). Con `fillfactor` 100 las páginas cargadas en bloque no tienen lugar para HOT: cada versión nueva suma entradas en los 3 índices (pkey, única, `catalog_offers_item_idx`). Los contadores (`ofertas_actualizadas`) sólo contaban las que cambiaban un dato, así que el panel no lo mostraba.
+2. **Productos:** `catalog_items` ya comparaba con `is distinct from`; los 71.767 son cambios reales de ficha según esa comparación (o ruido de orden en `atributos`/`fotos`/`medidas.fuentes` del scraper: a verificar con lectura). Cada uno es una actualización no-HOT que inserta de nuevo todos los trigramas del título en el GIN `catalog_items_titulo_trgm_idx`.
+3. **Sin ritmo:** cada invocación escribía sin pausa durante ~100 s, una por minuto, toda la noche; con la base lenta `upsertResilient` partía el lote y reintentaba (más llamadas sobre una base saturada) en vez de frenar.
+4. **Solapamiento posible:** el lease (170 s) protegía la toma de la corrida, pero el presupuesto de tiempo sólo se miraba antes de cada página: una página lenta podía seguir escribiendo después de vencer el lease, cuando el cron ya había lanzado otra invocación.
+
+### Decisión
+
+- **No escribir lo que no cambió** (migración): el upsert de ofertas sólo escribe si cambió un dato (`precio, precio_lista, disponible, estado, url, vendedor, ean_origen, id_origen`), si faltaba `first_seen_at`/`last_seen_at`, o en una lectura **completa** si la oferta todavía no tiene `feed_seen_at` de esta corrida (el cierre lo necesita para marcar faltantes). Reprocesar una página ya guardada no escribe nada. `last_seen_at` deja de refrescarse en las incrementales para ofertas iguales: se refresca en la próxima completa o cuando cambia un dato (sólo se muestra como fecha de referencia). La RPC devuelve `filas_escritas`.
+- **Lotes y ritmo** (Edge + `catalog_sync_config`): lotes por filas (`batch_rows`, por defecto 500 = productos + ofertas, máx. 50 productos), pausa entre lotes (`batch_pause_ms`, 2 s, también en el cierre), tope de filas escritas por invocación (`max_rows_per_invocation`, 10.000, ~1 invocación por minuto) y lotes del cierre acotados a `batch_rows × 10` (5.000). Nunca se arranca un lote si quedan menos de 30 s de lease: no hay dos escritores. El lease/claim existente (`catalog_sync_claim`, update atómico con `locked_until`) se mantiene.
+- **Freno por salud:** un lote que tarda más de `slow_batch_seconds` (20 s) o que vuelve con timeout / 503 / error de conexión pausa la corrida (`paused_at`, `pause_reason = 'health'`, motivo en `last_error`, `catalog_sync_auto_paused` en `audit_logs`). Ya no se parte ni se reintenta sobre una base saturada. La reanuda el staff desde el panel.
+- **Ventana horaria:** las completas **automáticas** (trigger `cron`) sólo avanzan entre `full_window_start` y `full_window_end` (02–07 h Argentina; `full_window_enabled`). Fuera de ella `catalog_sync_tick` las pausa (`pause_reason = 'window'`; una pausada no vence por el timeout de 12 h) y dentro las reanuda; la Edge también lo verifica. Manuales, incrementales y corridas reanudadas a mano (`pause_reason = 'staff_resume'`) no esperan.
+- **`fillfactor` 90** en `catalog_items` y `catalog_offers`: sólo metadatos, aplica a páginas nuevas y al espacio que libera el vacuum, para que las actualizaciones futuras puedan ser HOT.
+- La configuración es por SQL (sin UI nueva): `update catalog_sync_config set … where id;`. Valores por defecto conservadores; documentados en `docs/39-catalogo-sync.md`.
+
+### Alternativas descartadas
+
+- **Columna `content_hash`:** agregarla obliga a calcularla para ~1M de filas existentes (`update` masivo, justo lo que satura el disco) y no resuelve `feed_seen_at`. La comparación por columnas con `is distinct from` es exacta y no necesita backfill.
+- **Tabla aparte de "vistos" por corrida** para no tocar `catalog_offers` en las completas: inserts y borrados de ~1M de filas por corrida (o una tabla UNLOGGED que se vacía si la base se reinicia y haría marcar todo como faltante). Queda como mejora si las completas siguen siendo caras: ver deuda.
+- **Índices nuevos:** no hacen falta para estas consultas y en una migración transaccional no se pueden crear `concurrently` sobre tablas grandes.
+
+### Riesgos y deuda
+
+- Una completa sigue tocando cada oferta una vez (marca del cierre). Con el freno va a ~10.000 filas escritas por minuto como mucho, en la ventana: una completa tarda varias noches. Deuda: marcar vistos sin reescribir `catalog_offers` (tabla de vistos por tienda/rango) si hace falta.
+- Una página cortada a mitad (freno o lease) suma lo escrito sin mover el cursor; al reprocesarla no se reescribe, así que no se cuenta doble. `recibidos` y faltantes se cuentan al completarla.
+- Los umbrales son una estimación: si la base vuelve a sufrir, bajar `max_rows_per_invocation` / subir `batch_pause_ms` (sin deploy).
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm vitest run tests/unit/catalogSyncThrottle.test.ts tests/unit/catalogSync*.test.ts`, tests de migraciones, `deno check supabase/functions/catalog_sync/index.ts`, `pnpm lint`, `node scripts/deploy-check.mjs`, CI (Supabase local aplica la migración y corre las pruebas RLS de catálogo).

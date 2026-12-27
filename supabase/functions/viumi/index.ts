@@ -46,6 +46,7 @@ import {
   type IntentRow,
 } from "../_shared/viumi_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-29
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
@@ -166,7 +167,7 @@ Deno.serve(async (req: Request) => {
       // Regreso del cliente a una página real de la app (pantalla neutra).
       successUrl: `${appUrl}/pagar/listo?estado=ok&medio=viumi${brandQs}`,
       failedUrl: `${appUrl}/pagar/listo?estado=error&medio=viumi${brandQs}`,
-      webhookUrl: `${hooks}?intent=${intentId}`,
+      webhookUrl: await withHookToken(`${hooks}?intent=${intentId}`, intentId),
       expireMinutes: VIUMI_EXPIRE_MINUTES,
     });
     if (!created.ok) {

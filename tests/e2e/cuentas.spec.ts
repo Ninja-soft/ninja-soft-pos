@@ -43,7 +43,8 @@ test.describe("cuenta corriente", () => {
     const collect = dialog(page, /^Cobrar ·/);
     await expect(collect).toBeVisible();
     await collect.getByLabel("Monto a cobrar").fill("1");
-    await collect.getByRole("button", { name: "Efectivo", exact: true }).click();
+    // Medios de cobro por línea: un select "Medio" (Efectivo por defecto).
+    await collect.getByRole("combobox", { name: "Medio" }).first().selectOption({ label: "Efectivo" });
     const nota = collect.getByLabel("Nota (opcional)");
     if (await appears(nota, 1_000)) await nota.fill(`${RUN_PREFIX} cobro`);
     const submit = collect.getByRole("button", { name: "Registrar cobro" });

@@ -10,8 +10,8 @@
 -- Qué deja (UUIDs fijos, prefijo e2e00000-…), lo que pide tests/e2e/README.md:
 --   * Negocio "NinjaSoft QA local" (slug ninjasoft-qa-local) con cuenta_corriente
 --     otorgada (subscription_addons source 'granted') y, desde OPS-18, suscripción
---     activa al plan público con más módulos (como el tenant QA de prod, para
---     que los specs vean las funciones OPTIONAL). medidas_bultos es BASE (is_basic).
+--     activa a un plan propio "qa_e2e_full" con todas las features prendidas
+--     (como el tenant QA de prod, que está en el plan más alto).
 --   * Owner qa-owner@e2e.ninjasoft.local (password fija "E2e-ninja-1234!",
 --     sólo local; el suite entra por magic link, ver scripts/e2e-session.mjs).
 --   * 1 sucursal "Casa central" y la "Caja QA" (el suite abre el turno si
@@ -74,17 +74,33 @@ select 'e2e00000-0000-4000-8000-000000000001', 'cuenta_corriente', 'active', 'gr
                       and addon_key = 'cuenta_corriente');
 
 -- OPS-18: el tenant QA de prod está en el plan más alto y los specs recorren
--- funciones OPTIONAL (listas de precios, compras, conciliación, ficha 360…).
--- Sin suscripción el negocio queda "Sin plan" y esas pantallas muestran el
--- upsell. Se suscribe al plan público activo con más módulos prendidos.
+-- funciones OPTIONAL (listas de precios, compras, conciliación, ficha 360,
+-- auditoría, medios de pago…). Las matrices de los planes públicos se editan
+-- en el panel interno de prod, así que en una base local los planes casi no
+-- tienen módulos: sin esto el negocio ve el upsell. Plan propio del tenant
+-- (plans.tenant_id, como los planes a medida) clonado del plan público más
+-- caro, con TODAS las features de la tabla `features` prendidas salvo el
+-- add-on del asistente IA (servicio externo; asistente.spec.ts es @external).
+insert into public.plans (key, name, description, monthly_price_ars, yearly_price_ars, limits, is_active, tenant_id, base_plan_key)
+select 'qa_e2e_full', 'QA e2e (todo prendido)',
+       'Plan propio del tenant QA local (OPS-18): todas las features prendidas. Sólo bases locales.',
+       0, 0,
+       jsonb_set(coalesce(b.limits, '{}'::jsonb), '{modules}',
+                 coalesce(b.limits -> 'modules', '{}'::jsonb)
+                 || coalesce((select jsonb_object_agg(f.key, true) from public.features f
+                               where f.key not in ('asistente_ia', 'ai_assistant')), '{}'::jsonb)),
+       true, 'e2e00000-0000-4000-8000-000000000001', b.key
+  from (select 1) one
+  left join lateral (select p.key, p.limits from public.plans p
+                      where p.tenant_id is null and p.is_active
+                      order by p.monthly_price_ars desc nulls last limit 1) b on true
+ where not exists (select 1 from public.plans where key = 'qa_e2e_full');
+
 insert into public.subscriptions (tenant_id, plan_id, status, billing_cycle, current_period_start, current_period_end)
 select 'e2e00000-0000-4000-8000-000000000001', p.id, 'active', 'yearly', now() - interval '1 day', now() + interval '365 days'
   from public.plans p
- where p.tenant_id is null and p.is_active
-   and not exists (select 1 from public.subscriptions where tenant_id = 'e2e00000-0000-4000-8000-000000000001')
- order by (select count(*) from jsonb_each_text(coalesce(p.limits -> 'modules', '{}'::jsonb)) m where m.value = 'true') desc,
-          p.monthly_price_ars desc nulls last
- limit 1;
+ where p.key = 'qa_e2e_full'
+   and not exists (select 1 from public.subscriptions where tenant_id = 'e2e00000-0000-4000-8000-000000000001');
 
 insert into public.tenant_users (tenant_id, user_id, role, status)
 select 'e2e00000-0000-4000-8000-000000000001', 'e2e00000-0000-4000-8000-0000000000a1', 'owner', 'active'

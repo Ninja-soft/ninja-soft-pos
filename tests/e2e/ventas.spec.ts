@@ -20,13 +20,13 @@ test.describe("ventas", () => {
     await expect(tabs.getByRole("radio", { name: "Ticket" })).toHaveAttribute("aria-checked", "true");
     await tabs.getByRole("radio", { name: "Cobros" }).click();
 
-    const cobros = page.getByRole("dialog", { name: "Cobros de la venta" });
-    await expect(cobros).toBeVisible();
-    await expect(cobros.getByText(/^\d+ cobros?/).first()).toBeVisible();
-    await expect(cobros.getByText(/\$\s?[\d.]+,\d{2}/).first()).toBeVisible();
+    // Los cobros se ven en la misma ventana (pestaña "Cobros"), no en otra (OPS-18).
+    await expect(tabs.getByRole("radio", { name: "Cobros" })).toHaveAttribute("aria-checked", "true");
+    await expect(detail.getByText(/^\d+ cobros?/).first()).toBeVisible();
+    await expect(detail.getByText(/\$\s?[\d.]+,\d{2}/).first()).toBeVisible();
     // Volver a Ticket.
-    await cobros.getByRole("radiogroup", { name: "Vista del detalle" }).getByRole("radio", { name: "Ticket" }).click();
-    await expect(page.getByRole("dialog", { name: "Ticket" })).toBeVisible();
+    await tabs.getByRole("radio", { name: "Ticket" }).click();
+    await expect(tabs.getByRole("radio", { name: "Ticket" })).toHaveAttribute("aria-checked", "true");
     await closeDialogs(page);
   });
 

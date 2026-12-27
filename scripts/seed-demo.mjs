@@ -56,6 +56,15 @@ export function resolveTarget(env = process.env) {
       `seed-demo: SUPABASE_TEST_URL no es local (${env.SUPABASE_TEST_URL}); sólo 127.0.0.1 / localhost`,
     );
   }
+  if (
+    !dbUrl &&
+    env.DOCKER_CONTEXT &&
+    env.DOCKER_CONTEXT !== "default"
+  ) {
+    throw new Error(
+      `seed-demo: DOCKER_CONTEXT=${env.DOCKER_CONTEXT}; sólo el contexto default (daemon local)`,
+    );
+  }
   if (!dbUrl && !isLocalDockerHost(env.DOCKER_HOST)) {
     throw new Error(
       `seed-demo: DOCKER_HOST no es local (${redact(env.DOCKER_HOST ?? "")}); sólo el daemon de esta máquina`,
@@ -105,17 +114,35 @@ function hasPsql() {
   return !r.error && r.status === 0;
 }
 
+/**
+ * Ambiente de psql sin variables PG* (PGHOSTADDR, PGSERVICE…): libpq las
+ * aplica encima de la URI y podrían desviar la conexión validada como local.
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function psqlEnv(env = process.env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([k]) => !/^PG/i.test(k)),
+  );
+}
+
 const PSQL_ARGS = ["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-"];
 
-/** @param {Record<string, string | undefined>} [env] */
-export function runSeed(env = process.env) {
+/**
+ * Aplica un SQL de seed (por defecto el demo) y devuelve el JSON de la línea de
+ * resumen que empieza con `marker` (o null). OPS-17 lo reusa para seed-e2e.sql.
+ * @param {Record<string, string | undefined>} [env]
+ * @param {{ file?: string, marker?: string, label?: string }} [opts]
+ */
+export function runSeed(env = process.env, opts = {}) {
+  const { file = SEED_FILE, marker = "seed_demo ", label = "seed-demo" } = opts;
   const target = resolveTarget(env);
-  const sql = fs.readFileSync(SEED_FILE, "utf8");
+  const sql = fs.readFileSync(file, "utf8");
   const r =
     target.kind === "url" && hasPsql()
       ? spawnSync("psql", [target.url, ...PSQL_ARGS], {
           input: sql,
           encoding: "utf8",
+          env: psqlEnv(),
         })
       : spawnSync(
           "docker",
@@ -134,17 +161,17 @@ export function runSeed(env = process.env) {
         );
   if (r.error)
     throw new Error(
-      `seed-demo: no se pudo ejecutar psql/docker: ${r.error.message}`,
+      `${label}: no se pudo ejecutar psql/docker: ${r.error.message}`,
     );
   if (r.status !== 0) {
     throw new Error(
-      `seed-demo: psql terminó con código ${r.status}\n${r.stderr ?? ""}`,
+      `${label}: psql terminó con código ${r.status}\n${r.stderr ?? ""}`,
     );
   }
   const line = (r.stdout ?? "")
     .split(/\r?\n/)
-    .find((l) => l.startsWith("seed_demo "));
-  return line ? JSON.parse(line.slice("seed_demo ".length)) : null;
+    .find((l) => l.startsWith(marker));
+  return line ? JSON.parse(line.slice(marker.length)) : null;
 }
 
 function isMain() {

@@ -93,6 +93,16 @@ teardown) prueba el corte por inactividad, y el middleware hace `signOut()`.
 Hay que regenerar los tokens antes de cada corrida completa. Para correr un spec
 suelto sin cerrar la sesión: `--no-deps`.
 
+## Contra Supabase local (OPS-17)
+
+Sin tocar producción: `pnpm db:start` + `pnpm e2e:local` (`scripts/e2e-local-setup.mjs`)
+crean el tenant **NinjaSoft QA local** (`supabase/seed-e2e.sql`: owner
+`qa-owner@e2e.ninjasoft.local`, Caja QA, `E2E Cliente QA` con saldo, catálogo de
+Tiendita de regalo) y dejan la sesión en `ninjapos-e2e-local.env` / `.ps1` del
+temporal del SO, junto con `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` locales para
+el build. Aborta si la API o la base no son `127.0.0.1` / `localhost`. Detalle
+en `docs/12-testing.md` §7.
+
 ## Datos y limpieza
 
 Todo lo que crea el suite lleva el prefijo `E2E-<timestamp>` (un id por corrida):

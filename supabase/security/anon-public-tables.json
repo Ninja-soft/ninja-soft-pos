@@ -1,0 +1,17 @@
+{
+  "_doc": "Tablas de `public` que anon puede LEER a propósito por el Data API (SEC-49c · ADR-211). El barrido de superficie (scripts/security/surface-sweep.mjs) las reporta como `allowlisted` en vez de `medium`. Sólo `select`: anon nunca escribe por el Data API (SEC-07). tests/unit/anonAllowlist.test.ts exige que cada una tenga select de anon en grants.expected.json y RLS activa.",
+  "tables": [
+    {
+      "name": "features",
+      "ops": ["select"],
+      "group": "signup",
+      "reason": "Catálogo de funciones (key, label, grupo, is_basic, sort) para la comparación de planes del paso Plan del alta (components/saas/PlanCards.tsx), que corre sin sesión. Sin datos de negocios."
+    },
+    {
+      "name": "plans",
+      "ops": ["select"],
+      "group": "signup",
+      "reason": "Planes globales y precios del alta y del panel de login/alta (modules/saas/signupPlans.ts: ValuePanel, SignupStepPlan), sin sesión. La policy plans_select sólo deja ver a anon los planes con tenant_id null (los custom quedan cerrados)."
+    }
+  ]
+}

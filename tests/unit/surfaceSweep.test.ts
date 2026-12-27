@@ -3,6 +3,7 @@
 // args, clasificación de respuestas y reporte. El barrido en sí corre en el
 // job `rls` de CI contra el stack local.
 import { describe, it, expect, beforeAll } from "vitest";
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -43,7 +44,8 @@ type Mod = {
     c: string,
     a: boolean,
   ) => string;
-  anonTableSeverity: (op: string, c: string) => string;
+  anonTableSeverity: (op: string, c: string, publicOps?: string[]) => string;
+  publicTablesMap: (doc: unknown) => Map<string, string[]>;
   crossTenantSeverity: (c: string, leak: boolean) => string;
   worst: (l: string[]) => string;
   diffCounts: (
@@ -267,6 +269,10 @@ describe("clasificación y severidad", () => {
     expect(m.anonTableSeverity("select", "data")).toBe("medium");
     expect(m.anonTableSeverity("insert", "empty")).toBe("high");
     expect(m.anonTableSeverity("insert", "denied")).toBe("ok");
+    expect(m.anonTableSeverity("select", "data", ["select"])).toBe("allowlisted");
+    expect(m.anonTableSeverity("select", "empty", ["select"])).toBe("ok");
+    expect(m.anonTableSeverity("insert", "data", ["select"])).toBe("high");
+    expect(m.anonTableSeverity("insert", "empty", ["select"])).toBe("high");
     expect(m.crossTenantSeverity("data", true)).toBe("high");
     expect(m.crossTenantSeverity("data", false)).toBe("review");
     expect(m.crossTenantSeverity("empty", false)).toBe("ok");
@@ -280,6 +286,27 @@ describe("clasificación y severidad", () => {
       { table: "b", before: 2, after: 3 },
       { table: "c", before: 0, after: 1 },
     ]);
+  });
+});
+
+describe("tablas públicas por diseño", () => {
+  it("lee anon-public-tables.json y rechaza ops que no sean select", () => {
+    const doc = JSON.parse(
+      fs.readFileSync(
+        path.join(ROOT, "supabase", "security", "anon-public-tables.json"),
+        "utf8",
+      ),
+    );
+    const map = m.publicTablesMap(doc);
+    expect(map.get("plans")).toEqual(["select"]);
+    expect(map.has("feature_flags")).toBe(false);
+    const ok = { name: "t", ops: ["select"], reason: "motivo suficiente" };
+    expect(() =>
+      m.publicTablesMap({ tables: [{ ...ok, ops: ["insert"] }] }),
+    ).toThrow();
+    expect(() => m.publicTablesMap({ tables: [{ ...ok, ops: [] }] })).toThrow();
+    expect(() => m.publicTablesMap({ tables: [{ ...ok, reason: "" }] })).toThrow();
+    expect(() => m.publicTablesMap({ tables: [ok, ok] })).toThrow();
   });
 });
 
@@ -332,6 +359,15 @@ describe("SQL y reporte", () => {
           op: "select",
           status: 200,
           class: "data",
+          severity: "allowlisted",
+          sample: "[{}]",
+        },
+        {
+          name: "feature_flags",
+          kind: "r",
+          op: "select",
+          status: 200,
+          class: "data",
           severity: "medium",
           sample: "[{}]",
         },
@@ -350,6 +386,9 @@ describe("SQL y reporte", () => {
     expect(md).toContain("`leaky(p uuid)`");
     expect(md).toMatch(/Allowlisted[\s\S]*`public_plans\(\)`/);
     expect(md).toContain("`_pc_money`");
+    expect(md).toMatch(/no allowlisted\)[\s\S]*`feature_flags`[\s\S]*Tablas públicas por diseño[\s\S]*`plans`/);
+    expect(md).toContain("| medium | 1 |");
+    expect(md).toContain("| allowlisted | 2 |");
     expect(md).toContain("`public_rate_windows`");
   });
 });

@@ -29,6 +29,31 @@ const POST_SEC07_TABLE_GRANTS: Record<
     sec07: { anon: "s", authenticated: "siud" },
     now: { anon: "s", authenticated: "s" },
   },
+  // SEC-49c (ADR-211): catálogos sin lector anon; authenticated no cambia.
+  feature_flags: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.feature_flags from anon;",
+    sec07: { anon: "s", authenticated: "siud" },
+    now: { anon: "", authenticated: "siud" },
+  },
+  payment_providers: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.payment_providers from anon;",
+    sec07: { anon: "s", authenticated: "siud" },
+    now: { anon: "", authenticated: "siud" },
+  },
+  plan_addons: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.plan_addons from anon;",
+    sec07: { anon: "s", authenticated: "siud" },
+    now: { anon: "", authenticated: "siud" },
+  },
+  shipping_providers: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.shipping_providers from anon;",
+    sec07: { anon: "s", authenticated: "s" },
+    now: { anon: "", authenticated: "s" },
+  },
 };
 
 /**

@@ -6084,8 +6084,8 @@
       "sig": "gating_summary()"
     },
     {
-      "anon": true,
-      "authenticated": true,
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "gen_voucher_code()"
@@ -15198,7 +15198,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15954,7 +15954,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16062,7 +16062,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17202,7 +17202,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",

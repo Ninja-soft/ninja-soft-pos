@@ -7722,3 +7722,45 @@ La fase 3 del barrido (ownerA con IDs del negocio B) marcó seis RPC que respond
 ### Verificación
 
 `tests/integration/rls-sec49ab-cross-tenant.test.ts` (dos negocios: forbidden y sin audit con un usuario de B, el PIN de B sigue, el flujo normal audita; `user_store_role` y `owner_dashboard_stats` null con un local de B y correctos con el propio), job `rls` de CI y barrido, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-211: Catálogos públicos por diseño, catálogos cerrados a anon y `gen_voucher_code` fuera del Data API (SEC-49c)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202150000_sec49c_anon_catalog_tables.sql` · Allowlist `supabase/security/anon-public-tables.json` · **Base:** ADR-209 (barrido de superficie), ADR-184 (SEC-07, grants explícitos), SEC-13 (`anon-allowlist.json`)
+
+### Contexto
+
+El barrido de SEC-49 (ADR-209) dejó 7 hallazgos `medium`: anon lee seis catálogos por el Data API (`feature_flags`, `features`, `payment_providers`, `plan_addons`, `plans`, `shipping_providers`) y ejecuta `gen_voucher_code()`, una INVOKER VOLATILE que devuelve un código de vale. SEC-07 le dejó a anon el SELECT de casi todas las tablas y que RLS decida; estas seis tienen policies `using (true)` (o `tenant_id is null` en `plans`), así que anon ve filas.
+
+### Decisión
+
+1. **Públicos por diseño: `plans` y `features`.** Los leen sin sesión el panel de login y alta (`components/auth/ValuePanel.tsx`, layout de `(auth)`), el alta (`useSignupPlans` en `app/(auth)/signup/page.tsx` y `SignupStepPlan`) y la comparación de planes del paso Plan (`components/saas/PlanCards.tsx`, que lee `features` para la matriz de `lib/saas/planComparison.ts`). En el alta por email el usuario todavía no tiene sesión en el paso 3. Columnas: todas son de catálogo comercial (nombre, precio, límites, módulos, imagen, `trial_days`; `features`: key, label, grupo, `is_basic`, sort). La policy `plans_select` ya le muestra a anon sólo los planes globales (`tenant_id is null`): los custom de un negocio siguen cerrados. Sin grants por columna ni vista: los selects del front piden columnas puntuales, pero restringir columnas arriesga romper el alta sin ganar nada (no hay columnas sensibles).
+2. **Cerrados a anon: `feature_flags`, `payment_providers`, `plan_addons`, `shipping_providers`.** `revoke select … from anon`; authenticated no cambia. Lectores:
+   - `feature_flags`: sólo el panel interno (`modules/internal/api.ts`); `tenant_has_feature`, `tenant_has_feature_for`, `ai_available` e `internal_set_flag` son SECURITY DEFINER. Exponía el catálogo de rollout interno (keys y descripciones con `[per_tenant]`).
+   - `payment_providers`: panel del dueño (`PaymentMethodsCard`) y reportes (`modules/payments/fees.ts`), autenticados.
+   - `plan_addons`: panel interno y la Edge `ai_assistant` (service_role). El alta muestra el precio del addon IA con `ai_public_config()` (allowlisted), no con esta tabla.
+   - `shipping_providers`: envíos del panel (`modules/shipping/api.ts`), autenticado.
+   Todas las funciones SQL que leen estas cuatro tablas son SECURITY DEFINER (corren como owner) y ninguna policy de otra tabla las consulta: anon no pasa a recibir errores en lecturas que hoy le devuelven vacío. Las páginas públicas (`/c`, `/p`, `/pagar`, `/presupuesto`, `/developers`) usan RPC DEFINER o Edges.
+3. **`gen_voucher_code()`: `revoke execute … from public, anon, authenticated`.** Sólo la llaman `return_sale_v2` y `mp_refund_fallback`, SECURITY DEFINER; no hay llamadas desde el front ni desde Edges. service_role conserva su grant. Es INVOKER, así que no entra en `anon-allowlist.json` (sólo DEFINER).
+4. **Allowlist de tablas públicas** `supabase/security/anon-public-tables.json` (tabla, `ops`, grupo, motivo). Sólo admite `select`: un insert aceptado por anon sigue siendo `high`. El barrido (`publicTablesMap` + `anonTableSeverity(op, cls, publicOps)`) reporta esas lecturas como `allowlisted` en una sección aparte del markdown y las saca de la tabla de hallazgos de la fase 2. `tests/unit/anonAllowlist.test.ts` exige que cada tabla de la allowlist tenga RLS y SELECT de anon en `grants.expected.json`, y que las cuatro cerradas y `gen_voucher_code` sigan sin anon.
+5. `grants.expected.json` actualizado (anon `""` en las cuatro tablas; `gen_voucher_code` sin anon ni authenticated) y `tests/unit/grantsMigration.test.ts` registra los cuatro cambios de grants posteriores a SEC-07. Sin key de plan nueva: es endurecimiento, no función del producto.
+
+### Ítems `review` del barrido (no se tocan)
+
+Corrida del job `rls` de #634 (base de esta tanda), fase 3 (ownerA con IDs de B), 14 `review`; ninguno trae la marca de B:
+
+- **Helpers puros que formatean sus args** (INVOKER inmutables, también en `info` de la fase 1): `_delivery_order_label`, `_dunning_email_html`, `audit_log_row_hash`, `nubceo_venta_id`. Devuelven texto armado con lo que se les pasa.
+- **`acc_tenant_gone(p_tenant)`**: INVOKER, `not exists (select 1 from tenants …)` con los permisos del que llama; con B (o sin sesión) siempre `true` porque RLS no deja ver el negocio ajeno. No es oráculo de existencia.
+- **Reportes con un local de B que devuelven la forma vacía**: `gastro_delivery_report`, `gastro_kitchen_report`, `gastro_tables_report`, `gastro_top_items_report`, `gastro_turnover_report`, `sales_report`. Filtran por el negocio actual: ceros y listas vacías.
+- **Escrituras con un ID aleatorio que no tocan nada**: `mark_comanda_printed`, `mark_delivery_comanda_printed` (`{"marked":0}`), `delivery_channel_bill_pending` (`no_open_shift`; resuelve el turno del negocio actual).
+
+Mejora posible (deuda, no bug): que los reportes devuelvan null con un local ajeno como `owner_dashboard_stats` (ADR-210), para que el barrido no los vea como `data`.
+
+### Alternativas descartadas
+
+- **Revocar también `plans` y `features` y pasar el alta a `public_plans()`:** cambia el front del alta y de PlanCards (que también usa el panel del dueño) sin cerrar nada sensible (`public_plans()`, allowlisted, ya expone planes, módulos y límites).
+- **Vista o grants por columna para `plans`:** ninguna columna es sensible y la policy ya oculta los planes custom.
+- **Allowlist por tabla sin `ops`:** dejaría pasar un insert de anon como "esperado".
+
+### Verificación
+
+`tests/unit/surfaceSweep.test.ts` (severidad allowlisted sólo para select, `publicTablesMap` rechaza ops que no sean select, markdown separa tablas públicas), `tests/unit/anonAllowlist.test.ts`, `tests/unit/grantsMigration.test.ts`, paridad de grants y barrido en el job `rls` de CI (esperado: 0 `medium`, `plans` y `features` como `allowlisted`, `gen_voucher_code` fuera de la fase 1), `pnpm lint`, `pnpm typecheck`, `pnpm test`.

@@ -51,6 +51,7 @@ import {
   matchSettlement,
 } from "../_shared/settlementMatch.ts";
 import { type DisputeSyncResult, disputesEnabled, scanRecentPayments, syncDisputes } from "../_shared/disputesSync.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -81,13 +82,6 @@ const INTENT_PROVIDERS: Record<string, string[]> = {
   modo: ["modo"],
   directo: ["directo"],
 };
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let r = 0;
-  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return r === 0;
-}
 
 function parseRange(from: unknown, to: unknown): { from: Date; to: Date } | null {
   const f = new Date(String(from ?? ""));
@@ -603,9 +597,8 @@ Deno.serve(async (req: Request) => {
   const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
   if (b.mode === "cron" || cronSecret) {
     if (!cronSecret) return json({ error: "forbidden" }, 403);
-    const { data: row } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-    if (!token || !safeEqual(cronSecret, token)) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "settlements");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     return json(await runCron(admin));
   }
 

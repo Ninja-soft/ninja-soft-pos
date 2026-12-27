@@ -31,6 +31,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
 import { platformMpToken, syncPreapprovalAmount } from "../_shared/mpSubscriptionSync.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -56,9 +57,8 @@ Deno.serve(async (req: Request) => {
   const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
   if (cronSecret) {
     const cronAdmin = createClient(url, serviceKey, { auth: { persistSession: false } });
-    const { data: sec } = await cronAdmin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = String(((sec?.secrets ?? {}) as { token?: string }).token ?? "");
-    if (!token || cronSecret !== token) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(cronAdmin, cronSecret, "mp_update_subscription_amount");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const { data: targets, error: tErr } = await cronAdmin.rpc("platform_mp_amount_targets", { p_limit: 200 });
     if (tErr) return json({ error: "targets_failed", detail: tErr.message }, 500);
     const accessToken = await platformMpToken(cronAdmin);

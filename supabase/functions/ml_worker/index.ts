@@ -38,9 +38,9 @@ import {
   mlConfig,
   postFormAs,
   rpcOf,
-  safeEqual,
   tokenDeps,
 } from "../_shared/mercadolibre/runtime.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const BUDGET_MS = 45_000;
 
@@ -50,9 +50,9 @@ Deno.serve(async (req: Request) => {
   const admin = adminClient();
 
   const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
-  const { data: row } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-  const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-  if (!cronSecret || !token || !safeEqual(cronSecret, token)) return json({ error: "forbidden" }, 403);
+  if (!cronSecret) return json({ error: "forbidden" }, 403);
+  const auth = await verifyCronSecret(admin, cronSecret, "ml_worker");
+  if (!auth.ok) return json({ error: auth.error }, auth.status);
 
   const cfg = await mlConfig(admin);
   if (!cfg.ok) return json({ error: cfg.error, message: cfg.message }, 503);

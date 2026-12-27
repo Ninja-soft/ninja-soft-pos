@@ -45,6 +45,7 @@ import {
   type SubRef,
 } from "../_shared/billing/reconcile.ts";
 import { openRowSecrets } from "../_shared/secretBox.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -233,9 +234,8 @@ Deno.serve(async (req: Request) => {
 
     const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
     if (cronSecret) {
-      const { data: sec } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-      const token = String(((sec?.secrets ?? {}) as Raw).token ?? "");
-      if (!token || cronSecret !== token) return json({ error: "forbidden" }, 403);
+      const auth = await verifyCronSecret(admin, cronSecret, "platform_mp_reconcile");
+      if (!auth.ok) return json({ error: auth.error }, auth.status);
       return await run(admin, "cron", null, null);
     }
 

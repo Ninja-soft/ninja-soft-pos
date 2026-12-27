@@ -7652,6 +7652,10 @@ Aparte, en un incidente de sobrecarga de la base, las Edge que leen `platform_se
 
 `tests/unit/cronAuth.test.ts` (ok / 403 / 503, excepción del cliente, `console.error` sólo en el 503), `tests/unit/cronMigrationsLint.test.ts`, la línea `ops58:` y `ops58_remaining_prod_jobs=0` en el log del job `rls` de CI, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
 
+### Addendum OPS-58b (2026-12-27)
+
+Las 11 Edge de cron que quedaban con la lectura inline (`account_reminders`, `alerts_email`, `audit_anchor`, `ml_full`, `ml_worker`, `mp_update_subscription_amount`, `nubceo_sync`, `platform_fx_sync`, `platform_mp_reconcile`, `settlements`, `shipping`) pasan a `verifyCronSecret`. Las seis que comparaban con `!==` ahora usan `safeEqual`. Se borran las copias locales de `safeEqual` (`nubceo_sync`, `settlements`, `shipping`); `ml_full` y `ml_worker` dejan de importar la de `_shared/mercadolibre/runtime.ts`, que queda (exportada, sin uso) para no sumar al deploy las otras Edge `ml_*` que importan ese archivo. Donde el cron es una rama entre varias (JWT de usuario, dueño o staff) sólo cambia esa rama; la elección de rama sigue igual (por header `X-Cron-Secret` presente, por `body.mode === "cron"` en `ml_full` y `settlements`). En `ml_full` y `ml_worker` se agrega un `if (!cronSecret) return 403` antes de la consulta para que una llamada sin header siga siendo 403 aunque la base falle (antes leían el secreto igual). Único cambio de comportamiento: error al leer `platform_secrets` → 503 `secret_lookup_failed` en vez de 403 (o 500 si el cliente lanzaba). Ya no queda ninguna Edge con `internal_cron` inline: `tests/unit/cronAuth.test.ts` lo verifica para las 16 y para el resto. Redeploy de esas 11 Edges (ningún `_shared` cambia).
+
 ## ADR-209: Barrido automático de la superficie anon y cross-tenant del Data API (SEC-49)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada · Script `scripts/security/surface-sweep.mjs` (`pnpm security:sweep`) · Paso informativo del job `rls` de CI · **Base:** ADR-052 (`internal_scope`), SEC-07 (grants explícitos), SEC-13 (`anon-allowlist.json`), SEC-15 (lint de seguridad, `tenant-param-allowlist.json`)

@@ -7337,3 +7337,42 @@ Causa raíz, en orden de peso:
 ### Verificación
 
 `pnpm vitest run tests/unit/catalogSyncThrottle.test.ts tests/unit/catalogSync*.test.ts`, tests de migraciones, `deno check supabase/functions/catalog_sync/index.ts`, `pnpm lint`, `node scripts/deploy-check.mjs`, CI (Supabase local aplica la migración y corre las pruebas RLS de catálogo).
+
+---
+
+## ADR-203: SEC-31 ya estaba cubierta por SEC-60: se deja constancia y se suman vectores fijos de `x-signature`
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · sin migración · sin cambios en Edges · **Hito:** SEC
+
+### Contexto
+
+SEC-31 pedía validar `x-signature` de Mercado Pago en `mp_webhook` y `mp_orders_webhook` en modo sombra: registrar `sig_ok` / `sig_bad` / `sig_missing` en `webhook_events` sin rechazar, un flag de entorno `MP_WEBHOOK_SIG_ENFORCE=true` para pasar a rechazar (apagado por defecto), el secreto de `mp_billing_webhook` y tests con un vector real. Se solapa con SEC-60 (ADR-189, 2026-11-17), que ya está en el código.
+
+### Lo que ya existía (SEC-60 · ADR-189) frente a la spec de SEC-31
+
+| SEC-31 pide | Estado en el código |
+|---|---|
+| Calcular la firma en `mp_webhook` / `mp_orders_webhook` | Hecho: `signatureGate` en `_shared/mpWebhookHandlers.ts` → `decideMpSignature` (`_shared/mpWebhookSignature.ts`) → `verifyMpSignature` (`_shared/mpSignature.ts`, la misma función que `mp_billing_webhook`). Pagos con `?intent`, avisos de contracargos / reclamos y orders. |
+| El secreto de `mp_billing_webhook` | Hecho: `platform_secrets.mercadopago.webhook_secret` (`readPlatformWebhookSecret`, cache 60 s, tope 2 s). Sólo se usa si el cobro es de la app de NinjaSoft (credencial OAuth `via = 'oauth'`, o aviso de la app). |
+| ¿La app de OAuth es la misma que la de billing? | Sí: los tokens OAuth de los negocios los emite la app de MP de NinjaSoft, la misma cuya clave secreta de webhooks usa `mp_billing_webhook` (tabla "Qué secreto firma qué webhook" de ADR-189). Los negocios con **Access Token manual** usan su propia app y no guardamos su secreto → `signature_missing_secret`, nunca se corta. Que MP firme las `notification_url` por pago con esa clave no está verificado contra tráfico real: es lo que mide el modo sombra. |
+| Modo sombra registrando ok / bad / missing | Hecho con otros nombres, en `webhook_events.error` vía `wh.note` (no cambia el estado de la fila): `signature_invalid` (≈ `sig_bad`), `signature_missing` / `signature_no_ts` (≈ `sig_missing` de header), `signature_missing_secret` (sin secreto aplicable), `signature_expired`, `signature_secret_error`, `signature_check_failed`. Una firma válida **no deja nota** (≈ `sig_ok` = fila de `mp_webhook` / `mp_orders_webhook` en `report` sin `signature_%`). |
+| Flag `MP_WEBHOOK_SIG_ENFORCE=true`, apagado por defecto | Equivalente: `system_settings.mp_webhook_signature_mode` = `off` \| `report` \| `enforce`, default `report` (sin fila o valor raro → `report`, nunca `enforce` por error). Se cambia con un `update` sin redeploy (cache 60 s). |
+| Enforce = "200 sin procesar" | Distinto: en `enforce` una firma mala responde **401** `invalid_signature` sin leer MP ni escribir (igual que `mp_billing_webhook`); error leyendo el secreto → 503. |
+| Tests ok / bad / missing y enforce on/off | Hecho en `tests/unit/mpWebhooks.test.ts` (report, enforce, off, sin secreto, cache, timeouts, orden respecto de la credencial) y `tests/unit/mpSignature.test.ts`. Faltaba un vector **fijo**: el test existente comparaba contra un HMAC calculado en el mismo test. |
+
+### Decisión
+
+1. **No se agrega `MP_WEBHOOK_SIG_ENFORCE`.** Sería un segundo interruptor para lo mismo, con precedencia ambigua frente a `mp_webhook_signature_mode`, y obligaría a redeployar para volver atrás. El flag de SEC-31 es `mp_webhook_signature_mode = 'enforce'`.
+2. **No se renombran las notas a `sig_ok` / `sig_bad` / `sig_missing`** ni se anota `signature_ok`: las consultas de ADR-189 y Salud de webhooks ya usan `signature_%`, y una nota en cada aviso válido llenaría la columna `error` de todos los cobros buenos.
+3. **Se mantiene 401 en `enforce`** (ADR-189) en lugar de 200 sin procesar: un aviso legítimo con firma rota que recibe 401 se reintenta y queda visible; un 200 lo perdería en silencio.
+4. **Se suman vectores fijos** en `tests/unit/mpSignature.test.ts` ("vectores fijos de x-signature (SEC-31)"): un pago (`data.id` numérico, `ts` en segundos) y una order (`data.id` alfanumérico en mayúsculas → minúsculas, `ts` en ms), con el `v1` calculado fuera del repo con `openssl dgst -sha256 -hmac`, más la matriz ok / bad / missing × `report` / `enforce` / `off` y el caso sin secreto. Si alguien cambia cómo se arma el manifest, se rompen aunque el código y la referencia cambien juntos.
+
+### Riesgos y deuda
+
+- Sigue pendiente lo de ADR-189: confirmar en producción que la migración `20270125100000_sec60_mp_webhook_signature` está aplicada, `mp_webhook` / `mp_orders_webhook` desplegadas con SEC-60 y `webhook_secret` cargado; después mirar `webhook_events` unos días antes de pasar a `enforce` (decisión humana).
+- Negocios con token manual: sin verificación de firma aun en `enforce` (defensa: re-lectura en MP con su token).
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm vitest run tests/unit/mpSignature.test.ts tests/unit/mpWebhooks.test.ts`, `pnpm lint`, CI.

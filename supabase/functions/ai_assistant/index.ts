@@ -74,6 +74,7 @@ import {
   scopeResult,
   validateQuery,
 } from "../_shared/aiQuery.ts";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -1233,7 +1234,7 @@ Deno.serve(async (req: Request) => {
         .select("secrets")
         .eq("key", "ai_config")
         .maybeSingle();
-      const cfg = (cfgRow?.secrets ?? {}) as Record<string, string>;
+      const cfg = ((await openRowSecrets(cfgRow)) ?? {}) as Record<string, string>;
       const { provider, model, apiKey } = resolveProviderConfig(cfg);
       if (!apiKey) {
         return json({
@@ -1321,7 +1322,7 @@ Deno.serve(async (req: Request) => {
       .select("secrets")
       .eq("key", "ai_config")
       .maybeSingle();
-    const cfg = (cfgRow?.secrets ?? {}) as Record<string, string>;
+    const cfg = ((await openRowSecrets(cfgRow)) ?? {}) as Record<string, string>;
     const betaEmail = (cfg.beta_owner_email ?? "").trim().toLowerCase();
     // Toggle "Asistente IA activo" (ai_config.active). undefined o "true" →
     // comportamiento normal; "false" explícito → el asistente NO responde a

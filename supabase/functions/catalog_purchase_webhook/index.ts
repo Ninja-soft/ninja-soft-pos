@@ -16,6 +16,7 @@
 import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
 import { checkHookToken } from "../_shared/hookToken.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const APPROVED = new Set(["approved", "authorized"]);
 const REJECTED = new Set(["rejected", "cancelled", "refunded", "charged_back"]);
@@ -88,7 +89,7 @@ Deno.serve(async (req: Request) => {
       .select("secrets")
       .eq("key", "mercadopago")
       .maybeSingle();
-    const accessToken = (plat?.secrets as { access_token?: string } | null)
+    const accessToken = ((await openRowSecrets(plat)) as { access_token?: string } | null)
       ?.access_token;
     if (!accessToken) return ok();
 

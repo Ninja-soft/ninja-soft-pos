@@ -32,6 +32,7 @@ import {
   parseResendDomain,
 } from "../_shared/billing/emailAddon.ts";
 import { platformResendKey, resendSend } from "../_shared/ninjaEmail.ts";
+import { sealSecret } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -144,7 +145,8 @@ Deno.serve(async (req: Request) => {
         await audit("email_addon_key_rejected", { source: action === "save_key" ? "own" : "system", error: t.error });
         return json({ error: t.error, detail: t.detail }, 400);
       }
-      const secrets = action === "save_key" ? { api_key: key } : { use_system_key: true };
+      // SEC-35: la api_key va sellada si hay SECRETS_ENC_KEY (ADR-206).
+      const secrets = action === "save_key" ? { api_key: await sealSecret(key) } : { use_system_key: true };
       const { error: upErr } = await admin
         .from("platform_secrets")
         .upsert({ key: "email_addon", secrets }, { onConflict: "key" });

@@ -29,6 +29,7 @@ import {
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
 import { validateMlAppField, type MlAppField, type MlPlatformSecrets } from "../_shared/mercadolibre/config.ts";
 import { mlAppStats, mlAppStatusExtras, testMlApp } from "./mlApp.ts";
+import { openRowSecrets, sealSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -141,7 +142,8 @@ Deno.serve(async (req: Request) => {
       .select("secrets, updated_at")
       .eq("key", key)
       .maybeSingle();
-    const secrets = (data?.secrets ?? {}) as Record<string, unknown>;
+    // SEC-35: se abre antes de armar las pistas (secretHint) y el ambiente.
+    const secrets = ((await openRowSecrets(data)) ?? {}) as Record<string, unknown>;
     const status: Record<string, unknown> = { updated_at: data?.updated_at ?? null };
     const hints: Record<string, string | null> = {};
     for (const k of allowed) {
@@ -153,7 +155,7 @@ Deno.serve(async (req: Request) => {
     }
     if (key === "ml_app") {
       status.hints = hints;
-      Object.assign(status, mlAppStatusExtras(data?.secrets as MlPlatformSecrets, Deno.env.toObject()));
+      Object.assign(status, mlAppStatusExtras(secrets as MlPlatformSecrets, Deno.env.toObject()));
     }
     if (key === "mercadopago") {
       status.hints = hints;
@@ -174,7 +176,7 @@ Deno.serve(async (req: Request) => {
   // App de Mercado Libre: probar la config efectiva (la guardada o la de Edge).
   if (key === "ml_app" && b.action === "test") {
     const { data } = await admin.from("platform_secrets").select("secrets").eq("key", key).maybeSingle();
-    const result = await testMlApp(data?.secrets as MlPlatformSecrets, Deno.env.toObject());
+    const result = await testMlApp((await openRowSecrets(data)) as MlPlatformSecrets, Deno.env.toObject());
     await admin.from("audit_logs").insert({
       tenant_id: null,
       actor_user_id: user.id,
@@ -209,7 +211,7 @@ Deno.serve(async (req: Request) => {
       .select("secrets")
       .eq("key", key)
       .maybeSingle();
-    const token = (data?.secrets as { access_token?: string } | null)?.access_token;
+    const token = ((await openRowSecrets(data)) as { access_token?: string } | null)?.access_token;
     if (!token) return json({ ok: false, error: "no_access_token" });
     let result: Record<string, unknown>;
     try {
@@ -321,11 +323,16 @@ Deno.serve(async (req: Request) => {
     .select("secrets")
     .eq("key", key)
     .maybeSingle();
-  const merged = { ...((cur?.secrets as Record<string, unknown>) ?? {}), ...patch };
+  const merged = { ...((await openRowSecrets(cur)) ?? {}), ...patch };
+  // SEC-35 (ADR-206): con SECRETS_ENC_KEY se sellan las claves sensibles
+  // (client_secret, access_token, webhook_secret, *api_key); sin la clave, en
+  // claro como siempre. Lo que lee la base de ai_config (avatar, precio,
+  // trial, tope de imágenes, beta_owner_email) no es sensible y queda en claro.
+  const stored = await sealSecrets(merged);
 
   const up = await admin
     .from("platform_secrets")
-    .upsert({ key, secrets: merged }, { onConflict: "key" });
+    .upsert({ key, secrets: stored }, { onConflict: "key" });
   if (up.error) return json({ error: "save_failed", detail: up.error.message }, 500);
 
   await admin.from("audit_logs").insert({

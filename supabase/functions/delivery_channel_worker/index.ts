@@ -36,6 +36,7 @@ import {
 import type { ChannelProvider, ExternalStatus, NormalizedOrder, SimStore } from "../_shared/deliveryChannels/types.ts";
 import {
   contextFromRow,
+  openContextRow,
   reconcileEvents,
   runOutboxAction,
   type OutboxRow,
@@ -86,7 +87,7 @@ function simStoreFor(admin: SupabaseClient, connectionId: string): SimStore {
 async function loadContext(admin: SupabaseClient, connectionId: string) {
   const { data, error } = await admin.rpc("delivery_channel_webhook_context", { p_connection: connectionId });
   if (error || !data) return null;
-  const row = data as WebhookContextRow;
+  const row = await openContextRow(data as WebhookContextRow);
   return { row, ctx: contextFromRow(row, { simStore: simStoreFor(admin, connectionId) }) };
 }
 

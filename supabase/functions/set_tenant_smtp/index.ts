@@ -15,6 +15,7 @@ import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAu
 import nodemailer from "npm:nodemailer@6.9.16";
 import { NinjaEmailError, sendViaNinja } from "../_shared/ninjaEmail.ts";
 import { addonUsable } from "../_shared/billing/mpAmount.ts";
+import { openSecrets, sealSecret } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -193,8 +194,10 @@ Deno.serve(async (req: Request) => {
   // password). NUNCA se devuelve al frontend: se guarda y se olvida.
   const resendKey = typeof b.resend_api_key === "string" ? b.resend_api_key.trim() : "";
   const row: Record<string, unknown> = { ...patch };
-  if (pwd) row.password = pwd;
-  if (resendKey) row.resend_api_key = resendKey;
+  // SEC-35 (ADR-206): sellados si hay SECRETS_ENC_KEY; si no, en claro. La
+  // base sólo mira si resend_api_key / host están vacíos.
+  if (pwd) row.password = await sealSecret(pwd);
+  if (resendKey) row.resend_api_key = await sealSecret(resendKey);
 
   const { error: upErr } = await admin
     .from("tenant_email_smtp")
@@ -214,11 +217,12 @@ Deno.serve(async (req: Request) => {
   // (incluyendo el password retenido si no se reenvió). La config queda guardada
   // pase o no pase el test.
   if (b.test === true) {
-    const { data: cfg } = await admin
+    const { data: cfgRaw } = await admin
       .from("tenant_email_smtp")
       .select("*")
       .eq("tenant_id", tenantId)
       .maybeSingle();
+    const cfg = await openSecrets(cfgRaw);
     const cfgProvider = String(cfg?.provider ?? "smtp");
     // Requisito mínimo por proveedor: Resend (api_key+from), SMTP (host+from).
     const incomplete =

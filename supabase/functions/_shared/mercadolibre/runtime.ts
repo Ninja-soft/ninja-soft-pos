@@ -18,6 +18,7 @@ import {
 import { MlApiError, createMlClient, type FetchLike, type MlClient, type MlFamily } from "./client.ts";
 import { expiresAtFrom, getAccessToken, refreshTokenCall, type TokenDeps, type TokenRow } from "./oauth.ts";
 import type { Rpc } from "./worker.ts";
+import { openRowSecrets, openSecret, sealSecret } from "../secretBox.ts";
 
 export const fetcher: FetchLike = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(25_000) });
 
@@ -35,7 +36,8 @@ export async function readMlPlatformSecrets(admin: SupabaseClient): Promise<MlPl
     console.warn(JSON.stringify({ fn: "ml_config", warn: "platform_secrets_read_failed" }));
     throw new Error("platform_secrets_read_failed");
   }
-  return (data?.secrets ?? null) as MlPlatformSecrets;
+  // SEC-35: client_secret puede venir sellado (ADR-206).
+  return (await openRowSecrets(data)) as MlPlatformSecrets;
 }
 
 /**
@@ -64,20 +66,27 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function tokenDeps(admin: SupabaseClient, cfg: MlAppConfig): TokenDeps {
   const rpc = rpcOf(admin);
-  const first = (d: unknown): TokenRow | null => {
-    const row = Array.isArray(d) ? d[0] : d;
-    return row && (row as TokenRow).access_token ? (row as TokenRow) : null;
+  // SEC-35 (ADR-206): ml_tokens guarda los tokens en claro (heredado) o
+  // sellados; la base no los usa, sólo los devuelve.
+  const first = async (d: unknown): Promise<TokenRow | null> => {
+    const row = (Array.isArray(d) ? d[0] : d) as TokenRow | null | undefined;
+    if (!row || !row.access_token) return null;
+    return {
+      ...row,
+      access_token: await openSecret(row.access_token),
+      refresh_token: (await openSecret(row.refresh_token)) ?? null,
+    };
   };
   return {
-    read: async (id) => first(await rpc("ml_token_get", { p_account: id })),
-    tryLock: async (id, lock, secs) => first(await rpc("ml_token_lock", { p_account: id, p_lock: lock, p_seconds: secs })),
+    read: async (id) => await first(await rpc("ml_token_get", { p_account: id })),
+    tryLock: async (id, lock, secs) => await first(await rpc("ml_token_lock", { p_account: id, p_lock: lock, p_seconds: secs })),
     release: async (id, lock) => void (await rpc("ml_token_release", { p_account: id, p_lock: lock })),
     save: async (id, lock, tok) =>
       void (await rpc("ml_token_save", {
         p_account: id,
         p_lock: lock,
-        p_access: tok.access_token,
-        p_refresh: tok.refresh_token ?? null,
+        p_access: await sealSecret(tok.access_token),
+        p_refresh: (await sealSecret(tok.refresh_token)) ?? null,
         p_expires_at: expiresAtFrom(tok.expires_in),
         p_scope: tok.scope ?? null,
       })),

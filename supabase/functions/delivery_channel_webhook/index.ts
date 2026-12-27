@@ -21,7 +21,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { BodyTooLargeError, clientIp, createIpLimiter, readTextLimited } from "../_shared/requestGuard.ts";
 import { getAdapter } from "../_shared/deliveryChannels/registry.ts";
 import { NotImplementedError } from "../_shared/deliveryChannels/types.ts";
-import { contextFromRow, type WebhookContextRow } from "../_shared/deliveryChannels/worker.ts";
+import { contextFromRow, openContextRow, type WebhookContextRow } from "../_shared/deliveryChannels/worker.ts";
 import { SIM_SIGNATURE_HEADER } from "../_shared/deliveryChannels/simulator.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,7 +55,7 @@ Deno.serve(async (req: Request) => {
     console.error(JSON.stringify({ fn: "delivery_channel_webhook", stage: "context", error: ctxErr.message }));
     return json({ error: "unavailable" }, 500);
   }
-  const ctxRow = row as WebhookContextRow | null;
+  const ctxRow = await openContextRow(row as WebhookContextRow | null);
   if (!ctxRow) return json({ error: "not_found" }, 404);
 
   const adapter = getAdapter(ctxRow.provider);

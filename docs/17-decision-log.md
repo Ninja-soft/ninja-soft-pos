@@ -7497,6 +7497,85 @@ De las RPC que anon ejecuta a propósito (`supabase/security/anon-allowlist.json
 
 ---
 
+## ADR-206: Cifrado de secretos en reposo (SEC-35)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar; sin clave cargada no cambia nada) · helper `supabase/functions/_shared/secretBox.ts` · **Hito:** F2 (seguridad) · Siguen: SEC-36 (generar y cargar la clave, humano), SEC-37 (backfill), SEC-38 (secretos que lee SQL)
+
+### Contexto
+
+Varias columnas guardan credenciales de terceros en texto plano: `payment_secrets.secrets` (tokens OAuth y manuales de Mercado Pago, claves de Getnet, Payway, Clover, Nave, MODO, Ualá Bis, Viumi, Talo, dLocal Go, GO Cuotas, Directo…), `platform_secrets.secrets` (app de Mercado Pago y de Mercado Libre, API keys de IA, Resend del complemento de email), `ml_tokens` (tokens de cada cuenta de Mercado Libre), `tenant_email_smtp` (password SMTP y API key de Resend del negocio), `shipping_secrets.secrets` (usuario, clave y API key de las logísticas), `nubceo_credentials` y `delivery_channel_secrets`, además de los secretos del PIN autenticador (`supervisor_pin_methods.rotating_secret` / `totp_secret`, `bytea` en claro). RLS los deja sólo para `service_role`, pero un volcado de la base, un backup filtrado o una lectura con `service_role` fuera de lugar los expone enteros. El precedente es `ARCA_KEY_ENC` (ADR-072): AES-256-GCM con una clave de 32 bytes que vive en los secrets de Edge, nunca en la base. `supabase_vault` está instalado y sin uso.
+
+### Decisión
+
+**1. Sobre: AES-256-GCM con prefijo versionado.** Cada valor sellado es `enc:v1:<iv_b64url>:<ct_b64url>`: IV aleatorio de 12 bytes por valor y `ct` = cifrado || tag de 16 bytes (lo que devuelve WebCrypto), en base64url sin padding. WebCrypto puro (Deno y Node, sin dependencias). El prefijo permite rotar de algoritmo o de clave con un `v2` sin ambigüedad. En v1 **no hay AAD**: el valor no queda atado a su fila (ver riesgos).
+
+**2. Secretos que sólo lee una Edge: clave `SECRETS_ENC_KEY`.** 32 bytes en base64 en los secrets de Edge (`openssl rand -base64 32`), distinta de `ARCA_KEY_ENC`. API de `_shared/secretBox.ts`:
+
+- `seal(plain, key)`, `open(value, key)`, `isSealed(v)`; `open` **acepta texto plano heredado**: si no empieza con `enc:v1:` lo devuelve tal cual.
+- Errores `SecretBoxError` con código y sin el valor: `missing_key` (hay un valor sellado y falta la clave), `decrypt_failed` (clave errónea o dato alterado), `invalid_format` (prefijo `enc:v1:` con partes rotas), `invalid_key` (la clave no son 32 bytes). Un valor sellado que no abre **lanza**: nunca se usa el texto sellado como si fuera el secreto.
+- Caja del isolate `secretBox()` (memo por isolate, lee `SECRETS_ENC_KEY`) y atajos `sealSecret` / `openSecret` / `sealSecrets` / `openSecrets` / `openRowSecrets`. **Sin la clave los escritores guardan en claro, como siempre, y avisan una vez por isolate** (`console.warn` `secrets_enc_key_missing`). Ésa es la aceptación de SEC-35: sin clave, ningún cambio de comportamiento.
+
+**3. Secretos JSON (jsonb): se sella cada valor, no el objeto.** `sealFields` sella los valores string no vacíos de primer nivel cuyas claves son sensibles (`token`, `secret`, `password`, `passwd`, `api_key`/`apikey`, `private_key`, `*_pass`, `pin`); `openFields` abre cualquier valor `enc:v1:` de primer nivel, sea cual sea la clave. `shipping_secrets` usa `scope: "all"` (todo lo que guarda es secreto). Se descartó sellar el JSON entero como un string porque la base y la UI leen el objeto:
+
+- `secrets ->> 'access_token' <> ''` (onboarding, activación, comprobantes: sólo si está vacío; sellado sigue siendo no vacío) y `length(platform_secrets.mercadopago.access_token) > 10`;
+- `jsonb_object_keys(ps.secrets)` en `payment_secret_scopes`;
+- búsqueda por `secrets->>merchant_id` (`clover_webhook`) y `secrets->>mp_user_id` (disputas de MP), y `secrets ->> 'device_serials'` / `'point_pos_ids'` en `terminales_cobro`;
+- campos públicos de `ai_config` que lee SQL (`beta_owner_email`, avatares, `addon_price_ars`, `addon_trial_days`, `image_daily_limit`) y los que la UI recibe en claro (`client_id`, `public_key`, `redirect_uri`, `environment`);
+- los merges parciales (`{...prev, ...patch}`, el `test_access_token` de MP, el merge de `set_payment_secret`): el lector abre, se mezcla en claro y el escritor vuelve a sellar (con IV nuevo).
+
+Ninguno de esos campos públicos coincide con el patrón sensible, así que quedan en claro; los sensibles que mira SQL sólo se miran por "vacío / no vacío". Un objeto puede quedar mezclado (claro heredado + sellado): se lee igual.
+
+**4. Lectores y escritores adaptados (Edges).** Leen siempre los dos formatos; escriben sellado sólo si hay clave.
+
+| Dato | Escritor (sella con clave) | Lectores (abren) |
+|---|---|---|
+| `payment_secrets` | `_shared/paymentSecrets.ts` `saveProviderSecret` / `updateSecretRow` (los usan `set_payment_secret`, `mp_oauth_callback`, el refresh de MP en `mpAuth.ts` y de Clover) | `loadProviderSecret` (todas las Edges de cobro) y la relectura directa de `forcedRefreshGate` en `mpAuth.ts` |
+| `platform_secrets` `mercadopago` / `ai_config` / `ml_app` | `set_platform_secret` | `mpAuth.ts` (refresh OAuth), `mpSubscriptionSync.ts`, `mpWebhookSignature.ts`, `mercadolibre/runtime.ts`, `ai_assistant`, `ai_cover_image`, `purchase_invoice_ocr`, `catalog_purchase_checkout`, `catalog_purchase_webhook`, `mp_billing_webhook`, `mp_oauth_callback`, `mp_subscription_checkout`, `mp_subscription_manage`, `mp_subscription_pause`, `platform_mp_reconcile`, `staff_payouts`, `set_platform_secret` (estado enmascarado: las pistas se calculan sobre el valor abierto) |
+| `platform_secrets` `email_addon` | `email_addon_admin` | `_shared/ninjaEmail.ts` |
+| `ml_tokens` | `ml_oauth_callback` (`ml_account_upsert`) y `mercadolibre/runtime.ts` (`ml_token_save`) | `mercadolibre/runtime.ts` (`ml_token_get` / `ml_token_lock`) |
+| `tenant_email_smtp.password` / `resend_api_key` | `set_tenant_smtp` | `set_tenant_smtp` (prueba), `send_receipt_email`, `send_quote_email`, `account_reminders`, `alerts_email` |
+| `shipping_secrets` | `shipping` (todo el objeto, `scope: "all"`) | `shipping` |
+| `nubceo_credentials.api_key` / `api_secret` | **no se sella** (ver 5) | `nubceo_sync` |
+| `delivery_channel_secrets` | **no se sella** (ver 5) | `delivery_channel_webhook`, `delivery_channel_worker` (`openContextRow`) |
+
+`geo/*` no guarda secretos (verificado). `mp_oauth_start` lee sólo `client_id` y `redirect_uri` (no se sellan): no cambia.
+
+**5. Lo que NO se sella en escritura (y por qué).**
+
+- **`platform_secrets.internal_cron`** (`token`, `apikey`): lo leen en claro los comandos de `pg_cron` (`X-Cron-Secret` y el anon key de cada job). `set_platform_secret` no la escribe (no está en `ALLOWED_KEYS`). Queda en claro; sus lectores de Edge no cambian.
+- **`nubceo_credentials`**: la escribe la RPC `nubceo_credentials_set` (SQL, llamada desde el front) y la RPC de estado devuelve `right(api_key, 4)` como pista. Ninguna Edge escribe: el lector ya abre los dos formatos, pero sellar exige mover la escritura a una Edge o hacerlo en SQL (SEC-38). `api_key` debe quedar en claro mientras SQL arme la pista.
+- **`delivery_channel_secrets`**: `webhook_secret` lo genera SQL (`gen_random_bytes` en `delivery_channel_connect`) y `credentials` lo escribe `delivery_channel_set_credentials` (SQL). Las Edges ya abren los dos formatos; sellar queda para SEC-37/38 (backfill desde una Edge o SQL con clave).
+- **`email_providers.api_key` / password** (proveedores del email del sistema): fuera del alcance de SEC-35; `get_email_providers` sólo mira si está vacía, así que es candidata para la misma caja en un PR aparte (`set_email_providers`, `_shared/mailer.ts`, `process_pending_emails`, `email_addon_admin`, `ninjaEmail.ts`).
+- **No hay RPC que lea un valor sensible de `payment_secrets`**: las lecturas SQL son `access_token` vacío / no vacío, `jsonb_object_keys`, `device_serials` y `point_pos_ids` (no sensibles). Por eso `payment_secrets` sí se sella.
+
+**6. Secretos que lee SQL (TOTP y rotativo del supervisor): diseño para SEC-38, sin implementar.** `supervisor_authorize`, `supervisor_rotating_code` y `supervisor_totp_confirm` calculan el HMAC **dentro de Postgres**, así que la clave no puede vivir sólo en la Edge.
+
+- Clave maestra en `vault.secrets` (`select vault.create_secret(encode(gen_random_bytes(32), 'base64'), 'supervisor_pin_kek')`), leída sólo desde funciones `SECURITY DEFINER` con `search_path` fijo vía `vault.decrypted_secrets`; `revoke` de `vault.decrypted_secrets` y de las funciones helper a `anon` / `authenticated`.
+- Helpers `_pin_seal(bytea) returns bytea` y `_pin_open(bytea) returns bytea` con `pgcrypto` (`pgp_sym_encrypt_bytea` / `pgp_sym_decrypt_bytea` con `cipher-algo=aes256`, o `encrypt_iv` AES-CBC + HMAC si se quiere formato propio), versión en un byte inicial para rotar.
+- `rotating_secret`, `totp_secret` y `totp_pending_secret` pasan a guardar el sobre; las RPC que hoy leen el `bytea` lo abren en memoria y nunca lo devuelven (el QR `otpauth://` se arma una sola vez en `supervisor_totp_begin`). Migración con backfill en la misma transacción.
+- Riesgo asumido: quien tenga `service_role` o superusuario puede leer `vault.decrypted_secrets`; protege contra volcados y backups, no contra un rol de servidor comprometido.
+
+### Alternativas descartadas
+
+- **Sellar el JSON entero como string:** rompe las lecturas SQL y los merges de la tabla del punto 3.
+- **`supabase_vault` para todo:** obliga a pasar por SQL cada lectura de Edge y deja la clave dentro de la base que se quiere proteger; se reserva para lo que ya calcula SQL (punto 6).
+- **Reusar `ARCA_KEY_ENC`:** mezcla dominios; rotar una obliga a recifrar lo otro.
+- **AAD con tabla y fila (como ARCA):** ata el valor a su fila, pero complica el backfill y los merges (cada escritor tendría que saber su id antes de insertar). Se deja para un `v2` si hace falta.
+- **Fallar si falta la clave:** rompería todo en producción antes de SEC-36; la aceptación pide cero cambio sin clave.
+
+### Riesgos y deuda
+
+- **Perder `SECRETS_ENC_KEY` = perder lo sellado** (habría que reconectar MP, ML, SMTP, logísticas…). La clave se guarda también fuera de Supabase (gestor de contraseñas del dueño de la cuenta) antes del backfill.
+- Con la clave cargada, **toda Edge que lea datos sellados tiene que estar redeployada con esta versión**; una Edge vieja leería `enc:v1:` como si fuera el token (401 del proveedor). Por eso el orden es: deploy de todas las Edges de la lista → cargar la clave (SEC-36) → backfill (SEC-37).
+- Sin AAD: con acceso de escritura a la base se puede copiar un valor sellado de una fila a otra. Quien tiene eso ya puede mucho más.
+- Rotación de clave: hoy no hay `kid`. Rotar = `v2` o un backfill que abre con la vieja y sella con la nueva (dos claves en la Edge durante la ventana).
+- El guard (`tests/unit/secretBox.test.ts`) mira por archivo: si un archivo lee una tabla sellada, tiene que llamar a algún `open*` (o `loadProviderSecret`). No verifica que cada lectura concreta pase por él; una lectura nueva en un archivo que ya abre otra cosa no se detecta.
+- El patrón de claves sensibles es por nombre: una clave nueva con un nombre raro (p. ej. `clave`) quedaría en claro. Se agrega al patrón cuando aparezca.
+
+### Verificación
+
+`pnpm vitest run tests/unit/secretBox.test.ts` (vectores fijos calculados con `node:crypto` `createCipheriv('aes-256-gcm')`, ida y vuelta, texto plano heredado, clave errónea, dato alterado, prefijos inválidos, objetos jsonb, caja con y sin clave, `payment_secrets` de punta a punta y guard de lectores), los tests existentes de `paymentSecrets`, `mpWebhooks`, `mpSignature`, `deliveryChannels`, `emailAddon` y `edgeAudit`, `deno check` de las Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.
+
 ## ADR-207: Ancla diaria de la cabeza de la cadena de auditoría fuera de la base (SEC-40)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar) · Migración `20270201200000_sec40_audit_anchors` · Edge `audit_anchor` · helper `_shared/auditAnchor.ts` · **Base:** ADR-083 §6 (cadena por negocio, `audit_chain_heads`, `audit_chain_seal`, `audit_chain_verify`), ADR-052 (`internal_scope`), ADR-204 (`writeEdgeAudit`)

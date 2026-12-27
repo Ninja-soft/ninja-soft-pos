@@ -18,6 +18,7 @@ import { MlApiError, createMlClient } from "../_shared/mercadolibre/client.ts";
 import { exchangeCode, expiresAtFrom } from "../_shared/mercadolibre/oauth.ts";
 import type { MlUser } from "../_shared/mercadolibre/types.ts";
 import { adminClient, cors, fetcher, json, mlConfig } from "../_shared/mercadolibre/runtime.ts";
+import { sealSecret } from "../_shared/secretBox.ts";
 
 // SEC-32 (ADR-200): límite por IP (en memoria por isolate) → 429.
 const limiter = createIpLimiter(IP_LIMITS.oauthCallback, IP_LIMIT_WINDOW_MS);
@@ -94,8 +95,9 @@ Deno.serve(async (req: Request) => {
       nickname: me.nickname,
       site_id: me.site_id,
       tags: me.tags ?? [],
-      access_token: tok.access_token,
-      refresh_token: tok.refresh_token ?? null,
+      // SEC-35: sellados si hay SECRETS_ENC_KEY (ADR-206).
+      access_token: await sealSecret(tok.access_token),
+      refresh_token: (await sealSecret(tok.refresh_token)) ?? null,
       expires_at: expiresAtFrom(tok.expires_in),
       scope: tok.scope ?? null,
     },

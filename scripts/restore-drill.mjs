@@ -218,8 +218,8 @@ select 'grant:' || grantee || ':' || table_schema || '.' || table_name || ':' ||
   from information_schema.role_table_grants
  where table_schema not in (${skipList}) and grantee in ('anon', 'authenticated', 'service_role', 'PUBLIC')
 union all
-select 'view:' || schemaname || '.' || viewname || '|' || ${b64("definition")}
-  from pg_views where schemaname not in (${skipList})
+select 'view:' || v.schemaname || '.' || v.viewname || '|' || ${b64(`(select string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' order by a.attnum) from pg_attribute a where a.attrelid = (quote_ident(v.schemaname) || '.' || quote_ident(v.viewname))::regclass and a.attnum > 0 and not a.attisdropped) || E'\\n' || v.definition`)}
+  from pg_views v where v.schemaname not in (${skipList})
 union all
 select 'extension:' || extname || '|' || extversion from pg_extension where extname <> 'pg_cron';
 `;
@@ -242,6 +242,15 @@ export function schemaKinds(rows) {
  */
 export function normalizeDef(kind, def) {
   if (!["constraint", "trigger", "view", "policy"].includes(kind)) return def;
+  // En las vistas, Postgres también agrega o saca alias `AS x` en las ramas de
+  // un UNION; los nombres y tipos de columna de la vista van en la primera
+  // línea de la definición y se comparan tal cual.
+  if (kind === "view") {
+    const nl = def.indexOf("\n");
+    const cols = nl < 0 ? def : def.slice(0, nl);
+    const body = nl < 0 ? "" : def.slice(nl + 1);
+    return `${cols}\n${body.replace(/\s+AS\s+"?[A-Za-z_][\w$]*"?/g, "").replace(/[()\s]+/g, "")}`;
+  }
   return def.replace(/[()\s]+/g, "");
 }
 

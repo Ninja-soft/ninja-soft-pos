@@ -8251,6 +8251,44 @@ Los specs con sesión (`smoke-piloto`, `pos`, `ventas`, `devoluciones`, `compras
 ### Rollback
 
 Borrar los jobs `e2e-changes` y `e2e-full` de `ci.yml`. El plan `qa_e2e_full` sólo existe en bases locales (`pnpm db:reset` lo borra).
+
+## ADR-227: Simulacro de backup y restore en CI contra el Supabase local (OPS-29)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-098 (procedimiento de backup y restore), ADR-218 (seed demo), ADR-208 (crons de prod desprogramados en bases de CI)
+
+### Contexto
+
+`docs/security-reviews/disaster-recovery.md` §Backup y restore tenía el procedimiento escrito pero "**Todavía no se ejecutó**", y el roadmap F1.5 lo pedía probado en un entorno descartable. Esta máquina no tiene Docker; CI sí. El repo es público: el simulacro no puede usar un dump ni credenciales de producción.
+
+### Decisión
+
+1. **Workflow `.github/workflows/restore-drill.yml`**, aparte de `ci.yml`: corre el día 3 de cada mes, a mano (`workflow_dispatch`) y en los PR que tocan el simulacro, el seed demo, `deploy-check`, `scripts/db/` o `supabase/config.toml`. No en cada PR: suma un stack de Supabase (~4-5 min) y lo que verifica (que un dump vuelva igual) cambia poco entre PRs. Pasos: `supabase start` (CLI 2.122.0 fijada, sin studio / imgproxy / edge-runtime / logflare / vector / postgres-meta) → `scripts/db/unschedule-prod-crons.mjs` (ADR-208) → `scripts/seed-demo.mjs` → `scripts/restore-drill.mjs`. Resultado en `$GITHUB_STEP_SUMMARY` y en el artefacto `restore-drill` (90 días).
+2. **`scripts/restore-drill.mjs`**, sólo por `docker exec` al contenedor `supabase_db_<project_id>` del daemon local (rechaza `DOCKER_HOST` remoto o un `DOCKER_CONTEXT` que no sea `default`; no acepta URLs): `pg_dump -Fc` de la base `postgres` → `create database restore_drill` (template0, misma codificación y collation) → `pg_restore` **conservando los dueños** (los roles existen en el mismo cluster: así `SECURITY DEFINER`, dueños de tabla y RLS quedan como en el origen; la tarjeta decía `--no-owner`, que en el mismo cluster dejaría todo a nombre de `supabase_admin`).
+3. **Qué verifica, origen contra restaurada** (falla con cualquier diferencia):
+   - errores de `pg_restore`: sólo se aceptan los de `pg_cron` (la extensión sólo se puede crear en la base `postgres`, la de `cron.database_name`);
+   - los conteos de la doc (tenants, sales, payments, cash_shifts, stock_movements, audit_logs, con su máximo de fecha);
+   - **conteo y md5 del contenido de todas las tablas** salvo `cron.*` y las tablas propias de extensiones que no se marcan para el dump (`net._http_response`: cola de pg_net);
+   - **huella del esquema por objeto**: funciones (`SECURITY DEFINER`, ACL ordenada y definición), policies, triggers, índices, constraints, RLS activa / forzada por tabla, grants a `anon` / `authenticated` / `service_role` / `PUBLIC`, vistas y extensiones. Las expresiones (CHECK, WHEN, vistas, policies) se comparan sin paréntesis ni espacios: Postgres las guarda como árbol y al restaurar `(a AND b) AND c` vuelve como `a AND b AND c`;
+   - `supabase_migrations.schema_migrations` igual y `deploy-check --applied` sobre la restaurada con 0 pendientes y 0 errores;
+   - `audit_chain_verify` de cada negocio (`ok` y los mismos números en las dos bases);
+   - **RLS en acción**: con `set local role` y `request.jwt.claims`, la dueña demo, un usuario ajeno y anon cuentan filas de 8 tablas de negocio; las dos bases tienen que dar lo mismo, la dueña tiene que ver sus ventas y el ajeno y anon nada (anon recibe `permission denied` o 0).
+4. **Informativo, no falla:** las funciones de extensiones que difieren (Supabase pone `SECURITY DEFINER` a `net.http_get` / `net.http_post` después de instalar pg_net, y eso no viaja en el dump) y los `ALTER DATABASE … SET` de la base (sólo los nombres: `app.settings.jwt_secret` / `jwt_exp` en local), que tampoco viajan.
+5. **Datos sólo del seed** (decisión por defecto de la tarjeta). Primera corrida registrada en `docs/security-reviews/restore-2026-12-27.md`.
+
+**Alternativas descartadas.** Restaurar sobre la propia base `postgres` (con `db reset` o rename): corta Auth, REST y Storage del stack y no deja comparar contra el origen. Un segundo contenedor de Postgres: hay que replicar los roles y extensiones de la imagen de Supabase a mano. Correr el job en cada PR: duplica el tiempo de CI para algo que cambia poco. `pnpm test:rls` contra la restaurada: PostgREST apunta a `postgres`, no a `restore_drill`; la prueba de RLS se hace en SQL.
+
+### Riesgos residuales y seguimiento
+
+- **No es un restore de prod (OPS-30, humano):** no prueba PITR, la retención del plan, el tamaño real ni el tiempo con datos de prod; tampoco el `--no-owner --no-privileges` de un restore en un proyecto nuevo.
+- **Storage:** sólo viaja la metadata (`storage.objects`); los archivos no están en el dump.
+- **Vault / secretos:** `vault.secrets` vuelve cifrado con la clave del mismo servidor; en otro proyecto la clave es otra. `platform_secrets` / `payment_secrets` vuelven como estaban, pero en un restore real hay que recargar los secretos de las Edge (no están en la base) y los crons de `pg_cron` (los jobs quedan en `cron.job` de la base `postgres`).
+- **Configuración por base** (`ALTER DATABASE … SET`) y extensiones con estado propio no viajan: el simulacro las lista.
+- La normalización sin paréntesis no distinguiría `a OR b AND c` de `(a OR b) AND c`; un restore no produce ese cambio, pero un diff así no lo vería.
+
+### Rollback
+
+Borrar `.github/workflows/restore-drill.yml` y `scripts/restore-drill.mjs` (con su test). No toca la base ni el resto de CI.
+
 ---
 
 ## ADR-228: Retención de 14 días de `cron.job_run_details` en lotes nocturnos (OPS-33)

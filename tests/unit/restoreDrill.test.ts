@@ -61,6 +61,10 @@ describe("restore-drill (OPS-29)", () => {
     expect(normalizeDef("constraint", src)).toBe(normalizeDef("constraint", dst));
     expect(normalizeDef("constraint", src)).not.toBe(normalizeDef("constraint", dst.replace(">= 1)))", ">= 2)))")));
     expect(normalizeDef("function", "f(a)")).toBe("f(a)");
+    const v1 = "id uuid, kind text\n SELECT s.id, 'sale'::text AS kind FROM s UNION ALL SELECT p.id, 'payment'::text FROM p";
+    const v2 = "id uuid, kind text\n SELECT s.id, 'sale'::text AS kind FROM s UNION ALL SELECT p.id, 'payment'::text AS text FROM p";
+    expect(normalizeDef("view", v1)).toBe(normalizeDef("view", v2));
+    expect(normalizeDef("view", v1)).not.toBe(normalizeDef("view", v1.replace("kind text", "tipo text")));
     expect(firstDifference("abcdef", "abcXef", 2)).toEqual({ at: 3, src: "bcde", dst: "bcXe" });
   });
 

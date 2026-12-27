@@ -186,7 +186,7 @@ select 'policies|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order
           from pg_policies where schemaname not in (${skipList})) s
 union all
 select 'triggers|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d), ''))
-  from (select t.tgrelid::regclass::text || '.' || t.tgname || '|' || t.tgenabled || '|' || pg_get_triggerdef(t.oid) d
+  from (select t.tgrelid::regclass::text || '.' || t.tgname || '|' || t.tgenabled::text || '|' || pg_get_triggerdef(t.oid) d
           from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
          where not t.tgisinternal and n.nspname not in (${skipList})) s
 union all

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Fixed
+
+- **Las bases de CI y dev ya no llaman a las Edge de producción; 503 si falla la lectura del secreto del cron (OPS-58 · ADR-208).** 20 migraciones de cron tienen la URL de prod fija, así que cada `supabase start` de CI le pegaba cada minuto a las Edge de prod con un `X-Cron-Secret` inválido. Nuevo `scripts/db/unschedule-prod-crons.mjs` (sólo contra el contenedor Docker local): desprograma los jobs `pg_cron` con `net.http_post` o el host de prod, vacía la cola de `pg_net` y falla si queda alguno; corre después de `supabase start` en CI (`rls` y canary) y en `pnpm db:start` / `db:reset`. `tests/unit/cronMigrationsLint.test.ts` prohíbe la URL de prod y JWT literales en migraciones posteriores a `20270201200000` (la URL va en `platform_secrets.internal_cron.url`). Nuevo `_shared/cronAuth.ts` (`verifyCronSecret`): un error al leer `platform_secrets` responde 503 `secret_lookup_failed` con `console.error` en vez de 403; lo usan `arca_wsfe`, `pending_charges_sync`, `delivery_channel_worker`, `process_pending_emails` (ahora con `safeEqual`) y `catalog_sync`. Sin migración. Redeploy de esas 5 Edges.
+
 ---
 
 ## [0.2.4] - 2026-12-27

@@ -343,19 +343,57 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
     expect(ran, "anon ejecutó sin error una RPC de escritura que no es pública por diseño").toEqual([]);
   });
 
-  it("table_order_voids tiene role_write_guard como delivery_order_voids (arreglo OPS-27)", () => {
+  it("table_order_voids tiene role_write_guard (operate, habilitado) como delivery_order_voids", () => {
     const out = execFileSync("psql", [DB_URL!, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-"], {
       encoding: "utf8",
-      input: `select c.relname from pg_trigger t join pg_class c on c.oid = t.tgrelid
+      input: `select c.relname || ':' || t.tgenabled || ':' || encode(t.tgargs, 'escape')
+                from pg_trigger t join pg_class c on c.oid = t.tgrelid
                where t.tgname = 'role_write_guard' and not t.tgisinternal
                  and c.relname in ('table_order_voids', 'delivery_order_voids') order by 1;`,
     });
-    expect(out.trim().split(/\r?\n/)).toEqual(["delivery_order_voids", "table_order_voids"]);
+    expect(out.trim().split(/\r?\n/)).toEqual(["delivery_order_voids:O:operate\\000", "table_order_voids:O:operate\\000"]);
+  });
+
+  it("viewer no marca impresa una anulación de comanda real; el dueño sí (arreglo OPS-27)", async () => {
+    const { data: table, error: tErr } = await ctx.admin
+      .from("dining_tables")
+      .insert({ tenant_id: ctx.tenant, label: `M-${STAMP}` })
+      .select("id")
+      .single();
+    if (tErr || !table) throw tErr ?? new Error("dining_table");
+    const { data: order, error: oErr } = await ctx.admin
+      .from("table_orders")
+      .insert({ tenant_id: ctx.tenant, table_id: table.id })
+      .select("id")
+      .single();
+    if (oErr || !order) throw oErr ?? new Error("table_order");
+    const { data: v, error: vErr } = await ctx.admin
+      .from("table_order_voids")
+      .insert({ tenant_id: ctx.tenant, order_id: order.id, item_id: randomUUID(), name: "Item", qty: 1, reason: "prueba OPS-27" })
+      .select("id")
+      .single();
+    if (vErr || !v) throw vErr ?? new Error("table_order_void");
+
+    const asViewer = await ctx.viewer.client.rpc("mark_comanda_void_printed" as never, { p_void_ids: [v.id] } as never);
+    expect(classify(asViewer as never).kind).toBe("denied");
+    const before = await ctx.admin.from("table_order_voids").select("printed_at").eq("id", v.id).single();
+    expect(before.data?.printed_at ?? null).toBeNull();
+
+    const asOwner = await ctx.owner.client.rpc("mark_comanda_void_printed" as never, { p_void_ids: [v.id] } as never);
+    expect(asOwner.error).toBeNull();
+    expect((asOwner.data as { marked: number }).marked).toBe(1);
   });
 
   it("ninguna llamada colgó", () => {
     const slow = [...ctx.viewerRes, ...ctx.ownerRes, ...ctx.anonRes].filter(([, o]) => o.kind === "timeout").map(([s, o]) => fmt(s, o));
     expect(slow).toEqual([]);
+  });
+});
+
+describe("OPS-27 · entorno", () => {
+  // En el job `rls` (con las keys locales) la matriz no se puede saltar en silencio.
+  it.runIf(Boolean(process.env.CI && URL_ && SERVICE))("con las keys locales de CI, la matriz corre (DB_URL local y psql)", () => {
+    expect({ dbUrlLocal: isLocal(DB_URL), psql: hasPsql }).toEqual({ dbUrlLocal: true, psql: true });
   });
 });
 

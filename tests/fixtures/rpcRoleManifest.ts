@@ -315,7 +315,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "logistics_settings_save(p jsonb)": { min: "cashier" },
   "margin_settings_save(p_min_margin_pct numeric, p_notify boolean)": { min: "cashier" },
   "mark_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
-  "mark_comanda_void_printed(p_void_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
+  "mark_comanda_void_printed(p_void_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con una anulación real la corta role_write_guard (probado en el test de arreglo de OPS-27)." },
   "mark_delivery_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
   "mark_pending_charge_shared(p_id uuid, p_via text, p_to text)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta invalid_channel antes del guard de rol; falta probarla con una entidad real." },
   "mark_waitlist_notice_sent(p_notice_id uuid)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta notice_not_found antes del guard de rol; falta probarla con una entidad real." },

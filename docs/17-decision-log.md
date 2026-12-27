@@ -8020,3 +8020,37 @@ F1.5 pedía un seed demo reproducible para ventas, productos, clientes y caja. `
 ### Rollback
 
 Borrar `supabase/seed-demo.sql`, `scripts/seed-demo.mjs`, el script `db:seed:demo` y los tests. En una base local, `pnpm db:reset` lo elimina.
+
+## ADR-218: Matriz automática de RPC de escritura × rol (OPS-27)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270202210000_ops27_table_order_voids_role_guard.sql` · **Base:** ADR-071 (viewer no escribe nunca), ADR-138 (capacidades), SEC-13/SEC-15 (anon allowlist y lint), SEC-49 (barrido de superficie)
+
+### Contexto
+
+`roles.test.ts`, `rls-permisos-capacidades.test.ts` y `rls-roles-personalizados.test.ts` prueban a mano unas 27 áreas. Nada detectaba una RPC **nueva** de escritura que un usuario de solo lectura pudiera ejecutar: hay 573 funciones de `public` VOLATILE que `authenticated` puede ejecutar (567 SECURITY DEFINER).
+
+### Decisión
+
+1. **Manifiesto** `tests/fixtures/rpcRoleManifest.ts`: cada RPC VOLATILE de `authenticated` (firma exacta, igual que `grants.expected.json`) con su rol mínimo: `internal` (113), `owner` (35), `manager` (75), `cashier` (330), `member` (12, cualquier miembro: preferencias, tours, puestas al día perezosas, guards de PIN y de medio de pago, con nota) o `token` (5, se autentican con su token / slug / nonce). Las 3 que no escriben van a `RPC_READ_ONLY` con motivo. La clasificación inicial salió de los guards de cada cuerpo y se corrigió con la corrida real.
+2. **Test** `tests/integration/rpc-matriz-roles.test.ts` (job `rls`, psql + Supabase local): lista el catálogo vivo (`pg_proc`, `provolatile = 'v'`, sin triggers ni extensiones, `has_function_privilege('authenticated', …)`) y falla si una RPC no está clasificada ("agregala al manifiesto", con la línea lista para pegar), si queda una entrada vieja, si **viewer** ejecuta sin error una RPC de `cashier` o más, si recibe un error de **datos** en vez de uno de **permiso** (42501, `forbidden*`, RLS…) sin marca, si el **dueño** de un negocio ejecuta una `internal`, si **anon** ejecuta con 2xx una VOLATILE que no está en `anon-allowlist.json`, o si una llamada cuelga. Los argumentos de relleno son del tipo justo (uuid del negocio para `p_tenant*`, primer valor del enum, motivo de 30 caracteres) y el negocio tiene todas las features prendidas, para que ni el tipo ni el plan tapen el rol. Detalle por RPC en el artefacto `rpc-role-matrix` del job.
+3. **Marcas de deuda con trinquete:** `viewer: "datos"` (131) = con IDs ficticios la RPC contesta `*_not_found` / `invalid_*` antes de llegar al guard de rol, así que la matriz no puede probar que el guard exista; `viewer: "trigger"` (3) = con IDs ficticios no toca filas y el corte real es `role_write_guard` de la tabla; `owner: "datos"` (2). Si una marcada pasa a negar por permiso, el test pide sacar la marca.
+4. **Arreglo encontrado:** `table_order_voids` no tenía `role_write_guard` (sí `delivery_order_voids`): un viewer podía marcar como impresas las anulaciones de comanda de mesa con `mark_comanda_void_printed` (sólo exige membresía). La migración le pone el mismo trigger en modo `operate`. Compatible hacia atrás.
+5. **anon:** las 49 SECURITY DEFINER del brief ya las cerró SEC-13 (quedan 19, todas en la allowlist y vigiladas por `security-lint.test.ts`); las 6 VOLATILE que anon ejecuta no contestan 2xx salvo las públicas por diseño. No hace falta ningún `it.fails`.
+
+**Alternativas descartadas.** Clasificar por análisis estático del cuerpo: los guards viven en ~70 helpers distintos (`_dining_assert_member`, `stock_my_role`, `*_assert`) y en triggers; da falsos negativos. Sembrar una entidad real por RPC para llegar al guard: correcto pero de varios días; queda como tarjeta.
+
+### Riesgos residuales
+
+- La frontera cashier / manager / owner del manifiesto es declarativa: la matriz sólo prueba que viewer (y owner, en las internas) quede afuera.
+- 131 RPC con `viewer: "datos"` no están probadas de punta a punta; 29 de ellas no tienen señal de rol en su propio cuerpo (dependen de un helper o del trigger de la tabla).
+- `price_labels_mark_printed` queda como `member` (imprimir etiquetas es lectura): revisar.
+- Un 42501 cuenta como permiso denegado aunque venga de RLS y no del guard de rol (en una INVOKER, RLS es la barrera real). Las `member` y `token` no se prueban como viewer. anon se prueba sólo sobre las VOLATILE que también ejecuta `authenticated` (las de sólo anon las vigila `security-lint.test.ts`) y sólo falla ante un 2xx.
+- Las 3 `viewer: "trigger"` aceptan 2xx con IDs ficticios; `mark_comanda_void_printed` además se prueba con una anulación real (viewer negado, dueño marca 1).
+
+### Rollback
+
+`drop trigger if exists role_write_guard on public.table_order_voids;` en una migración nueva. El test y el manifiesto se borran sin efecto en la base.
+
+### Verificación
+
+Job `rls` de CI (sin Docker local, OPS-42) con la matriz completa; demostración en el PR con una función temporal `ops27_probe_unclassified()` que hizo fallar sólo "toda RPC VOLATILE de authenticated está clasificada" (run 52140736189) y se revirtió. El arreglo se prueba con una fila real: viewer recibe `forbidden_read_only` y el dueño marca la anulación. `pnpm lint`, `pnpm typecheck`, `pnpm test`.

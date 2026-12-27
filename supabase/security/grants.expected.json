@@ -8795,6 +8795,13 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=3s",
+      "secdef": true,
+      "sig": "ops_health_summary()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "otp_base32(p bytea)"

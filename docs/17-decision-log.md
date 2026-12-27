@@ -8115,3 +8115,36 @@ Migración nueva que recree la firma de 9 desde `20260608420000_email_autosend` 
 ### Verificación
 
 Job `rls` de CI: `rpc-matriz-roles.test.ts` (las dos ya niegan por permiso y la firma de 9 ya no está) y `rls-staff-participacion.test.ts` (sin staff → `forbidden` para cuenta propia, ajena o inexistente; staff → misma respuesta para ajena e inexistente; la propia se borra con auditoría; `internal_save_plan` con 9 argumentos contesta `forbidden`, no PGRST203). `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-223: `catalog-stats-refresh` sólo recalcula si el catálogo cambió (OPS-34)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203160000_ops34_catalog_stats_refresh_guard.sql` · **Base:** ADR-201 (OPS-57, incidente de Disk IO del 2026-12-26), ADR-220 (OPS-32), `20261115300000_catalogo_kpis_cache.sql`
+
+### Contexto
+
+El job `catalog-stats-refresh` (`*/30 * * * *`) llamaba a `catalog_dedupe_stats_compute()`, que recontaba todo el catálogo maestro con 8 subconsultas: 3 recorridos secuenciales de `catalog_items` (~800k filas, ~1 GB de heap, 131k páginas) y 5 de `catalog_offers` (~950k filas, ~250 MB). Cada corrida tardaba 51–66 s (prod, 2026-12-27) y leía unos 4 GB, 48 veces por día. Pero el catálogo sólo cambia cuando corre `catalog_sync` (semanal, viernes 09:00, o a mano): 47 de cada 48 corridas recontaban lo mismo, sobre la base que acababa de agotar su presupuesto de Disk IO (ADR-201). El único consumidor es el panel interno (`catalog_dedupe_stats()` → `modules/internal/catalogSync.ts` `parseDedupeStats` → `CatalogStoresSection`), que ya muestra `computed_at`.
+
+### Decisión
+
+1. **Guarda antes de contar.** El cron llama a `catalog_dedupe_stats_refresh()`, que sólo lee `pg_stat_user_tables` y `catalog_sync_runs`:
+   - sin caché → calcula;
+   - la suma de `n_tup_ins + n_tup_upd + n_tup_del` de `catalog_items`, `catalog_offers`, `catalog_stores` y `catalog_store_map` es igual a la guardada en `catalog_stats_cache.source_changes` (columna nueva) → no calcula (`skip_unchanged`);
+   - hay una corrida de `catalog_sync` con `status = 'running'` y el último cálculo tiene menos de 6 h → no calcula (`skip_sync_running`): no se suma IO a la sync, y la caché igual se refresca cada 6 h durante una corrida larga;
+   - si no → calcula.
+   La decisión vive en `catalog_stats_refresh_decision(...)`, pura e inmutable, para testearla sin depender de estadísticas ni de otras corridas.
+2. **Cálculo en 3 recorridos en vez de 8.** `catalog_dedupe_stats_compute()` saca los tres conteos de ítems de un solo agregado con `filter`, y los totales de ofertas de la suma del agregado por `store_key` (que ya se calculaba para la tabla de tiendas). Mismo JSON, mismos valores exactos. Guarda el contador de cambios leído *antes* de contar: lo que se escriba durante el cálculo vuelve a disparar el siguiente.
+3. **`catalog_dedupe_stats()` (la RPC del panel) no cambia**; la salida conserva todas sus claves. `catalog_dedupe_stats_compute()` sigue existiendo como cálculo forzado (tests, `service_role`).
+4. **El cron sigue cada 30 min**: con la guarda, una corrida sin cambios es un SELECT a `pg_stat` (milisegundos), y la caché queda al día ≤ 30 min después de que termina una sync. El job no hace http, así que no aplica la URL de `platform_secrets` (ADR-208).
+
+**Costo estimado.** Antes: ~4 GB de lecturas × 48/día ≈ 190 GB/día y ~48 min de CPU/día. Después: ~1,5 GB por cálculo, y cálculos sólo tras cada sync (y cada 6 h mientras una corre): en una semana normal 1–2 cálculos en vez de 336, más ≤ 4/día durante una sync larga. Reducción > 95 %.
+
+**Alternativas descartadas.** Estimaciones con `pg_class.reltuples`: baratas, pero el panel muestra números exactos por tienda (ofertas de la tienda / de vendedores / disponibles) que `reltuples` no da. Contadores mantenidos por triggers en `catalog_offers`: exactos y siempre al día, pero suman una escritura por fila a cada upsert de la sync (~1M filas), justo el IO que se quiere bajar, y obligan a reescribir las RPC de la sync. Disparar el cálculo desde `catalog_sync_finalize`: acopla la sync a una consulta de un minuto dentro de su transacción; la guarda por contador cubre lo mismo y cualquier otro escritor.
+
+### Riesgos residuales
+
+- Si una sync queda colgada en `running` (sin finalizar), la caché se refresca cada 6 h en vez de 30 min, sólo si hubo cambios.
+- Los contadores de `pg_stat` no son transaccionales (cuentan también filas de transacciones abortadas o updates sin cambio real): el error es recalcular de más, nunca dejar la caché vieja. Un `pg_stat_reset` o un reinicio con pérdida de estadísticas fuerza un recálculo.
+
+### Rollback
+
+Migración nueva que vuelva a programar el job con `select public.catalog_dedupe_stats_compute()`. Las funciones y la columna nuevas pueden quedar.

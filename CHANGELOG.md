@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Changed
+
+- **`catalog-stats-refresh` sólo recalcula si el catálogo cambió (OPS-34 · ADR-223).** El cron ahora llama a `catalog_dedupe_stats_refresh()`, que mira el contador de cambios de las tablas del catálogo en `pg_stat_user_tables` y si hay una `catalog_sync` en curso antes de contar: sin cambios no recuenta (antes ~55-65 s y ~4 GB de lecturas cada 30 min); durante una sync, a lo sumo cada 6 h. `catalog_dedupe_stats_compute()` cuenta en 3 recorridos en vez de 8 con el mismo resultado. La RPC del panel no cambia. Migración `20270203160000_ops34_catalog_stats_refresh_guard.sql`.
+
 ### Added
 
 - **Tenant QA local y sesión E2E contra Supabase local (OPS-17 · ADR-221).** `pnpm e2e:local` (`scripts/e2e-local-setup.mjs`) aplica `supabase/seed-e2e.sql` (negocio "NinjaSoft QA local" con owner `qa-owner@e2e.ninjasoft.local`, `cuenta_corriente` otorgada, Caja QA, `E2E Cliente QA` con saldo por una venta a cuenta con `create_sale` y un catálogo de Tiendita de regalo con 6 productos), genera la sesión del owner con `scripts/e2e-session.mjs` y exporta `E2E_*` y `NEXT_PUBLIC_SUPABASE_*` locales a `$GITHUB_ENV` o a un `.env` / `.ps1` temporal. Aborta si la API o la base no son `127.0.0.1` / `localhost` (`tests/unit/e2eLocalSetupGuard.test.ts`). En el job `rls`, `tests/integration/e2e-local-session.test.ts` valida que el global-setup de Playwright imprime "sesión inyectada", que el tenant tiene lo que piden los specs y que el seed es idempotente. `runSeed` de `scripts/seed-demo.mjs` acepta otro archivo. Sin migración.

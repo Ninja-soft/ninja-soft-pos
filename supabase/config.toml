@@ -159,6 +159,11 @@ verify_jwt = false
 [functions.catalog_sync]
 verify_jwt = true
 
+# audit_anchor (SEC-40, ADR-207): la llama sólo el cron diario con X-Cron-Secret
+# (anon key como Bearer para pasar el gateway).
+[functions.audit_anchor]
+verify_jwt = true
+
 # internal_impersonate (H11c, SEC-26): sólo staff interno con su JWT. Valida
 # getUser() + is_internal adentro, pero el gateway también tiene que exigir JWT.
 [functions.internal_impersonate]

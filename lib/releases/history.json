@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.4",
+    "date": "2026-12-27",
+    "time": "04:29",
+    "title": "Más protección de datos y auditoría",
+    "changes": [
+      "Límite de pedidos en el presupuesto público y en el seguimiento de pedidos de la tienda.",
+      "Preparado el cifrado de las credenciales guardadas (se activa cuando NinjaSoft cargue la clave).",
+      "Copia diaria fuera del sistema de la huella del registro de auditoría."
+    ]
+  },
+  {
     "version": "0.2.3",
     "date": "2026-12-27",
     "time": "03:24",

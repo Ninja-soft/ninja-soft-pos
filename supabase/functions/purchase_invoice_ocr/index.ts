@@ -36,6 +36,7 @@ import {
   validateOcr,
   type OcrMime,
 } from "../_shared/purchaseInvoiceOcr.ts";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -117,7 +118,7 @@ Deno.serve(async (req: Request) => {
       admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "asistente_ia" }),
       userHasCapability(admin, tenantId, user.id, "purchases.manage", ["owner", "manager"], role),
     ]);
-    const cfg = (cfgRow?.secrets ?? {}) as Record<string, unknown>;
+    const cfg = ((await openRowSecrets(cfgRow)) ?? {}) as Record<string, unknown>;
     const { provider, model, apiKey } = resolveProvider(cfg);
     const aiOff = String(cfg.active ?? "").trim().toLowerCase() === "false";
     const allowed = compras.data === true && addon.data === true && canWrite && !aiOff;

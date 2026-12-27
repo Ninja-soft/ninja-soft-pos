@@ -7452,3 +7452,168 @@ Las RPC `internal_*` ya auditan (SEC-42, `internalRpcAudit.test.ts`), pero varia
 ### Verificación
 
 `pnpm vitest run tests/unit/edgeAudit.test.ts`, `deno check` de las 3 Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.
+
+## ADR-205: Rate limit en las RPC públicas que no lo tenían (SEC-34)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta (sin aplicar en prod) · migración `20270201100000_sec34_public_rpc_rate_limit.sql` · **Hito:** seguridad
+
+### Contexto
+
+De las RPC que anon ejecuta a propósito (`supabase/security/anon-allowlist.json`), tenían límite `public_catalog_order_create` (`catalog_order_attempts`) y `api_token_issue` / `api_v1_*` (`api_rate_windows`, por credencial). Sin límite: `quote_public_get`, `quote_public_respond`, `public_catalog_order_status`, `public_catalog` y `public_product_sheet` (además `ai_public_config` y `public_plans`, config estática de la landing, fuera de alcance). Restricción: el incidente de Disk IO del 2026-12-26 (ADR-201) obliga a no sumar escrituras en caminos de lectura de alto tráfico.
+
+### Decisión
+
+- **Tabla `public_rate_windows(bucket, rate_key, window_start, hits)`**: ventana fija, **una fila por (bucket, clave, ventana)**, nunca una por request. `rate_key` = sha256 de la IP o del token (no se guardan en claro). PK compuesta, sin otros índices, `fillfactor = 50` para que `hits = hits + 1` sea HOT. RLS activa sin policies y sin grants a anon/authenticated.
+- **`_public_rate_hit(p_bucket, p_key, p_limit, p_window) → boolean`** (true = entra): `insert … on conflict do update set hits = hits + 1`. Si la ventana ya está en el tope **sólo lee** (no escribe): una inundación no genera WAL. Clave null → true (sin cabecera de IP se limita sólo por token). SECURITY DEFINER, `search_path = public, pg_temp`, **sin EXECUTE para anon ni authenticated**: lo llaman las RPC públicas, que son SECURITY DEFINER del dueño.
+- **`_public_request_ip()`**: primer valor de `x-forwarded-for` de `request.headers`.
+- **Límites** (error `raise exception 'rate_limited'`, igual que `public_catalog_order_create`):
+  - `quote_public_respond`: 20/min por IP y 5/min por token.
+  - `quote_public_get`: 60/min por IP.
+  - `public_catalog_order_status`: **60/min por token y 300/min por IP** (se aparta del 60/min por IP del backlog: la página `/c/[slug]/pedido/[token]` la llama desde un Server Component, así que la IP que ve PostgREST es la de Vercel, compartida por todos los compradores, y la página se auto-refresca cada 30 s; 60/min por IP cortaría a ~30 pestañas abiertas en total).
+- **`quote_public_respond` devuelve sus errores de negocio sin `raise`**: un `raise` revierte la request completa de PostgREST, contador incluido, y los intentos fallidos (token inexistente, ya respondido) no sumarían nunca. Devuelve el mismo cuerpo que PostgREST arma para un `raise` (`{code: "P0001", message: "<código>"}`) con HTTP 400 vía `set_config('response.status', '400', true)`; supabase-js expone el mismo `error.message`. Sólo cambia que la transacción se confirma (no había escrituras antes de esos errores).
+- `quote_public_get` y `public_catalog_order_status` pasan de STABLE a VOLATILE (escriben la ventana; PostgREST corre las STABLE en transacción de sólo lectura). Firma, grants y el resto del cuerpo, iguales.
+- **Limpieza**: `public_rate_windows_sweep()` borra ventanas de más de 20 minutos en lotes de 5.000 (tope 20 lotes por corrida); pg_cron `public-rate-windows-sweep` cada 10 minutos, registrado de forma idempotente (unschedule + schedule, se omite sin pg_cron).
+- **`public_catalog` y `public_product_sheet` NO se limitan en SQL**: son las lecturas de las tiendas públicas (`/c/[slug]`, `/p/[slug]/[code]`), de tráfico alto, y cada llamada sumaría un upsert (WAL, lo que causó el incidente de Disk IO). Además se llaman desde Server Components, así que la IP en la base sería la de Vercel y el límite no distinguiría compradores. Su protección queda en el borde: Vercel (Firewall/WAF y la mitigación de DDoS de la plataforma) para las páginas, y los límites propios de Supabase para quien pegue directo a `/rest/v1/rpc`.
+
+### Alternativas descartadas
+
+- **Una fila por request (como `catalog_order_attempts`)**: WAL e índice por cada llamada; descartado por el incidente.
+- **Ventana deslizante**: necesita varias filas o un array por clave; la fija alcanza para un freno de abuso.
+- **Contar con `raise` + subtransacción**: el error final revierte igual la transacción de PostgREST; haría falta una transacción autónoma (dblink), desproporcionado.
+- **Límite por IP en `public_catalog` con muestreo**: sigue escribiendo y la IP es la de Vercel.
+
+### Riesgos y deuda
+
+- **Deuda (SEC-34b)**: limitar `public_catalog` y `public_product_sheet` en el borde de forma explícita (regla de rate limit de Vercel Firewall por IP en `/c/*` y `/p/*`, o un limiter en memoria en esas rutas como `lib/api/ipRateLimit.ts`), y evaluar cachear `public_catalog` unos segundos. Las llamadas directas a PostgREST con la anon key no pasan por Vercel.
+- **IP de Vercel en `public_catalog_order_status`**: 300/min es compartido entre todos los compradores que siguen un pedido desde la misma IP de salida; si crece el tráfico, pasar la consulta al navegador o a una ruta con limiter en memoria. Con `rate_limited` la página hoy muestra 404.
+- **`x-forwarded-for`**: se toma el primer valor tal como lo arma el gateway de Supabase; si el gateway respetara un valor enviado por el cliente, el límite por IP se podría esquivar rotando la cabecera (el límite por token de `quote_public_respond` sigue valiendo).
+- Una escritura chica (HOT) por llamada en `quote_public_get`, `quote_public_respond` y `public_catalog_order_status`: tráfico bajo (un cliente mirando su presupuesto o pedido).
+- Ventana fija: en el borde de minuto se pueden pasar hasta 2× el tope en 2 s.
+- La migración crea una tabla nueva y reemplaza 3 funciones: sin locks sobre tablas en uso, segura con la base en uso.
+
+### Verificación
+
+`tests/integration/rls-presupuestos.test.ts` (el 6.º `quote_public_respond` seguido con el mismo token da `rate_limited` y el presupuesto queda sin responder; el flujo público de siempre sigue igual; tabla y helper cerrados a anon), paridad de grants estricta (`grants.expected.json`), security-lint y CI.
+
+---
+
+## ADR-206: Cifrado de secretos en reposo (SEC-35)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar; sin clave cargada no cambia nada) · helper `supabase/functions/_shared/secretBox.ts` · **Hito:** F2 (seguridad) · Siguen: SEC-36 (generar y cargar la clave, humano), SEC-37 (backfill), SEC-38 (secretos que lee SQL)
+
+### Contexto
+
+Varias columnas guardan credenciales de terceros en texto plano: `payment_secrets.secrets` (tokens OAuth y manuales de Mercado Pago, claves de Getnet, Payway, Clover, Nave, MODO, Ualá Bis, Viumi, Talo, dLocal Go, GO Cuotas, Directo…), `platform_secrets.secrets` (app de Mercado Pago y de Mercado Libre, API keys de IA, Resend del complemento de email), `ml_tokens` (tokens de cada cuenta de Mercado Libre), `tenant_email_smtp` (password SMTP y API key de Resend del negocio), `shipping_secrets.secrets` (usuario, clave y API key de las logísticas), `nubceo_credentials` y `delivery_channel_secrets`, además de los secretos del PIN autenticador (`supervisor_pin_methods.rotating_secret` / `totp_secret`, `bytea` en claro). RLS los deja sólo para `service_role`, pero un volcado de la base, un backup filtrado o una lectura con `service_role` fuera de lugar los expone enteros. El precedente es `ARCA_KEY_ENC` (ADR-072): AES-256-GCM con una clave de 32 bytes que vive en los secrets de Edge, nunca en la base. `supabase_vault` está instalado y sin uso.
+
+### Decisión
+
+**1. Sobre: AES-256-GCM con prefijo versionado.** Cada valor sellado es `enc:v1:<iv_b64url>:<ct_b64url>`: IV aleatorio de 12 bytes por valor y `ct` = cifrado || tag de 16 bytes (lo que devuelve WebCrypto), en base64url sin padding. WebCrypto puro (Deno y Node, sin dependencias). El prefijo permite rotar de algoritmo o de clave con un `v2` sin ambigüedad. En v1 **no hay AAD**: el valor no queda atado a su fila (ver riesgos).
+
+**2. Secretos que sólo lee una Edge: clave `SECRETS_ENC_KEY`.** 32 bytes en base64 en los secrets de Edge (`openssl rand -base64 32`), distinta de `ARCA_KEY_ENC`. API de `_shared/secretBox.ts`:
+
+- `seal(plain, key)`, `open(value, key)`, `isSealed(v)`; `open` **acepta texto plano heredado**: si no empieza con `enc:v1:` lo devuelve tal cual.
+- Errores `SecretBoxError` con código y sin el valor: `missing_key` (hay un valor sellado y falta la clave), `decrypt_failed` (clave errónea o dato alterado), `invalid_format` (prefijo `enc:v1:` con partes rotas), `invalid_key` (la clave no son 32 bytes). Un valor sellado que no abre **lanza**: nunca se usa el texto sellado como si fuera el secreto.
+- Caja del isolate `secretBox()` (memo por isolate, lee `SECRETS_ENC_KEY`) y atajos `sealSecret` / `openSecret` / `sealSecrets` / `openSecrets` / `openRowSecrets`. **Sin la clave los escritores guardan en claro, como siempre, y avisan una vez por isolate** (`console.warn` `secrets_enc_key_missing`). Ésa es la aceptación de SEC-35: sin clave, ningún cambio de comportamiento.
+
+**3. Secretos JSON (jsonb): se sella cada valor, no el objeto.** `sealFields` sella los valores string no vacíos de primer nivel cuyas claves son sensibles (`token`, `secret`, `password`, `passwd`, `api_key`/`apikey`, `private_key`, `*_pass`, `pin`); `openFields` abre cualquier valor `enc:v1:` de primer nivel, sea cual sea la clave. `shipping_secrets` usa `scope: "all"` (todo lo que guarda es secreto). Se descartó sellar el JSON entero como un string porque la base y la UI leen el objeto:
+
+- `secrets ->> 'access_token' <> ''` (onboarding, activación, comprobantes: sólo si está vacío; sellado sigue siendo no vacío) y `length(platform_secrets.mercadopago.access_token) > 10`;
+- `jsonb_object_keys(ps.secrets)` en `payment_secret_scopes`;
+- búsqueda por `secrets->>merchant_id` (`clover_webhook`) y `secrets->>mp_user_id` (disputas de MP), y `secrets ->> 'device_serials'` / `'point_pos_ids'` en `terminales_cobro`;
+- campos públicos de `ai_config` que lee SQL (`beta_owner_email`, avatares, `addon_price_ars`, `addon_trial_days`, `image_daily_limit`) y los que la UI recibe en claro (`client_id`, `public_key`, `redirect_uri`, `environment`);
+- los merges parciales (`{...prev, ...patch}`, el `test_access_token` de MP, el merge de `set_payment_secret`): el lector abre, se mezcla en claro y el escritor vuelve a sellar (con IV nuevo).
+
+Ninguno de esos campos públicos coincide con el patrón sensible, así que quedan en claro; los sensibles que mira SQL sólo se miran por "vacío / no vacío". Un objeto puede quedar mezclado (claro heredado + sellado): se lee igual.
+
+**4. Lectores y escritores adaptados (Edges).** Leen siempre los dos formatos; escriben sellado sólo si hay clave.
+
+| Dato | Escritor (sella con clave) | Lectores (abren) |
+|---|---|---|
+| `payment_secrets` | `_shared/paymentSecrets.ts` `saveProviderSecret` / `updateSecretRow` (los usan `set_payment_secret`, `mp_oauth_callback`, el refresh de MP en `mpAuth.ts` y de Clover) | `loadProviderSecret` (todas las Edges de cobro) y la relectura directa de `forcedRefreshGate` en `mpAuth.ts` |
+| `platform_secrets` `mercadopago` / `ai_config` / `ml_app` | `set_platform_secret` | `mpAuth.ts` (refresh OAuth), `mpSubscriptionSync.ts`, `mpWebhookSignature.ts`, `mercadolibre/runtime.ts`, `ai_assistant`, `ai_cover_image`, `purchase_invoice_ocr`, `catalog_purchase_checkout`, `catalog_purchase_webhook`, `mp_billing_webhook`, `mp_oauth_callback`, `mp_subscription_checkout`, `mp_subscription_manage`, `mp_subscription_pause`, `platform_mp_reconcile`, `staff_payouts`, `set_platform_secret` (estado enmascarado: las pistas se calculan sobre el valor abierto) |
+| `platform_secrets` `email_addon` | `email_addon_admin` | `_shared/ninjaEmail.ts` |
+| `ml_tokens` | `ml_oauth_callback` (`ml_account_upsert`) y `mercadolibre/runtime.ts` (`ml_token_save`) | `mercadolibre/runtime.ts` (`ml_token_get` / `ml_token_lock`) |
+| `tenant_email_smtp.password` / `resend_api_key` | `set_tenant_smtp` | `set_tenant_smtp` (prueba), `send_receipt_email`, `send_quote_email`, `account_reminders`, `alerts_email` |
+| `shipping_secrets` | `shipping` (todo el objeto, `scope: "all"`) | `shipping` |
+| `nubceo_credentials.api_key` / `api_secret` | **no se sella** (ver 5) | `nubceo_sync` |
+| `delivery_channel_secrets` | **no se sella** (ver 5) | `delivery_channel_webhook`, `delivery_channel_worker` (`openContextRow`) |
+
+`geo/*` no guarda secretos (verificado). `mp_oauth_start` lee sólo `client_id` y `redirect_uri` (no se sellan): no cambia.
+
+**5. Lo que NO se sella en escritura (y por qué).**
+
+- **`platform_secrets.internal_cron`** (`token`, `apikey`): lo leen en claro los comandos de `pg_cron` (`X-Cron-Secret` y el anon key de cada job). `set_platform_secret` no la escribe (no está en `ALLOWED_KEYS`). Queda en claro; sus lectores de Edge no cambian.
+- **`nubceo_credentials`**: la escribe la RPC `nubceo_credentials_set` (SQL, llamada desde el front) y la RPC de estado devuelve `right(api_key, 4)` como pista. Ninguna Edge escribe: el lector ya abre los dos formatos, pero sellar exige mover la escritura a una Edge o hacerlo en SQL (SEC-38). `api_key` debe quedar en claro mientras SQL arme la pista.
+- **`delivery_channel_secrets`**: `webhook_secret` lo genera SQL (`gen_random_bytes` en `delivery_channel_connect`) y `credentials` lo escribe `delivery_channel_set_credentials` (SQL). Las Edges ya abren los dos formatos; sellar queda para SEC-37/38 (backfill desde una Edge o SQL con clave).
+- **`email_providers.api_key` / password** (proveedores del email del sistema): fuera del alcance de SEC-35; `get_email_providers` sólo mira si está vacía, así que es candidata para la misma caja en un PR aparte (`set_email_providers`, `_shared/mailer.ts`, `process_pending_emails`, `email_addon_admin`, `ninjaEmail.ts`).
+- **No hay RPC que lea un valor sensible de `payment_secrets`**: las lecturas SQL son `access_token` vacío / no vacío, `jsonb_object_keys`, `device_serials` y `point_pos_ids` (no sensibles). Por eso `payment_secrets` sí se sella.
+
+**6. Secretos que lee SQL (TOTP y rotativo del supervisor): diseño para SEC-38, sin implementar.** `supervisor_authorize`, `supervisor_rotating_code` y `supervisor_totp_confirm` calculan el HMAC **dentro de Postgres**, así que la clave no puede vivir sólo en la Edge.
+
+- Clave maestra en `vault.secrets` (`select vault.create_secret(encode(gen_random_bytes(32), 'base64'), 'supervisor_pin_kek')`), leída sólo desde funciones `SECURITY DEFINER` con `search_path` fijo vía `vault.decrypted_secrets`; `revoke` de `vault.decrypted_secrets` y de las funciones helper a `anon` / `authenticated`.
+- Helpers `_pin_seal(bytea) returns bytea` y `_pin_open(bytea) returns bytea` con `pgcrypto` (`pgp_sym_encrypt_bytea` / `pgp_sym_decrypt_bytea` con `cipher-algo=aes256`, o `encrypt_iv` AES-CBC + HMAC si se quiere formato propio), versión en un byte inicial para rotar.
+- `rotating_secret`, `totp_secret` y `totp_pending_secret` pasan a guardar el sobre; las RPC que hoy leen el `bytea` lo abren en memoria y nunca lo devuelven (el QR `otpauth://` se arma una sola vez en `supervisor_totp_begin`). Migración con backfill en la misma transacción.
+- Riesgo asumido: quien tenga `service_role` o superusuario puede leer `vault.decrypted_secrets`; protege contra volcados y backups, no contra un rol de servidor comprometido.
+
+### Alternativas descartadas
+
+- **Sellar el JSON entero como string:** rompe las lecturas SQL y los merges de la tabla del punto 3.
+- **`supabase_vault` para todo:** obliga a pasar por SQL cada lectura de Edge y deja la clave dentro de la base que se quiere proteger; se reserva para lo que ya calcula SQL (punto 6).
+- **Reusar `ARCA_KEY_ENC`:** mezcla dominios; rotar una obliga a recifrar lo otro.
+- **AAD con tabla y fila (como ARCA):** ata el valor a su fila, pero complica el backfill y los merges (cada escritor tendría que saber su id antes de insertar). Se deja para un `v2` si hace falta.
+- **Fallar si falta la clave:** rompería todo en producción antes de SEC-36; la aceptación pide cero cambio sin clave.
+
+### Riesgos y deuda
+
+- **Perder `SECRETS_ENC_KEY` = perder lo sellado** (habría que reconectar MP, ML, SMTP, logísticas…). La clave se guarda también fuera de Supabase (gestor de contraseñas del dueño de la cuenta) antes del backfill.
+- Con la clave cargada, **toda Edge que lea datos sellados tiene que estar redeployada con esta versión**; una Edge vieja leería `enc:v1:` como si fuera el token (401 del proveedor). Por eso el orden es: deploy de todas las Edges de la lista → cargar la clave (SEC-36) → backfill (SEC-37).
+- Sin AAD: con acceso de escritura a la base se puede copiar un valor sellado de una fila a otra. Quien tiene eso ya puede mucho más.
+- Rotación de clave: hoy no hay `kid`. Rotar = `v2` o un backfill que abre con la vieja y sella con la nueva (dos claves en la Edge durante la ventana).
+- El guard (`tests/unit/secretBox.test.ts`) mira por archivo: si un archivo lee una tabla sellada, tiene que llamar a algún `open*` (o `loadProviderSecret`). No verifica que cada lectura concreta pase por él; una lectura nueva en un archivo que ya abre otra cosa no se detecta.
+- El patrón de claves sensibles es por nombre: una clave nueva con un nombre raro (p. ej. `clave`) quedaría en claro. Se agrega al patrón cuando aparezca.
+
+### Verificación
+
+`pnpm vitest run tests/unit/secretBox.test.ts` (vectores fijos calculados con `node:crypto` `createCipheriv('aes-256-gcm')`, ida y vuelta, texto plano heredado, clave errónea, dato alterado, prefijos inválidos, objetos jsonb, caja con y sin clave, `payment_secrets` de punta a punta y guard de lectores), los tests existentes de `paymentSecrets`, `mpWebhooks`, `mpSignature`, `deliveryChannels`, `emailAddon` y `edgeAudit`, `deno check` de las Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.
+
+## ADR-207: Ancla diaria de la cabeza de la cadena de auditoría fuera de la base (SEC-40)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar) · Migración `20270201200000_sec40_audit_anchors` · Edge `audit_anchor` · helper `_shared/auditAnchor.ts` · **Base:** ADR-083 §6 (cadena por negocio, `audit_chain_heads`, `audit_chain_seal`, `audit_chain_verify`), ADR-052 (`internal_scope`), ADR-204 (`writeEdgeAudit`)
+
+### Contexto
+
+ADR-083 dejó pendiente "anclar la cabeza de la cadena fuera de la base": `audit_chain_verify` detecta una fila editada con acceso directo a la base, pero quien tenga superusuario puede reescribir la cadena entera **y** `audit_chain_heads` a la vez, y la verificación da ok. Hace falta una copia de las cabezas que la base no controle, sin sumar trabajo pesado (la base tuvo un incidente de Disk IO).
+
+### Decisión
+
+1. **Documento del ancla.** `{ v: 1, anchor_date, heads: [{ tenant, seq, hash }] }` con una cabeza por `tenant_key` de `audit_chain_heads` (`last_seq > 0`; `0000…` = registros de sistema), ordenadas por tenant. **JSON canónico**: claves ordenadas por unidad de código, sin espacios, arrays en orden (`canonicalJson`); `digest` = sha256 hex del texto UTF-8. Determinístico (no lleva hora de generación): el mismo día y las mismas cabezas dan el mismo digest. La versión `v` cambia si cambia el formato.
+2. **Edge `audit_anchor`** (cron `audit-anchor`, `0 6 * * *` UTC = 03:00 ART; `pg_cron` + `pg_net`, `X-Cron-Secret` = `platform_secrets.internal_cron.token`, anon key como Bearer, `verify_jwt = true` como `alerts_email` y `catalog_sync`). Fecha del ancla = fecha ART de la corrida. Inserta **primero** la fila de `audit_anchors` (`anchor_date` unique: dos corridas el mismo día no duplican; si pierde la carrera sigue con la fila existente) y después manda a dos destinos en paralelo, cada uno en su try/catch:
+   - **Email a operaciones**: destinatarios en `platform_secrets.audit_anchor.secrets.email` (uno o varios separados por coma) o el secret de Edge `AUDIT_ANCHOR_EMAIL`; sale por la cadena de proveedores del sistema (`sendWithChain`, los de `/internal/emails`) con el digest en el asunto y el cuerpo y el JSON canónico adjunto. Sin destinatario queda `no_recipient`.
+   - **Storage**: bucket privado `audit-anchors` (sin policies en `storage.objects`: sólo `service_role`), objeto `AAAA/MM/DD.json` con `upsert: false`. Si ya existe **no se sobrescribe**: se descarga, se compara y se anota `exists_same` (ok) o `exists_different` (falla, queda en el log).
+   El resultado de cada destino (`ok`, `status`, `at`, `detail`) va a `audit_anchors.destinations`; el fallo de uno no frena al otro. Una corrida posterior del mismo día **reintenta sólo los destinos que fallaron**, con el documento re-armado de la fila (mismo digest). Deja `audit_logs` (`audit_anchor_created` / `audit_anchor_retry`, `actor_user_id` null, `after_data.actor = "system:audit_anchor"`) antes de responder; sin nada pendiente, no escribe.
+3. **`audit_anchors`**: `id`, `created_at`, `anchor_date` unique, `digest` (hex de 64), `heads` (array), `destinations` (objeto). RLS sin policies, `revoke all` a `anon` y `authenticated`. Trigger `audit_anchors_immutable`: no se borra y sólo se puede cambiar `destinations`.
+4. **`audit_chain_verify_anchor(p_date)`** (SECURITY DEFINER, `search_path = public, pg_temp`). **Guard igual al de `audit_chain_verify`**: `service_role` o staff en `internal_scope()` (nunca `is_internal()` suelto). Se eligió ese y no sólo `service_role` porque es la misma herramienta del panel interno que ya verifica cadenas con esa regla, y el futuro botón de verificación lo necesita sin pasar por una Edge. **Comparación**: lo sellado hasta la fecha del ancla no puede cambiar, entonces por cada cabeza anclada `(tenant, seq, hash)`:
+   - la fila de `audit_logs` con ese `chain_seq` del negocio (o su lápida en `audit_log_tombstones` si la retención la borró) tiene que existir (`anchor_missing`) y tener el mismo `hash` (`anchor_mismatch`). Como cada `hash` encadena todo lo anterior (`sha256(prev:seq:row_hash)`), que el eslabón anclado siga igual y `audit_chain_verify` dé ok prueba que no cambió nada hasta ahí;
+   - la cabeza actual no puede estar por detrás del ancla (`head_regressed`);
+   - además recalcula el digest de la fila con `audit_anchor_canonical` (mismo texto que la Edge, `order by … collate "C"`) y avisa `digest_mismatch` si se editó la fila.
+   Devuelve `digest`: el control de verdad es compararlo con el del email o el del objeto, que son la copia que no controla la base. Una consulta indexada por negocio (`audit_logs_chain_idx` / PK de lápidas), corta a los 100 problemas.
+5. **Plan (CLAUDE.md §6).** Sin key nueva: es integridad de la auditoría (BASE, principio 3) y herramienta de plataforma.
+
+### Alternativas descartadas
+
+- **Sólo Storage del mismo proyecto:** el superusuario de la base también puede tocar `storage.objects`; el email sale del proyecto y queda en un buzón ajeno. Storage suma una copia legible por máquina y `upsert: false` evita pisar un ancla vieja por error.
+- **Anclar en un servicio externo de sellos de tiempo (RFC 3161, blockchain):** mejor garantía pero suma proveedor, credenciales y costo; queda como mejora si un auditor lo pide.
+- **Ancla en cada sellado (cada 5 minutos):** 288 filas y emails por día sin necesidad; una por día alcanza para acotar la ventana.
+- **Guardar todas las filas o un Merkle de todo `audit_logs`:** recorre la tabla entera (Disk IO). Las cabezas ya resumen la cadena.
+
+### Riesgos y deuda
+
+- **Ventana de un día:** lo auditado después del último ancla se puede reescribir sin que el ancla lo note (lo cubre el ancla siguiente sólo si la reescritura no tocó lo ya anclado).
+- La protección depende de que el email llegue a un buzón fuera del alcance de quien opera la base y de que alguien lo conserve. Sin destinatario configurado sólo queda la copia en Storage del mismo proyecto.
+- El reintento del mismo día lo dispara una corrida manual (el cron corre una vez); un día sin corrida no tiene ancla.
+- El tamaño crece con los negocios (~120 bytes por cabeza; 10.000 negocios ≈ 1,2 MB, bucket con tope de 5 MB).
+- Falta el botón de verificación del ancla en el panel interno.
+
+### Verificación
+
+`tests/unit/auditAnchor.test.ts` (JSON canónico, vectores fijos de digest, fecha ART, ruta, destinos pendientes, base64 por tramos, plantilla del SQL), `tests/integration/rls-audit-anchor.test.ts` (canónico SQL = Edge, ancla sembrada ok también tras más actividad, alterada por hash / seq / digest, fecha sin ancla, guard de acceso, inmutabilidad y unique), `pnpm lint`, `pnpm typecheck`, CI.

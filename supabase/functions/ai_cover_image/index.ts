@@ -38,6 +38,7 @@ import {
   parseGeminiImageResponse,
   resolveImageModel,
 } from "../_shared/geminiImage.ts";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -111,7 +112,7 @@ Deno.serve(async (req: Request) => {
     const { user, tenantId, admin } = member;
 
     const { data: cfgRow } = await admin.from("platform_secrets").select("secrets").eq("key", "ai_config").maybeSingle();
-    const cfg = (cfgRow?.secrets ?? {}) as Record<string, unknown>;
+    const cfg = ((await openRowSecrets(cfgRow)) ?? {}) as Record<string, unknown>;
     const apiKey = apiKeyOf(cfg);
     const model = resolveImageModel(cfg.image_model);
 

@@ -32,6 +32,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
 import { debitStartDate } from "../_shared/billing/mpAmount.ts";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -179,7 +180,7 @@ Deno.serve(async (req: Request) => {
     .eq("key", "mercadopago")
     .maybeSingle();
   if (platErr) return fail("platform_lookup_failed", 400, platErr as PgError);
-  const accessToken = (plat?.secrets as { access_token?: string } | null)
+  const accessToken = ((await openRowSecrets(plat)) as { access_token?: string } | null)
     ?.access_token;
   if (!accessToken) return fail("platform_not_configured", 400);
 

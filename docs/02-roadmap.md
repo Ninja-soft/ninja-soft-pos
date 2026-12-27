@@ -1255,7 +1255,7 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] Mis PINes: código con cuenta regresiva, Copiar y WhatsApp, generar y revocar PIN de un uso, vincular la app, historial de usos.
   - [x] `supervisor_authorize` acepta todos los modos según la política de la acción; bloqueo por supervisor y por quien pide, tope por minuto, auditoría con el modo.
   - [x] Política del dueño: modos del negocio, modo por defecto, período del rotativo, duración máxima y modos por acción.
-  - [ ] Pendiente: notificar al supervisor cuando se usa su PIN (push o WhatsApp) y cifrado en reposo de los secretos con Vault.
+  - [ ] Pendiente: notificar al supervisor cuando se usa su PIN (push o WhatsApp) y cifrado en reposo de los secretos con Vault *(diseño en ADR-206 §6: clave en `vault.secrets` + `pgcrypto` en SECURITY DEFINER; implementación SEC-38. Los secretos que sólo lee una Edge ya tienen la caja `_shared/secretBox.ts`, SEC-35)*.
 
 - [~] **H117: Visor de auditoría del negocio.** *(2026-10-12, ADR-051: visor, diff, XLSX y lectura restringida hechos; 2026-10-13, ADR-083: inmutabilidad, retención y hash encadenado hechos; alertas pendientes)* · *Registrar: BASE (principio 3). Visor: OPTIONAL `auditoria` (existe, Business; deja de ser MARKETING-FUTURO).*
   - [x] RPC `audit_log_search` con filtros por usuario, sucursal, acción, entidad y fechas, paginada; detalle con diff antes / después; export XLSX.
@@ -1263,7 +1263,8 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] Inmutable: sin UPDATE, DELETE ni TRUNCATE para cliente ni service_role (grants y trigger); sólo el sellado y la retención internos tocan filas. El insert del cliente queda en su negocio y no elige `created_at` (ADR-083).
   - [x] Retención configurable: 24 meses por defecto, override por plan (`plans.limits.audit_retention_months`, mínimo 12), cron diario con lápidas; las acciones fiscales y comerciales no se borran (ADR-083).
   - [x] Hash encadenado por negocio (`row_hash` al insertar, sellado cada 5 minutos) y `audit_chain_verify` para el panel interno (ADR-083).
-  - [ ] Pendiente: alertas (muchos PIN fallidos, anulaciones fuera de horario), botón de verificación en el panel interno y anclar la cabeza de la cadena fuera de la base.
+  - [x] Cabeza de la cadena anclada fuera de la base: ancla diaria (03:00 ART) con el sha256 del JSON canónico de `audit_chain_heads` por email a operaciones y en el bucket privado `audit-anchors` (`AAAA/MM/DD.json`, sin sobrescribir), fila en `audit_anchors` y `audit_chain_verify_anchor(fecha)` (ADR-207). *(SEC-40, 2026-12-27)*
+  - [ ] Pendiente: alertas (muchos PIN fallidos, anulaciones fuera de horario) y botón de verificación (cadena y ancla) en el panel interno.
 
 - [~] **H118: Panel del dueño operativo y por sucursal.** *(2026-10-12, ADR-051: tarjetas, gráficos y selector hechos; 2026-10-13, ADR-083: `current_tenant_id()` con membresía hecho; `tenantScoped()` y lint pendientes)* · *BASE `panel_dueno` (existe) + OPTIONAL `metricas_avanzadas` (existe) para comparativos largos.*
   - [x] Tarjetas Negocio, Plan y Uso rehechas (uso con barras y límites, incluye cajas por sucursal y usuarios en baja).
@@ -1911,7 +1912,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
-| **F17** | 99/131 | 18 | 14 | 76% | 82% |
+| **F17** | 100/132 | 18 | 14 | 76% | 83% |
 | **F18** | 42/114 | 55 | 17 | 37% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 32/78 | 0 | 46 | 41% | 41% |
@@ -1920,7 +1921,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 718/1344 | 322 | 304 | 53% | 65% |
+| **Total** | 719/1345 | 322 | 304 | 53% | 65% |
 <!-- roadmap-progress:end -->
 
 ---

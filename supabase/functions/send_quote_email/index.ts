@@ -22,6 +22,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { sendWithChain, type SendArgs } from "../_shared/mailer.ts";
 import { safeName, sendTenantEmail, tenantProviderReady, type TenantEmailCfg } from "../_shared/tenantMailer.ts";
 import { buildQuoteEmailHtml } from "../_shared/quoteEmailTemplate.ts";
+import { openSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -133,12 +134,13 @@ Deno.serve(async (req: Request) => {
     const numberLabel = `${pad(p.quote.pto_vta, 4)}-${pad(p.quote.number, 8)}`;
 
     const admin = createClient(url, serviceKey, { auth: { persistSession: false } });
-    const [{ data: cfg }, { data: brand }, { data: tenant }, { data: qs }] = await Promise.all([
+    const [{ data: cfgRaw }, { data: brand }, { data: tenant }, { data: qs }] = await Promise.all([
       admin.from("tenant_email_smtp").select("*").eq("tenant_id", tenantId).maybeSingle(),
       admin.from("tenant_branding").select("legal_name, logo_url, accent, phone").eq("tenant_id", tenantId).maybeSingle(),
       admin.from("tenants").select("name").eq("id", tenantId).maybeSingle(),
       admin.from("quote_settings").select("contact_email, contact_phone").eq("tenant_id", tenantId).maybeSingle(),
     ]);
+    const cfg = await openSecrets(cfgRaw); // SEC-35: password / resend_api_key en claro o sellados
     const businessName = safeName(tenant?.name || brand?.legal_name || cfg?.from_name, "Presupuesto");
     const contactEmail = String(qs?.contact_email ?? "").trim();
     const contactPhone = String(qs?.contact_phone ?? "").trim() || String(brand?.phone ?? "").trim();

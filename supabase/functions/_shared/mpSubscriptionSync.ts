@@ -13,6 +13,7 @@
 // de los débitos futuros.
 // =============================================================================
 import { needsAmountSync } from "./billing/mpAmount.ts";
+import { openSecrets } from "./secretBox.ts";
 
 // deno-lint-ignore no-explicit-any
 type Admin = any;
@@ -38,7 +39,7 @@ interface Expected {
 
 export async function platformMpToken(admin: Admin): Promise<string | null> {
   const { data } = await admin.from("platform_secrets").select("secrets").eq("key", "mercadopago").maybeSingle();
-  return ((data?.secrets ?? {}) as { access_token?: string }).access_token ?? null;
+  return (((await openSecrets(data?.secrets as Record<string, unknown> | null)) ?? {}) as { access_token?: string }).access_token ?? null;
 }
 
 /**

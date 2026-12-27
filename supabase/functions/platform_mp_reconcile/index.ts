@@ -44,6 +44,7 @@ import {
   type SeenRef,
   type SubRef,
 } from "../_shared/billing/reconcile.ts";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -161,7 +162,7 @@ async function run(admin: SupabaseClient, source: "cron" | "manual", hoursAsked:
     const seen = arr<SeenRef>(inp.seen);
 
     const { data: sec } = await admin.from("platform_secrets").select("secrets").eq("key", "mercadopago").maybeSingle();
-    const token = String(((sec?.secrets ?? {}) as Raw).access_token ?? "").trim();
+    const token = String((((await openRowSecrets(sec)) ?? {}) as Raw).access_token ?? "").trim();
 
     if (token.length <= 10) {
       const result = reconcile({ mp: [], local, subscriptions, seen, window: win, toleranceCents: tolerance, mpAvailable: false });

@@ -12,6 +12,7 @@ import {
   scopeErrorStatus,
   storeFromOAuthState,
 } from "../_shared/paymentSecrets.ts";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -75,7 +76,7 @@ Deno.serve(async (req: Request) => {
     .select("secrets")
     .eq("key", "mercadopago")
     .maybeSingle();
-  const ps = (plat?.secrets ?? {}) as {
+  const ps = ((await openRowSecrets(plat)) ?? {}) as {
     client_id?: string;
     client_secret?: string;
     redirect_uri?: string;

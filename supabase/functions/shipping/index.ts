@@ -38,6 +38,7 @@ import {
   type WorkerDeps,
 } from "../_shared/shipping/worker.ts";
 import type { CarrierContext, FetchLike, LabelFile, Package, Quote, TrackingEvent } from "../_shared/shipping/types.ts";
+import { openRowSecrets, sealSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -145,7 +146,8 @@ async function loadCredentialsById(admin: SupabaseClient, connId: string): Promi
   return {
     sandbox: Boolean(conn.sandbox),
     config: (conn.config as Record<string, unknown>) ?? {},
-    secrets: (sec?.secrets as Record<string, string>) ?? {},
+    // SEC-35 (ADR-206): en claro (heredado) o sellados.
+    secrets: ((await openRowSecrets(sec)) as Record<string, string> | null) ?? {},
   };
 }
 
@@ -355,7 +357,7 @@ Deno.serve(async (req: Request) => {
           : { data: null };
         const config = body.config !== undefined ? cleanConfig(body.config) : ((existing?.config as Record<string, string>) ?? {});
         const typed = cleanSecrets(body.secrets);
-        const secrets = { ...((prevSec?.secrets as Record<string, string>) ?? {}), ...typed };
+        const secrets = { ...(((await openRowSecrets(prevSec)) as Record<string, string> | null) ?? {}), ...typed };
         for (const k of Array.isArray(body.remove_secrets) ? (body.remove_secrets as unknown[]) : []) {
           if (typeof k === "string") delete secrets[k];
         }
@@ -410,7 +412,12 @@ Deno.serve(async (req: Request) => {
         if (Object.keys(typed).length > 0 || (Array.isArray(body.remove_secrets) && body.remove_secrets.length > 0)) {
           const { error } = await admin
             .from("shipping_secrets")
-            .upsert({ tenant_id: tenantId, connection_id: connId, secrets }, { onConflict: "connection_id" });
+            // SEC-35: todo lo de shipping_secrets es secreto (usuario, clave, API
+            // key): se sella cada valor si hay SECRETS_ENC_KEY; si no, en claro.
+            .upsert(
+              { tenant_id: tenantId, connection_id: connId, secrets: await sealSecrets(secrets, "all") },
+              { onConflict: "connection_id" },
+            );
           if (error) return json({ error: "save_failed", detail: error.message }, 500);
         }
         await audit(

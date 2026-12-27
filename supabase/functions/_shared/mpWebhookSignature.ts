@@ -25,6 +25,7 @@
 // Puro (sin Deno.* ni imports de URL): lo prueban los tests de Vitest.
 // =============================================================================
 import { parseMpSignature, verifyMpSignature } from "./mpSignature.ts";
+import { openSecret } from "./secretBox.ts";
 
 export type MpSignatureMode = "off" | "report" | "enforce";
 
@@ -126,7 +127,9 @@ export async function readPlatformWebhookSecret(
       timeoutMs,
     );
     if (error) return { kind: "error" };
-    const raw = (data as { secrets?: { webhook_secret?: unknown } } | null)?.secrets?.webhook_secret;
+    const stored = (data as { secrets?: { webhook_secret?: unknown } } | null)?.secrets?.webhook_secret;
+    // SEC-35: claro o sellado (ADR-206). No abre → "error" (no se cachea).
+    const raw = typeof stored === "string" ? await openSecret(stored) : stored;
     const value: PlatformWebhookSecret =
       typeof raw === "string" && raw.trim() ? { kind: "ok", secret: raw.trim() } : { kind: "absent" };
     secretCache = { value, at: nowMs };

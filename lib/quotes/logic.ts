@@ -529,6 +529,7 @@ const ERRORS: Record<string, string> = {
   quote_already_converted: "El presupuesto ya se convirtió en otra venta.",
   quote_already_answered: "Este presupuesto ya fue respondido.",
   quote_name_required: "Escribí tu nombre para aceptar.",
+  rate_limited: "Hubo muchos intentos seguidos. Esperá un minuto y volvé a probar.",
   customer_not_found: "No encontramos el cliente.",
   product_not_found: "Uno de los productos ya no existe.",
   sale_not_found: "No encontramos la venta.",

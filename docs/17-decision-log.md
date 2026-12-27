@@ -8148,3 +8148,36 @@ El job `catalog-stats-refresh` (`*/30 * * * *`) llamaba a `catalog_dedupe_stats_
 ### Rollback
 
 Migración nueva que vuelva a programar el job con `select public.catalog_dedupe_stats_compute()`. Las funciones y la columna nuevas pueden quedar.
+
+## ADR-224: Webhooks de Getnet, Payway, Nave y Mobbex extraídos a handlers testeables (OPS-24)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · sin migración · Edges `getnet_webhook`, `payway_webhook`, `nave_webhook`, `mobbex_webhook` (sin cambio de comportamiento) · **Hito:** F8
+
+### Contexto
+
+OPS-24 pedía el patrón de OPS-23 (`_shared/mpWebhookHandlers.ts`: lógica fuera de `Deno.serve`, dependencias inyectadas, Edge como wrapper) para Getnet, Payway, Nave, MODO y Mobbex, con fixtures por proveedor y al menos 5 casos por proveedor (firma o autenticación inválida, aprobado idempotente, rechazado, monto distinto y error transitorio). Había tests de las funciones puras (`getnet*`, `nave*`, `payway*`, `mobbexSandbox`) pero ninguno del handler HTTP. MODO ya se había extraído en SEC-63 (`_shared/modoWebhookHandler.ts`, 16 casos en `tests/unit/modoWebhook.test.ts`).
+
+### Decisión
+
+1. **Un handler por proveedor en `_shared/`:** `getnetWebhookHandler.ts`, `paywayWebhookHandler.ts`, `naveWebhookHandler.ts` y `mobbexWebhookHandler.ts`, sin imports de URL ni `Deno.*`. La base, la credencial (`loadGetnetSlot` / `getnetAuth`, `loadProviderSecret`, `loadNaveConnection`), `intentSecretScope`, `fetch`, el reloj (Payway) y `console.error` llegan por `deps`. El puerto de la base (`WebhookDbPort`) y la página de retorno del navegador (idéntica en los tres que la usaban) viven en `_shared/webhookDbPort.ts`.
+2. **El límite por IP queda en el `index.ts`** (como en `mp_webhook` y `modo_webhook`), en el mismo punto del flujo que antes: sólo los POST (Getnet, Payway, Nave) o los POST con `?intent` (Mobbex) cuentan; los guardarraíles de código de SEC-30 / SEC-32 siguen leyendo el `index.ts`.
+3. **`checkHookToken` se sigue llamando en el handler** con una clave opcional `deps.hookSecret`: en la Edge no se pasa (la toma del entorno, igual que antes) y los tests usan una fija. `sec30HookTokens.test.ts` revisa el orden "token antes de re-consultar" en el handler de Getnet y Mobbex.
+4. **Nave usa las funciones reales de `_shared/nave_server.ts`** (`verifyAndApply`, `syncIntent`, `INTENT_COLS`, `channelOf`) inyectadas desde el wrapper: el handler no las importa porque `nave_server.ts` importa `createClient` desde esm.sh. El test las carga con `import()` dinámico y mockea ese módulo de esm.sh, así se prueban las transiciones condicionales y la auditoría reales.
+5. **MODO no se toca:** ya cumple con SEC-63 (re-consulta obligatoria, 503 si falla, 16 casos).
+6. **Sin redeploy inmediato** (decisión por defecto de OPS-23): las cuatro Edges se despliegan con la próxima tanda; el comportamiento no cambia.
+
+Los tests (`tests/unit/{getnet,payway,nave,mobbex}Webhook.test.ts`, fixtures en `tests/fixtures/webhooks/<proveedor>/`, utilidades en `tests/unit/webhookTestKit.ts`) fijan el contrato **actual**, incluidas sus diferencias entre proveedores: Getnet, Payway y Mobbex responden siempre 200 (un error de la API queda en Salud de webhooks y lo cubre el poll del POS); Nave responde 503 ante fallas transitorias. Payway y Nave no firman sus avisos (URL fija por cuenta, ADR-202): el caso "firma inválida" es un aviso forjado (pago de otra operación, host fuera de los de Nave, id inexistente).
+
+### Alternativas descartadas
+
+- **Mover el límite por IP al handler:** obligaba a reescribir los guardarraíles de código de SEC-30 / SEC-32 y no agrega nada testeable (el limitador tiene sus tests).
+- **Inyectar un `verifyAndApply` falso en Nave:** no probaría la idempotencia ni el monto, que viven en `nave_server.ts`.
+
+### Riesgos
+
+- Ninguno funcional si la revisión de equivalencia es correcta. Diferencias detectadas que ya existían y quedan documentadas por los tests, sin cambiar acá: Getnet y Payway no reintentan ante un 5xx del proveedor (200); Mobbex con la API caída deja el intent como estaba y responde 200.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm vitest run tests/unit/getnetWebhook.test.ts tests/unit/paywayWebhook.test.ts tests/unit/naveWebhook.test.ts tests/unit/mobbexWebhook.test.ts tests/unit/sec30HookTokens.test.ts tests/unit/sec32IpLimits.test.ts`, `deno check` de las 4 Edges, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node scripts/deploy-check.mjs`. Revisión independiente de equivalencia contra `origin/tanda/2026-12-28-3`.

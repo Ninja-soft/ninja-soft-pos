@@ -1,0 +1,42 @@
+{
+  "description": "Notificación de pago de Nave (URL fija del onboarding). La Edge valida payment_check_url contra los hosts Nave del ambiente y re-consulta GET /integrations/payments/{id} con el token del comercio.",
+  "intent": {
+    "id": "2e4c6a8b-0d1f-4b3c-9e5a-7f9b1d3c5e7a",
+    "amount": 12500,
+    "preference_id": "5c0f2a44-8d1e-4f6b-a3c7-9e2b4d6f8a10",
+    "provider_key": "nave"
+  },
+  "request": {
+    "method": "POST",
+    "body": {
+      "payment_id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
+      "payment_check_url": "https://api-sandbox.ranty.io/integrations/payments/9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
+      "external_payment_id": "2e4c6a8b-0d1f-4b3c-9e5a-7f9b1d3c5e7a"
+    }
+  },
+  "naveResponse": {
+    "id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a",
+    "external_payment_id": "2e4c6a8b-0d1f-4b3c-9e5a-7f9b1d3c5e7a",
+    "status": {
+      "name": "APPROVED",
+      "reason_code": null,
+      "reason_name": null
+    },
+    "payment_request": {
+      "id": "5c0f2a44-8d1e-4f6b-a3c7-9e2b4d6f8a10"
+    },
+    "payment_method": {
+      "type": "card",
+      "card_type": "DEBIT"
+    },
+    "transactions": [
+      {
+        "transaction_type": "PURCHASE",
+        "amount": {
+          "value": "12500.00",
+          "currency": "ARS"
+        }
+      }
+    ]
+  }
+}

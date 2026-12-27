@@ -1,0 +1,42 @@
+{
+  "description": "Mobbex dice aprobado pero el monto pedido re-consultado no es el del intent: no se toca el intent.",
+  "intent": {
+    "id": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+    "amount": 12500
+  },
+  "request": {
+    "method": "POST",
+    "body": {
+      "type": "checkout",
+      "data": {
+        "payment": {
+          "id": "op_3kQ9z7Wm",
+          "status": {
+            "code": "200"
+          },
+          "total": 12500
+        },
+        "checkout": {
+          "uid": "CHK:abc123"
+        }
+      }
+    }
+  },
+  "mobbexResponse": {
+    "result": true,
+    "data": {
+      "transaction": {
+        "payment": {
+          "id": "op_3kQ9z7Wm",
+          "reference": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+          "status": {
+            "code": "200",
+            "text": "x"
+          },
+          "total": 9000,
+          "requestedTotal": 9000
+        }
+      }
+    }
+  }
+}

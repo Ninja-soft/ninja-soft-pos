@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **SEC-31 queda cubierta por SEC-60 (ADR-203).** `mp_webhook` y `mp_orders_webhook` ya verifican `x-signature` en modo sombra desde SEC-60 (ADR-189): secreto `platform_secrets.mercadopago.webhook_secret` (el de `mp_billing_webhook`) para cobros OAuth y avisos de la app, motivos `signature_*` en `webhook_events` y pase a rechazo con `system_settings.mp_webhook_signature_mode = 'enforce'` (no se suma el flag de entorno `MP_WEBHOOK_SIG_ENFORCE`). Se agregan vectores fijos de firma (pago con `ts` en segundos, order alfanumérica con `ts` en ms, calculados con openssl) y la matriz ok / bad / missing × report / enforce / off en `tests/unit/mpSignature.test.ts`. Sin migración ni redeploy.
+
 ---
 
 ## [0.2.2] - 2026-12-27

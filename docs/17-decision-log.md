@@ -7992,3 +7992,31 @@ El pentest SEC-50 encontró que 7 de los 8 buckets públicos (`product-images`, 
 ### Rollback
 
 Migración nueva con `update storage.buckets set allowed_mime_types = null, file_size_limit = null where id in (…)`.
+
+## ADR-218: Seed demo reproducible con las RPC reales (OPS-16)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** OPS-21 / OPS-22 (flujos de caja y devoluciones contra Supabase local), ADR-083 (auditoría inmutable), ADR-046 (stock por sucursal)
+
+### Contexto
+
+F1.5 pedía un seed demo reproducible para ventas, productos, clientes y caja. `supabase/seed.sql` sólo carga planes y flags, y no había forma de levantar un negocio con datos para probar a mano, para el e2e local (OPS-17) ni para el restore de prueba (OPS-23). Esta máquina no tiene Docker: lo valida el job `rls` de CI (`supabase start`).
+
+### Decisión
+
+1. **Archivo aparte, `supabase/seed-demo.sql`**, no dentro de `seed.sql`: `db reset` y CI siguen con la base mínima y el demo se carga a pedido (`pnpm db:seed:demo`).
+2. **Las operaciones van por las RPC reales**, como el cajero (`set local role authenticated` + `request.jwt.claims` con `sub` y `app_metadata.current_tenant_id`): `open_cash_shift`, 20 × `create_sale` (efectivo, débito y una a cuenta corriente), `void_sale`, `return_sale_v2` y `close_cash_shift`. Nada se inserta directo en `sales`, `payments` ni `cash_movements`: el seed pasa por los triggers de caja, stock, auditoría y Z, y si una regla cambia, el seed se rompe en CI. Los datos base (negocio, usuarios, sucursales, cajas, catálogo, clientes) se cargan como `service_role`, igual que los tests de integración; los usuarios de `auth.users` / `auth.identities`, como postgres.
+3. **Idempotente**: UUIDs fijos (prefijo `d0000000-`), `insert … where not exists` (así una segunda corrida no dispara los triggers BEFORE de límites) y cada paso del turno mira el estado antes de actuar. Las ventas confirman de a una (`commit` dentro del `DO`): si la corrida se corta, la siguiente sigue desde la venta que falta.
+4. **Features por addon otorgado** (`multi_sucursal`, `cuenta_corriente`, `source = 'granted'`) y sin suscripción: el negocio no depende de los precios ni de los planes del seed base. `allow_negative_stock` prendido, como los tests de caja.
+5. **Guardarraíl**: `scripts/seed-demo.mjs` aborta si `DATABASE_URL` / `DB_URL` o `SUPABASE_TEST_URL` no apuntan a `127.0.0.1` / `localhost`; sin URL usa `docker exec` al contenedor local del proyecto. La password fija (`Demo-ninja-1234!`) y los emails `@demo.ninjasoft.local` sólo existen en bases locales.
+6. **Test**: `tests/integration/seed-demo.test.ts` corre el seed dos veces y compara conteos de 16 tablas del negocio, el login de los 4 usuarios, el Z (esperado = apertura + movimientos de efectivo, diferencia 0, 19 ventas completadas, 1 anulación), la cuenta corriente del cliente y `audit_chain_verify` ok.
+
+**Alternativas descartadas.** Script Node con supabase-js (como los tests): más fácil de depurar, pero la tarjeta pide SQL aplicable con psql y no deja UUIDs fijos en las ventas. Inserts directos en `sales` / `payments`: más rápido, pero no prueba ninguna regla y puede dejar datos que el producto nunca generaría (Z sin cuadrar, stock sin movimiento).
+
+### Riesgos residuales
+
+- Las 20 ventas quedan con la fecha y hora de la corrida (no hay ventas históricas para los reportes de varios días).
+- El demo es un kiosco de una sola caja con ventas; la Caja Norte queda sin turnos.
+
+### Rollback
+
+Borrar `supabase/seed-demo.sql`, `scripts/seed-demo.mjs`, el script `db:seed:demo` y los tests. En una base local, `pnpm db:reset` lo elimina.

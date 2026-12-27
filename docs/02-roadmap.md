@@ -100,7 +100,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [x] Health endpoint básico (`/api/health`) y checklist de monitoreo manual. *`GET /api/health` (liveness con env y commit) y `?deep=1` (Supabase Auth y base, 503 si falla), público sin redirect a login (`middleware.ts`), `lib/health.ts`, `tests/unit/health.test.ts`. Checklist en `docs/14-observability.md` §9.2 (ADR-098).*
 - [x] **Gating server-side real + hardening de seguridad SaaS** *(2026-06-08)*: enforcement backend de **medios de pago por plan** (trigger en `payments`, PRs #215/#240) y de **features de escritura** (descuentos/garantías/cuenta corriente/listas en `create_sale`/escrituras, con advisory lock en el correlativo, PR #250); hardening (policy de planes cerrada a `anon`, guards en RPCs, revokes defensivos, índices/policies de performance, PR #248); **auditoría SaaS exhaustiva** (seguridad/RLS/pagos/funcional/IA/emails) — base sólida, sin fugas, fixes aplicados. *La UI nunca es la única barrera (ver convención de features de plan en `CLAUDE.md`).*
 - [~] Backup/restore de Supabase probado en staging o entorno descartable. *Procedimiento escrito y verificable en `docs/security-reviews/disaster-recovery.md` §Backup y restore (dump lógico, restore en proyecto descartable, `deploy-check --remote`, conteos, `test:rls` y smoke; ADR-098). Falta ejecutarlo una vez (necesita un proyecto descartable o Docker) y confirmar plan, retención y PITR del proyecto.*
-- [ ] Seed/demo reproducible para ventas, productos, clientes y caja. *Pendiente: `supabase/seed.sql` sólo carga planes y flags; un seed demo necesita Supabase local (Docker) para validarlo.*
+- [x] Seed/demo reproducible para ventas, productos, clientes y caja. *`supabase/seed-demo.sql` + `pnpm db:seed:demo` (`scripts/seed-demo.mjs`, sólo local; OPS-16, ADR-218): negocio "Demo Kiosco" con 4 usuarios por rol, 2 sucursales y cajas, 30 productos, 10 clientes (uno con cuenta corriente) y un turno cerrado con 20 ventas, una anulación y una devolución hechas con las RPC reales. Idempotente; `tests/integration/seed-demo.test.ts` lo corre dos veces en el job `rls` y valida conteos, Z y `audit_chain_verify`. Ver `docs/12-testing.md` §7.*
 - [x] **Checklist de deploy y rollback verificable** *(ADR-098)*: `scripts/deploy-check.mjs` (`pnpm deploy:check`, en CI con `--base`) valida nombres y timestamps únicos de migraciones, que las existentes no se toquen, migraciones nuevas fuera de orden, y que las Edge con `verify_jwt = false` sean exactamente la lista pública (`[functions.*]` de `supabase/config.toml`, que ahora usa `supabase functions deploy`); con `--remote` o `--applied` imprime la última aplicada y las pendientes en orden, huecos y destructivas, y compara el `verify_jwt` desplegado. `docs/13-deployment.md` §7 y §11 al día con el flujo real. Tests `tests/unit/deployCheck.test.ts`.
 - [x] **Errores globales del front con mensaje humano y reporte** *(ADR-098)*: error boundaries `app/error.tsx`, `app/(app)/error.tsx`, `app/internal/error.tsx`, `app/global-error.tsx` y `app/not-found.tsx` con `components/errors/ErrorScreen.tsx`; reporte a `POST /api/client-error` (logs de Vercel, datos sensibles tachados). Tests `tests/unit/clientError.test.ts` y `tests/components/ErrorScreen.test.tsx`.
 - [x] **Límites de tamaño y ráfaga en endpoints públicos** *(ADR-098)*: las 16 Edge públicas leen el cuerpo con tope de 64 KB (`_shared/requestGuard.ts`); `payway_checkout`, `getnet_checkout` y `send_password_recovery` suman un tope por IP. La API v1 ya tenía límite por credencial y 1 MB (ADR-094). Tests `tests/unit/requestGuard.test.ts`. *Desplegadas (verificado 2026-11-17): las Edge públicas de prod leen con `readJsonLimited`.*
@@ -1897,7 +1897,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | Fase | Hechos/total | Parciales | Pendientes | % hecho | % con parciales a la mitad |
 |---|---|---|---|---|---|
 | **F0** | 8/10 | 2 | 0 | 80% | 90% |
-| **F1.5** | 13/17 | 3 | 1 | 76% | 85% |
+| **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 23/29 | 5 | 1 | 79% | 88% |
 | **F4** | 13/29 | 10 | 6 | 45% | 62% |
@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 721/1346 | 322 | 303 | 54% | 66% |
+| **Total** | 722/1346 | 322 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

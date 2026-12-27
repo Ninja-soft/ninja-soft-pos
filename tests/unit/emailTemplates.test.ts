@@ -6,7 +6,7 @@ import {
   EMAIL_TEMPLATES,
   sampleVars,
 } from "@/lib/email/templates";
-import { fallbackLayoutTemplate } from "@/lib/email/layout";
+import { fallbackLayoutTemplate, FLAME_ISOTIPO } from "@/lib/email/layout";
 import {
   buildReceiptEmailHtml,
   textOn,
@@ -79,7 +79,7 @@ describe("catálogo de emails del sistema", () => {
       expect(t.defaultSubject).not.toContain(EM_DASH);
       expectEmailRules(t.defaultHtml);
       expect(t.defaultHtml).toContain("https://pos.soft.ninja");
-      expect(t.defaultHtml).toContain("ninja-isotipo-flame.png");
+      expect(t.defaultHtml).toContain(FLAME_ISOTIPO);
       expect(t.defaultHtml).toContain("Ninja_POS_Light_glckmm");
       expect(t.defaultHtml).toContain("Ninja_Soft_Dark_h9aklw");
       expect(t.defaultHtml).toContain("Urquiza 3164");
@@ -143,6 +143,21 @@ describe("emails de comprobante", () => {
   });
 });
 
+describe("isotipo de los emails (OPS-59)", () => {
+  it("es un PNG propio servido por la app, no Storage", () => {
+    expect(FLAME_ISOTIPO).toBe("https://pos.soft.ninja/brand/ninja-isotipo-flame.png");
+    const png = readFileSync(resolve(ROOT, "public/brand/ninja-isotipo-flame.png"));
+    expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  });
+
+  it("ningún email ni Edge apunta al bucket `brand` inexistente", () => {
+    const dead = "/storage/v1/object/public/brand/";
+    expect(read("lib/email/layout.ts")).not.toContain(dead);
+    expect(read("supabase/functions/mp_billing_webhook/index.ts")).not.toContain(dead);
+    expect(read("supabase/functions/mp_billing_webhook/index.ts")).toContain(FLAME_ISOTIPO);
+  });
+});
+
 describe("artefactos generados", () => {
   it("mp_billing_webhook usa el layout de avisos actual", () => {
     const src = read("supabase/functions/mp_billing_webhook/index.ts");
@@ -155,12 +170,15 @@ describe("artefactos generados", () => {
     // Las plantillas que se suman después de ese rediseño se siembran en su
     // propia migración (p. ej. las de cobranza de 20261116100000, ADR-120):
     // las aplicadas no se reescriben.
-    const later = readdirSync(resolve(ROOT, "supabase/migrations"))
-      .filter((f) => f > "20261011160000" && f.endsWith(".sql"))
-      .map((f) => read(`supabase/migrations/${f}`))
-      .join("\n");
+    // Vale la migración MÁS NUEVA que siembra la clave (p. ej. OPS-59 cambió
+    // la URL del isotipo en todas con una migración nueva).
+    const migs = readdirSync(resolve(ROOT, "supabase/migrations"))
+      .filter((f) => f >= "20261011160000" && f.endsWith(".sql"))
+      .sort()
+      .map((f) => read(`supabase/migrations/${f}`));
     for (const t of EMAIL_TEMPLATES) {
-      const where = t.migration ? read(t.migration) : sql.includes(`('${t.key}',`) ? sql : later;
+      const seeded = migs.filter((m) => m.includes(`('${t.key}',`));
+      const where = seeded.at(-1) ?? (t.migration ? read(t.migration) : "");
       expect(where, t.key).toContain(`('${t.key}',`);
       expect(where, t.key).toContain(`$tpl$${t.defaultHtml}$tpl$`);
     }

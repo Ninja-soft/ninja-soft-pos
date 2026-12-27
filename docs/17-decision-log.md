@@ -7617,3 +7617,39 @@ ADR-083 dejó pendiente "anclar la cabeza de la cadena fuera de la base": `audit
 ### Verificación
 
 `tests/unit/auditAnchor.test.ts` (JSON canónico, vectores fijos de digest, fecha ART, ruta, destinos pendientes, base64 por tramos, plantilla del SQL), `tests/integration/rls-audit-anchor.test.ts` (canónico SQL = Edge, ancla sembrada ok también tras más actividad, alterada por hash / seq / digest, fecha sin ancla, guard de acceso, inmutabilidad y unique), `pnpm lint`, `pnpm typecheck`, CI.
+
+## ADR-208: Barrido automático de la superficie anon y cross-tenant del Data API (SEC-49)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Script `scripts/security/surface-sweep.mjs` (`pnpm security:sweep`) · Paso informativo del job `rls` de CI · **Base:** ADR-052 (`internal_scope`), SEC-07 (grants explícitos), SEC-13 (`anon-allowlist.json`), SEC-15 (lint de seguridad, `tenant-param-allowlist.json`)
+
+### Contexto
+
+Los tests de RLS prueban casos escritos a mano y el lint de SEC-15 mira el catálogo (quién puede ejecutar qué), pero nada **llama** a toda la superficie expuesta para ver qué responde de verdad. Una función nueva ejecutable por anon, una tabla con una policy floja o una RPC con `p_tenant` sin guard pasan si nadie escribió el test.
+
+### Decisión
+
+1. **Sólo contra el Supabase local.** Guard duro antes de cualquier llamada: la API (`SUPABASE_TEST_URL` / `API_URL`) y la base (`DB_URL`) tienen que ser `localhost`, `127.0.0.1`, `::1` o `host.docker.internal`, y ninguna key puede traer el claim `ref` (las keys demo del stack local no lo tienen; las de un proyecto hospedado sí). Si falla sale con código 2 sin tocar nada. Sin variables lee `supabase status -o env`.
+2. **Catálogo por psql** (como `security-lint` y `grants-parity`): `pg_proc` + `has_function_privilege` para las funciones de `public` (sin las de extensiones ni las `trigger`), `pg_class` para tablas y vistas.
+3. **Fase 1, anon → RPC.** Cada función que anon puede ejecutar se llama por `/rest/v1/rpc/<fn>` con todos los args en null y con args aleatorios por tipo (PRNG con semilla: reproducible). Respuestas: `denied` / `not_found` / `error` / `timeout` / `controlled` (error de negocio en 2xx) / `empty` / `data`. Si responde 2xx (`empty` o `data`): **high** si es SECURITY DEFINER fuera de la allowlist, **medium** si es VOLATILE (posible efecto), **info** si es INVOKER inmutable o estable (calcula con los permisos de anon). Las de `anon-allowlist.json` se reportan aparte como `allowlisted`.
+4. **Fase 2, anon → tablas.** `select=*&limit=1` en cada tabla o vista e insert de `{}` en cada tabla. Filas visibles = medium; insert aceptado = high.
+5. **Fase 3, ownerA → negocio B.** Siembra dos negocios (como `tests/integration/rls.test.ts`: tenants, usuarios con `app_metadata.current_tenant_id`, `tenant_users`, todas las features por addon para probar aislamiento y no gating) y en B un local, un producto y un cliente con una marca única. Cada RPC de authenticated con `p_tenant` / `p_tenant_id` / `p_*_id` se llama como ownerA con los IDs de B (por entidad: `p_store_id`, `p_from_store_id` → local de B; sin entidad sembrada, UUID aleatorio). Si la respuesta trae la marca de B es **high** (fuga); si trae otros datos, **review**.
+6. **Efectos colaterales por fase**, no por función: conteo de filas de todas las tablas antes y después de las fases 1-2 y de las filas con `tenant_id` = B antes y después de la fase 3. Por función habría que llamar de a una: no entra en 5 minutos.
+7. **Salida** en `tmp/surface-sweep.json` y `tmp/surface-sweep.md` (`/tmp/` en `.gitignore`). En CI corre después de `pnpm test:rls` con `continue-on-error: true`, el markdown va al resumen del job y los dos archivos al artefacto `surface-sweep` (14 días). `--strict` sale 1 con hallazgos high, para cuando el barrido quede limpio y se quiera bloquear.
+8. **Plan (CLAUDE.md §6).** Sin key nueva: es herramienta interna de seguridad, no función del producto.
+
+### Alternativas descartadas
+
+- **Bloquear CI desde el día uno:** el primer barrido va a traer falsos positivos (helpers inmutables, RPCs que devuelven `{ ok: false }` con otra forma); primero se revisa y se ajusta.
+- **Correrlo contra producción o un branch hospedado:** crea datos y llama RPCs con efectos. Sólo el stack local, que CI tira al final.
+- **Fuzzing con muchas combinaciones por función:** el tiempo crece por función; dos llamadas por RPC de anon y una por RPC cross-tenant entran en el presupuesto de 5 minutos.
+
+### Riesgos y deuda
+
+- Los args aleatorios no recorren todas las ramas: una RPC que sólo filtra con un ID válido de B en un parámetro sin entidad sembrada (p. ej. `p_register_id`) no se prueba a fondo. Sembrar más entidades en B mejora la cobertura.
+- `review` y `info` necesitan una mirada humana; falta una allowlist de tablas públicas por diseño (`plans`, `features`) para que no aparezcan como medium.
+- El efecto colateral se ve por fase, sin decir qué función lo causó.
+- Deja datos en la base local (`pnpm db:reset` los limpia).
+
+### Verificación
+
+`tests/unit/surfaceSweep.test.ts` (guard de destino, PRNG y args por tipo, parámetros de negocio, clasificación, severidades, diff de conteos, SQL del catálogo, markdown), corrida en el job `rls` de CI, `pnpm lint`, `pnpm typecheck`.

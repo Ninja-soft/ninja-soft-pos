@@ -49,6 +49,8 @@ supabase/.env
 ../ninjasoft-pos-*/
 
 # Misc
+# Reportes locales (p. ej. pnpm security:sweep, SEC-49)
+/tmp/
 .turbo/
 .cache/
 *.tsbuildinfo

@@ -17,6 +17,7 @@
     "test:e2e": "playwright test",
     "test:rls": "vitest run tests/integration",
     "security:snapshot": "node scripts/security/grants-snapshot.mjs",
+    "security:sweep": "node scripts/security/surface-sweep.mjs",
     "test:smoke": "playwright test tests/e2e/smoke-piloto.spec.ts --no-deps",
     "deploy:check": "node scripts/deploy-check.mjs",
     "release:prepare": "node scripts/release.mjs prepare",

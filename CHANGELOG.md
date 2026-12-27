@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Guards cross-tenant en PIN de supervisor, rol por local y panel del dueño (SEC-49a/b · ADR-210).** `supervisor_unlock`, `supervisor_methods_reset`, `supervisor_clear_pin` y `account_clear_supervisor_pin` responden `forbidden` (42501) si el usuario no es miembro del negocio y ya no dejan un `audit_logs` sobre un usuario ajeno. `user_store_role` devuelve null para un local de otro negocio y `owner_dashboard_stats` devuelve null para una sucursal no permitida (no había fuga de datos de B: devolvían el contexto del propio negocio). Migración `20270202140000_sec49ab_cross_tenant_guards.sql`, test `tests/integration/rls-sec49ab-cross-tenant.test.ts`.
+
 ---
 
 ## [0.2.5] - 2026-12-27

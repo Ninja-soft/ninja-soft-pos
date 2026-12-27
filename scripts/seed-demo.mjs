@@ -56,6 +56,15 @@ export function resolveTarget(env = process.env) {
       `seed-demo: SUPABASE_TEST_URL no es local (${env.SUPABASE_TEST_URL}); sólo 127.0.0.1 / localhost`,
     );
   }
+  if (
+    !dbUrl &&
+    env.DOCKER_CONTEXT &&
+    env.DOCKER_CONTEXT !== "default"
+  ) {
+    throw new Error(
+      `seed-demo: DOCKER_CONTEXT=${env.DOCKER_CONTEXT}; sólo el contexto default (daemon local)`,
+    );
+  }
   if (!dbUrl && !isLocalDockerHost(env.DOCKER_HOST)) {
     throw new Error(
       `seed-demo: DOCKER_HOST no es local (${redact(env.DOCKER_HOST ?? "")}); sólo el daemon de esta máquina`,
@@ -105,6 +114,17 @@ function hasPsql() {
   return !r.error && r.status === 0;
 }
 
+/**
+ * Ambiente de psql sin variables PG* (PGHOSTADDR, PGSERVICE…): libpq las
+ * aplica encima de la URI y podrían desviar la conexión validada como local.
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function psqlEnv(env = process.env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([k]) => !/^PG/i.test(k)),
+  );
+}
+
 const PSQL_ARGS = ["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-"];
 
 /**
@@ -122,6 +142,7 @@ export function runSeed(env = process.env, opts = {}) {
       ? spawnSync("psql", [target.url, ...PSQL_ARGS], {
           input: sql,
           encoding: "utf8",
+          env: psqlEnv(),
         })
       : spawnSync(
           "docker",

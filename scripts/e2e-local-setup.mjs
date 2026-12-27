@@ -138,6 +138,8 @@ function runSession(stack) {
     const m = line.match(/^export ([A-Z0-9_]+)='(.*)'$/);
     if (m) vars[m[1]] = m[2];
   }
+  // Los archivos de e2e-session.mjs ya no hacen falta: no dejar tokens sueltos.
+  for (const f of [file, path.join(tmpdir(), "ninjapos-e2e-session.ps1")]) fs.rmSync(f, { force: true });
   return vars;
 }
 

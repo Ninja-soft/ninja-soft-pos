@@ -47,6 +47,9 @@ describe.skipIf(!enabled)("e2e local · tenant QA y sesión (OPS-17)", () => {
   });
 
   it("global-setup inyecta la sesión del tenant QA", async () => {
+    // Vitest define BASE_URL="/" (el base de Vite); el suite usa la URL de la app.
+    const prevBase = process.env.BASE_URL;
+    process.env.BASE_URL = "http://localhost:3005";
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       const { default: globalSetup } = await import("../e2e/global-setup");
@@ -55,6 +58,7 @@ describe.skipIf(!enabled)("e2e local · tenant QA y sesión (OPS-17)", () => {
       expect(lines.some((l) => l.includes("sesión inyectada"))).toBe(true);
     } finally {
       log.mockRestore();
+      process.env.BASE_URL = prevBase;
     }
     const { AUTH_STATE_PATH } = await import("../e2e/support/env");
     const state = JSON.parse(fs.readFileSync(AUTH_STATE_PATH, "utf8")) as {

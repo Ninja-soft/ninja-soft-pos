@@ -8082,3 +8082,36 @@ Los specs de Playwright con sesión sólo corrían a mano contra producción con
 ### Rollback
 
 Borrar `supabase/seed-e2e.sql`, `scripts/e2e-local-setup.mjs`, el script `e2e:local`, los dos tests y los pasos del job `rls`. En una base local, `pnpm db:reset` borra el tenant.
+
+## ADR-222: Guard antes de buscar en `internal_staff_delete_bank_account` y una sola firma de `internal_save_plan` (SEC-66)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203150000_sec66_plan_overload_staff_order.sql` · **Base:** ADR-219 (matriz RPC × rol, OPS-27), ADR-121 (participación del staff)
+
+### Contexto
+
+La matriz de OPS-27 marcó dos RPC internas con `viewer: "datos"` / `owner: "datos"`:
+
+- `internal_save_plan` tenía dos sobrecargas: la de 9 argumentos (`20260608110000`, reescrita por `20260608420000_email_autosend`) y la de 12 (`20260608170000_save_plan_extended`). Llamada con 9 argumentos, PostgREST contesta PGRST203 (ambigua: los 3 extra de la de 12 tienen default). El front (`modules/internal/api.ts` → `savePlan`, usado por `PlanEditorModal`) manda siempre los 12; ninguna Edge Function, script ni test llama a la de 9. En prod existen las dos con grant a `authenticated`.
+- `internal_staff_delete_bank_account` buscaba la cuenta antes del guard: cualquiera con sesión distinguía `account_not_found` de `forbidden`, un oráculo de existencia de IDs. El cuerpo en prod es el de `20261116300000_staff_participacion` (md5 de `prosrc` = `390caebd49dd364bd53e7dee8684f0ee` en los dos).
+
+### Decisión
+
+1. `drop function if exists public.internal_save_plan(uuid, text, text, text, text, numeric, integer, jsonb, boolean)`. No es destructivo de datos: es una función sin llamadores.
+2. `internal_staff_delete_bank_account` reescrita con el mismo cuerpo, salvo el orden: primero `staff_is_owner() or exists (staff_my_member_ids())` → `forbidden`; después la búsqueda filtrada por `staff_is_owner() or member_id in (staff_my_member_ids())` → `account_not_found`. Una cuenta ajena y una inexistente contestan lo mismo. Baja lógica, reasignación de la predeterminada y `staff_audit` sin cambios.
+3. Se sacan las marcas de deuda de las dos del manifiesto (`tests/fixtures/rpcRoleManifest.ts`) y la firma de 9 de `grants.expected.json` y `types/database.ts`.
+
+**Alternativas descartadas.** Mantener `forbidden` para la cuenta ajena de otra persona del staff: sigue revelando que el ID existe. Dejar la sobrecarga de 9 con `revoke`: deja código muerto que diverge (ver riesgo).
+
+### Riesgos residuales
+
+- Cambia el error que ve una persona del staff al borrar una cuenta ajena (`forbidden` → `account_not_found`); el panel no ofrece borrar cuentas ajenas.
+- **Seguimiento:** `20260608420000_email_autosend` pasó el aviso de aumento de precio a la plantilla `price_increase` (`enqueue_system_email`) sólo en la firma de 9, que nadie llamaba; la de 12 (la que usa el editor) sigue con el `insert into system_emails` de HTML armado a mano. Esta migración no lo cambia (manda emails a negocios reales): queda como tarea aparte.
+- `internal_save_plan` usa `is_internal()` y no `internal_scope()` (sin cambios acá).
+
+### Rollback
+
+Migración nueva que recree la firma de 9 desde `20260608420000_email_autosend` (con su `revoke`/`grant`) y el cuerpo anterior de `internal_staff_delete_bank_account` desde `20261116300000_staff_participacion`.
+
+### Verificación
+
+Job `rls` de CI: `rpc-matriz-roles.test.ts` (las dos ya niegan por permiso y la firma de 9 ya no está) y `rls-staff-participacion.test.ts` (sin staff → `forbidden` para cuenta propia, ajena o inexistente; staff → misma respuesta para ajena e inexistente; la propia se borra con auditoría; `internal_save_plan` con 9 argumentos contesta `forbidden`, no PGRST203). `pnpm lint`, `pnpm typecheck`, `pnpm test`.

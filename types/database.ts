@@ -3897,38 +3897,23 @@ export type Database = {
         }
         Returns: string
       }
-      internal_save_plan:
-        | {
-            Args: {
-              p_description: string
-              p_icon: string
-              p_id: string
-              p_is_active: boolean
-              p_key: string
-              p_limits: Json
-              p_monthly_price: number
-              p_name: string
-              p_trial_days: number
-            }
-            Returns: string
-          }
-        | {
-            Args: {
-              p_description: string
-              p_icon: string
-              p_id: string
-              p_image_url?: string
-              p_is_active: boolean
-              p_is_recommended?: boolean
-              p_key: string
-              p_limits: Json
-              p_monthly_price: number
-              p_name: string
-              p_secondary_name?: string
-              p_trial_days: number
-            }
-            Returns: string
-          }
+      internal_save_plan: {
+        Args: {
+          p_description: string
+          p_icon: string
+          p_id: string
+          p_image_url?: string
+          p_is_active: boolean
+          p_is_recommended?: boolean
+          p_key: string
+          p_limits: Json
+          p_monthly_price: number
+          p_name: string
+          p_secondary_name?: string
+          p_trial_days: number
+        }
+        Returns: string
+      }
       internal_set_addon: {
         Args: { p_active: boolean; p_addon_key: string; p_tenant_id: string }
         Returns: undefined

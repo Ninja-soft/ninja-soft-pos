@@ -7012,13 +7012,6 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
-      "sig": "internal_save_plan(p_id uuid, p_key text, p_name text, p_description text, p_icon text, p_monthly_price numeric, p_trial_days integer, p_limits jsonb, p_is_active boolean)"
-    },
-    {
-      "anon": false,
-      "authenticated": true,
-      "config": "search_path=public, pg_temp",
-      "secdef": true,
       "sig": "internal_save_plan(p_id uuid, p_key text, p_name text, p_description text, p_icon text, p_monthly_price numeric, p_trial_days integer, p_limits jsonb, p_is_active boolean, p_secondary_name text, p_image_url text, p_is_recommended boolean)"
     },
     {

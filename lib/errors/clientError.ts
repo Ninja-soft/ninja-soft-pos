@@ -13,16 +13,39 @@ export interface HumanError {
 const UPDATE_RE = /ChunkLoadError|Loading (CSS )?chunk [\w-]+ failed|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/i;
 const NETWORK_RE = /Failed to fetch|NetworkError|Load failed|Network request failed|ERR_INTERNET_DISCONNECTED|fetch failed/i;
 
-export function classifyError(error: unknown): ClientErrorKind {
+/** Contexto del navegador al fallar. `online: false` = navigator.onLine apagado. */
+export interface ErrorContext {
+  online?: boolean;
+}
+
+/**
+ * Un chunk que no carga es "versión nueva" sólo con conexión: sin conexión
+ * (PRD-67) es la red, y recargar ahí deja al cajero sin pantalla.
+ */
+export function classifyError(error: unknown, ctx: ErrorContext = {}): ClientErrorKind {
   const e = error as { name?: string; message?: string } | null;
   const text = `${e?.name ?? ""} ${e?.message ?? ""}`;
-  if (UPDATE_RE.test(text)) return "update";
+  if (UPDATE_RE.test(text)) return ctx.online === false ? "network" : "update";
   if (NETWORK_RE.test(text)) return "network";
   return "unknown";
 }
 
-export function humanError(error: unknown): HumanError {
-  const kind = classifyError(error);
+/** ¿Es un chunk que no cargó por falta de conexión (no un deploy nuevo)? */
+export function isOfflineChunkError(error: unknown, ctx: ErrorContext = {}): boolean {
+  const e = error as { name?: string; message?: string } | null;
+  return ctx.online === false && UPDATE_RE.test(`${e?.name ?? ""} ${e?.message ?? ""}`);
+}
+
+export function humanError(error: unknown, ctx: ErrorContext = {}): HumanError {
+  const kind = classifyError(error, ctx);
+  if (isOfflineChunkError(error, ctx)) {
+    return {
+      kind,
+      title: "Sin conexión",
+      description:
+        "Esta parte de NinjaSoft todavía no se descargó en este dispositivo. No recargues: cuando vuelva internet, probá de nuevo. Las ventas sin conexión quedan guardadas.",
+    };
+  }
   if (kind === "update") {
     return {
       kind,
@@ -85,12 +108,13 @@ export function buildReport(input: {
   boundary: string;
   href: string;
   release?: string | null;
+  online?: boolean;
 }): ClientErrorReport {
   const e = (input.error ?? {}) as { name?: unknown; message?: unknown; stack?: unknown; digest?: unknown };
   const str = (v: unknown, max: number) => (typeof v === "string" ? redact(v).slice(0, max) : "");
   return {
     boundary: input.boundary.slice(0, 40),
-    kind: classifyError(input.error),
+    kind: classifyError(input.error, { online: input.online }),
     name: str(e.name, 80) || "Error",
     message: str(e.message, 500),
     digest: typeof e.digest === "string" ? e.digest.slice(0, 64) : null,

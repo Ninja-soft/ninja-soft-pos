@@ -167,6 +167,10 @@ import { PosDrawerButton } from "@/components/hardware/PosDrawerButton";
 // precargan en idle tras el primer render.
 const loadPosModals = () => import("@/components/pos/PosModals");
 const loadCheckout = () => import("@/components/pos/checkout/CheckoutSheetConnected");
+// Bloques que la hoja de cobro monta apenas se abre (PRD-67): sin precargarlos,
+// abrirla por primera vez ya sin conexión no encuentra el chunk.
+const loadCheckoutItems = () => import("@/components/pos/checkout/CheckoutItemsBlock");
+const loadCheckoutDelivery = () => import("@/components/pos/checkout/CheckoutDeliveryBlock");
 const loadQrCheckout = () => import("@/components/pos/QrCheckoutModal");
 const loadPointCheckout = () => import("@/components/pos/PointCheckoutModal");
 const loadVariantPicker = () => import("@/components/pos/VariantPickerModal");
@@ -216,15 +220,9 @@ const OrderFromCartModal = dynamic(() => import("@/components/orders/OrderFromCa
 // ADR-136: entregas de la venta (chunk aparte, se baja al abrirlo).
 const FulfillmentModal = dynamic(() => import("@/components/pos/fulfillment/FulfillmentModal").then((m) => m.FulfillmentModal), { ssr: false });
 // ADR-146: entrega dentro de la hoja de cobro y remito después de cobrar.
-const CheckoutDeliveryBlock = dynamic(
-  () => import("@/components/pos/checkout/CheckoutDeliveryBlock").then((m) => m.CheckoutDeliveryBlock),
-  { ssr: false },
-);
+const CheckoutDeliveryBlock = dynamic(() => loadCheckoutDelivery().then((m) => m.CheckoutDeliveryBlock), { ssr: false });
 // Pestaña "Ítems" de la hoja de cobro (cantidad, precio y comentario por renglón).
-const CheckoutItemsBlock = dynamic(
-  () => import("@/components/pos/checkout/CheckoutItemsBlock").then((m) => m.CheckoutItemsBlock),
-  { ssr: false },
-);
+const CheckoutItemsBlock = dynamic(() => loadCheckoutItems().then((m) => m.CheckoutItemsBlock), { ssr: false });
 const RemitoIssueModal = dynamic(() => import("@/components/remitos/RemitoIssueModal").then((m) => m.RemitoIssueModal), { ssr: false });
 const RemitoDetailModal = dynamic(() => import("@/components/remitos/RemitoDetailModal").then((m) => m.RemitoDetailModal), { ssr: false });
 const PosShortcutsHelp = dynamic(() => loadShortcutsHelp().then((m) => m.PosShortcutsHelp), { ssr: false });
@@ -238,6 +236,8 @@ function preloadPosModals() {
   for (const load of [
     loadPosModals,
     loadCheckout,
+    loadCheckoutItems,
+    loadCheckoutDelivery,
     loadQrCheckout,
     loadPointCheckout,
     loadVariantPicker,
@@ -269,11 +269,13 @@ function PosPageInner() {
   const { toast } = useToast();
   useEffect(() => {
     const w = window as Window & {
-      requestIdleCallback?: (cb: () => void) => number;
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(preloadPosModals);
+      // Tope de 2 s (PRD-67): si se corta internet enseguida, la hoja de cobro
+      // ya tiene que estar bajada para vender offline.
+      const id = w.requestIdleCallback(preloadPosModals, { timeout: 2000 });
       return () => w.cancelIdleCallback?.(id);
     }
     const t = setTimeout(preloadPosModals, 1500);

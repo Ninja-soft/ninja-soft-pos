@@ -7,6 +7,7 @@ import {
   buildReport,
   classifyError,
   humanError,
+  isOfflineChunkError,
   redact,
   reportClientError,
   safePath,
@@ -19,6 +20,40 @@ describe("clasificación y mensaje humano", () => {
     expect(classifyError(e)).toBe("update");
     expect(humanError(e).title).toMatch(/versión nueva/);
     expect(classifyError(new TypeError("Failed to fetch dynamically imported module: /x.js"))).toBe("update");
+  });
+
+  it("PRD-67: chunk que no carga sin conexión = red, no versión nueva", () => {
+    const e = Object.assign(new Error("Loading chunk 593 failed."), { name: "ChunkLoadError" });
+    expect(classifyError(e, { online: false })).toBe("network");
+    expect(isOfflineChunkError(e, { online: false })).toBe(true);
+    const h = humanError(e, { online: false });
+    expect(h.kind).toBe("network");
+    expect(h.title).not.toMatch(/versión nueva/);
+    expect(h.title).toMatch(/Sin conexión/);
+    expect(h.description).toMatch(/No recargues/);
+    expect(h.description).toMatch(/ventas sin conexión quedan guardadas/);
+    // Import dinámico nativo (Safari / Firefox), también sin conexión.
+    expect(classifyError(new TypeError("Importing a module script failed."), { online: false })).toBe("network");
+  });
+
+  it("PRD-67: con conexión (o sin dato) un chunk que no carga sigue siendo versión nueva", () => {
+    const e = Object.assign(new Error("Loading chunk 593 failed."), { name: "ChunkLoadError" });
+    expect(classifyError(e, { online: true })).toBe("update");
+    expect(isOfflineChunkError(e, { online: true })).toBe(false);
+    expect(isOfflineChunkError(e)).toBe(false);
+    expect(humanError(e, { online: true }).title).toMatch(/versión nueva/);
+  });
+
+  it("PRD-67: sin conexión un error común no se disfraza de chunk", () => {
+    expect(isOfflineChunkError(new TypeError("Failed to fetch"), { online: false })).toBe(false);
+    expect(humanError(new TypeError("Failed to fetch"), { online: false }).description).toMatch(/Ventas/);
+    expect(classifyError(new Error("boom"), { online: false })).toBe("unknown");
+  });
+
+  it("PRD-67: el reporte registra el chunk offline como red", () => {
+    const e = Object.assign(new Error("Loading chunk 593 failed."), { name: "ChunkLoadError" });
+    expect(buildReport({ error: e, boundary: "panel", href: "https://a.b/pos", online: false }).kind).toBe("network");
+    expect(buildReport({ error: e, boundary: "panel", href: "https://a.b/pos" }).kind).toBe("update");
   });
 
   it("sin red = conexión, y avisa revisar Ventas antes de repetir un cobro", () => {

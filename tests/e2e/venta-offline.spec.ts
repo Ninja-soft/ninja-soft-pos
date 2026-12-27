@@ -43,16 +43,9 @@ test.describe("venta offline", () => {
     await addToCart(page, PRODUCT);
     // Dar tiempo a la foto local del catálogo.
     await page.waitForTimeout(1500);
-    // OPS-18: la hoja de cobro carga chunks diferidos; sin un service worker
-    // activo, abrirla por primera vez ya sin conexión cae en "Hay una versión
-    // nueva" (ChunkLoadError). Se abre una vez con conexión antes de cortar.
-    // Bug real registrado aparte (tarjeta de seguimiento en ADR-226).
-    {
-      const warm = await openCheckout(page);
-      await warm.getByRole("button", { name: new RegExp(`^${escapeRe("Efectivo")}`) }).first().click();
-      await page.keyboard.press("Escape");
-      await expect(warm).toHaveCount(0);
-    }
+    // PRD-67: la hoja de cobro se abre por PRIMERA vez ya sin conexión y sin
+    // service worker activo. Sus chunks se precargan al montar el POS; si no,
+    // cae en "Hay una versión nueva" (ChunkLoadError).
 
     await context.setOffline(true);
     const banner = page.getByTestId("pos-offline-banner");

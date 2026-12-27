@@ -1897,7 +1897,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | Fase | Hechos/total | Parciales | Pendientes | % hecho | % con parciales a la mitad |
 |---|---|---|---|---|---|
 | **F0** | 8/10 | 2 | 0 | 80% | 90% |
-| **F1.5** | 13/17 | 3 | 1 | 76% | 85% |
+| **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 23/29 | 5 | 1 | 79% | 88% |
 | **F4** | 13/29 | 10 | 6 | 45% | 62% |
@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 721/1346 | 322 | 303 | 54% | 66% |
+| **Total** | 722/1346 | 322 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

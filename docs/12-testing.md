@@ -124,33 +124,50 @@ it('aplica descuento del 10%', () => {
 
 ## 7. Setup de testing local
 
-### Estado actual de scripts
-
-Hoy `package.json` expone:
+### Scripts
 
 ```bash
-pnpm test          # Vitest single run
+pnpm test          # Vitest single run (las suites de integración se saltan sin Supabase local)
 pnpm test:watch    # Vitest watch
+pnpm test:rls      # suites de tests/integration contra Supabase local
+pnpm test:e2e      # Playwright
+pnpm db:start      # supabase start + desprograma crons que llaman a prod (OPS-58)
+pnpm db:reset      # supabase db reset + lo mismo
+pnpm db:seed:demo  # negocio "Demo Kiosco" (OPS-16)
 pnpm lint
 pnpm typecheck
 pnpm build
 ```
 
-Scripts objetivo todavía no agregados al repo: `test:e2e`, `test:coverage`, `db:reset` y helpers de fixtures. Hasta que existan, no usarlos en instrucciones operativas.
-
 ```bash
-# 1. Levantar Supabase local
-supabase start
+# 1. Levantar Supabase local (aplica migraciones y supabase/seed.sql)
+pnpm db:start
 
-# 2. Aplicar migraciones
-supabase db reset
+# 2. (Opcional) Negocio de demostración
+pnpm db:seed:demo
 
-# 3. Sembrar datos de test
-psql "$DATABASE_URL" -f tests/fixtures/seed.sql
-
-# 4. Correr tests
-pnpm test
+# 3. Correr las suites contra la base local
+eval "$(supabase status -o env | sed 's/^/export /')"
+export SUPABASE_TEST_URL="$API_URL" SUPABASE_TEST_ANON_KEY="$ANON_KEY" SUPABASE_TEST_SERVICE_KEY="$SERVICE_ROLE_KEY"
+pnpm test:rls
 ```
+
+### Seed demo reproducible (OPS-16, ADR-218)
+
+`supabase/seed-demo.sql`, aplicado por `scripts/seed-demo.mjs` (`pnpm db:seed:demo`). **Sólo local:** el script se niega a correr si `DATABASE_URL` / `DB_URL` o `SUPABASE_TEST_URL` no apuntan a `127.0.0.1` / `localhost`. Con `DB_URL` y `psql` usa psql; si no, `docker exec` al contenedor `supabase_db_<project_id>`. No forma parte de `supabase/seed.sql`: `db reset` no lo carga solo.
+
+Contenido (UUIDs fijos con prefijo `d0000000-`):
+
+- Negocio **Demo Kiosco** (`demo-kiosco`) con `multi_sucursal` y `cuenta_corriente` otorgadas como addons (sin suscripción).
+- Usuarios `owner@`, `manager@`, `cashier@` y `viewer@demo.ninjasoft.local`, password `Demo-ninja-1234!` (sólo local).
+- 2 sucursales (Centro principal, Barrio Norte), 1 caja en cada una.
+- 6 categorías y 30 productos con stock (entra en la sucursal principal).
+- 10 clientes; "Cliente Cuenta Corriente" con límite de $50.000 y una venta a cuenta.
+- Un turno cerrado de la Caja Centro, abierto por el cajero con $20.000: 20 ventas, la 5 anulada y una devolución parcial de la 10, cerrado contando lo esperado (diferencia 0, con su Z).
+
+Las ventas, la anulación, la devolución, la apertura y el cierre pasan por las RPC reales (`create_sale`, `void_sale`, `return_sale_v2`, `open_cash_shift`, `close_cash_shift`) como el cajero (`set local role authenticated` + `request.jwt.claims`), nunca con inserts directos: el seed también prueba las reglas. Es idempotente: correrlo de nuevo no duplica nada y, si se cortó a mitad de las ventas, sigue desde la que falta.
+
+`tests/integration/seed-demo.test.ts` (job `rls` de CI) lo corre dos veces y verifica los conteos, que la segunda corrida no cambia nada, el login de los cuatro usuarios, que el Z del turno cuadra con los movimientos de caja y que `audit_chain_verify` del negocio da ok. El guardarraíl de URL tiene test unitario (`tests/unit/seedDemoGuard.test.ts`).
 
 ## 8. CI
 

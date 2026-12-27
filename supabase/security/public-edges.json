@@ -5,7 +5,7 @@
     {
       "name": "catalog_purchase_webhook",
       "auth": ["reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": null,
       "tasks": ["SEC-32"],
@@ -41,7 +41,7 @@
     {
       "name": "dlocalgo_webhook",
       "auth": ["hmac", "reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
       "tasks": ["SEC-32"],
@@ -77,7 +77,7 @@
     {
       "name": "ml_oauth_callback",
       "auth": ["state"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": null,
       "tasks": ["SEC-32"],
@@ -113,7 +113,7 @@
     {
       "name": "mp_billing_webhook",
       "auth": ["hmac", "reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
       "tasks": ["SEC-32"],
@@ -122,7 +122,7 @@
     {
       "name": "mp_oauth_callback",
       "auth": ["state"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": null,
       "tasks": ["SEC-32"],
@@ -131,7 +131,7 @@
     {
       "name": "mp_orders_webhook",
       "auth": ["hmac", "reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
       "tasks": ["SEC-32"],
@@ -140,16 +140,16 @@
     {
       "name": "mp_token_broker",
       "auth": ["api_key"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": false,
-      "unitTest": null,
+      "unitTest": "tests/unit/sec32IpLimits.test.ts",
       "tasks": ["SEC-32"],
-      "notes": "Otro sistema del mismo negocio (servidor a servidor). x-api-key nsmp_… comparada por SHA-256 en mp_token_broker_keys, revocable, allowed_ips opcional (primer x-forwarded-for). No lee el cuerpo. Devuelve el access token de MP de producción; audita cada entrega."
+      "notes": "Otro sistema del mismo negocio (servidor a servidor). x-api-key nsmp_… comparada por SHA-256 en mp_token_broker_keys, revocable, allowed_ips opcional (primer x-forwarded-for). No lee el cuerpo. Devuelve el access token de MP de producción; audita cada entrega. SEC-32: 30/min por IP (429) y bloqueo de 15 min a los 10 fallos de IP fuera de allowed_ips (failed_attempts / locked_until; bloqueada responde 401 invalid_key, igual que una clave inexistente)."
     },
     {
       "name": "mp_webhook",
       "auth": ["hmac", "reconsulta"],
-      "ipLimit": false,
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
       "tasks": ["SEC-32"],

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Límite por IP en las Edges públicas de MP, dLocal Go, catálogo y OAuth, y bloqueo de claves del broker (SEC-32 · ADR-200).** `createIpLimiter` (en memoria por isolate) con umbral por tipo desde `_shared/requestGuard.ts` (`IP_LIMITS`): **120/min** en `mp_webhook`, `mp_orders_webhook`, `mp_billing_webhook`, `dlocalgo_webhook` y `catalog_purchase_webhook`, que al pasarse responden 200 sin procesar (el proveedor no reintenta en loop) y lo anotan como `ip_rate_limited` en `webhook_events`; **20/min** en `mp_oauth_callback` y `ml_oauth_callback` y **30/min** en `mp_token_broker`, con 429 `rate_limited`. `mp_token_broker` además cuenta los usos de una clave válida desde una IP fuera de `allowed_ips` (`failed_attempts`) y a los 10 la bloquea 15 minutos (`locked_until`, audita `mp_token_broker_locked`); bloqueada responde `401 invalid_key` igual que una clave inexistente y un éxito reinicia el contador. Una clave inexistente no tiene fila: ahí frena sólo el límite por IP. Migración `20270131100000_sec32_broker_lockout.sql` (columnas aditivas + RPC `_mp_token_broker_register_failure` SECURITY DEFINER sólo para `service_role`). Tests `tests/unit/sec32IpLimits.test.ts` y `tests/integration/rls-broker-lockout.test.ts`. Redeploy: las 8 Edges citadas.
+
 ---
 
 ## [0.2.1] - 2026-12-26

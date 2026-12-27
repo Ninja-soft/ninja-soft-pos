@@ -4,7 +4,7 @@
 // mp_oauth_start + el intercambio del `code` contra MP. Intercambia el code por
 // tokens, los guarda en payment_secrets del tenant y marca el medio conectado.
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, readJsonLimited } from "../_shared/requestGuard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import {
   loadProviderSecret,
@@ -25,9 +25,13 @@ const json = (b: unknown, s = 200) =>
     headers: { ...cors, "Content-Type": "application/json" },
   });
 
+// SEC-32 (ADR-200): límite por IP (en memoria por isolate) → 429.
+const limiter = createIpLimiter(IP_LIMITS.oauthCallback, IP_LIMIT_WINDOW_MS);
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+  if (!limiter.hit(clientIp(req))) return json({ error: "rate_limited" }, 429);
 
   const url = Deno.env.get("SUPABASE_URL")!;
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;

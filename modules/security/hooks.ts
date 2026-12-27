@@ -62,6 +62,18 @@ export function useOneTimeList(enabled = true) {
   return useQuery({ queryKey: ["security", "one-time"], queryFn: () => securityApi.oneTimeList(), enabled });
 }
 
+export function useNotifyPrefs(enabled = true) {
+  return useQuery({ queryKey: ["security", "notify-prefs"], queryFn: () => securityApi.notifyPrefs(), enabled });
+}
+
+export function useSaveNotifyPrefs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (p: { bell: boolean; email: boolean }) => securityApi.saveNotifyPrefs(p),
+    onSuccess: (data) => qc.setQueryData(["security", "notify-prefs"], data),
+  });
+}
+
 export function useMyAuthHistory(enabled = true) {
   return useQuery({ queryKey: ["security", "my-history"], queryFn: () => securityApi.myHistory(), enabled });
 }

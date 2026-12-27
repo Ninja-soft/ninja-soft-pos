@@ -6,7 +6,9 @@ import {
   Clock,
   Copy,
   KeyRound,
+  Bell,
   Lock,
+  Mail,
   MessageCircle,
   RefreshCw,
   ShieldCheck,
@@ -20,6 +22,7 @@ import { Callout } from "@/components/ui/Callout";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import { Segmented } from "@/components/ui/Segmented";
+import { Switch } from "@/components/ui/Switch";
 import { SpinnerBlock } from "@/components/ui/Spinner";
 import { useToast } from "@/components/ui/Toast";
 import { IntegrationLogo, integrationLabel, type IntegrationKey } from "@/components/ui/IntegrationLogo";
@@ -29,9 +32,11 @@ import {
   useMyAuthHistory,
   useMyPins,
   useMyPinsMutations,
+  useNotifyPrefs,
   useOneTimeList,
   usePinMutations,
   useRotatingCode,
+  useSaveNotifyPrefs,
 } from "@/modules/security/hooks";
 import type { MyPins, OneTimeCreated, TotpEnrollment } from "@/modules/security/api";
 import { ACTION_INFO, PIN_ACTIONS, type PinAction } from "@/lib/security/pinPolicy";
@@ -224,6 +229,7 @@ export function MyPinsPanel() {
       )}
       {has("rotating") && !rotatingOn && <RotatingCard pins={pins} />}
       {has("totp") && <TotpCard pins={pins} />}
+      <NotifyPrefsCard />
       <HistoryList />
     </div>
   );
@@ -751,6 +757,65 @@ export function FixedPinCard() {
   );
 }
 FixedPinCard.displayName = "FixedPinCard";
+
+// ── Avisos de uso (SEC-39, ADR-213) ───────────────────────────────────────────
+function NotifyPrefsCard() {
+  const { toast } = useToast();
+  const { data: prefs, isLoading } = useNotifyPrefs();
+  const save = useSaveNotifyPrefs();
+
+  if (isLoading) return null;
+  if (!prefs) return null;
+
+  async function change(next: { bell: boolean; email: boolean }) {
+    try {
+      await save.mutateAsync(next);
+    } catch {
+      toast({ title: "No se pudo guardar el aviso", variant: "error" });
+    }
+  }
+
+  const rows = [
+    {
+      key: "bell" as const,
+      icon: Bell,
+      title: "Aviso en la campana",
+      desc: "Cuando alguien usa tu PIN o lo bloquea por intentos fallidos.",
+    },
+    {
+      key: "email" as const,
+      icon: Mail,
+      title: "Aviso por mail",
+      desc: prefs.has_email
+        ? "Sale con el email del negocio. Si el negocio no lo configuró, no se manda."
+        : "Tu usuario no tiene email cargado, así que no se manda.",
+    },
+  ];
+
+  return (
+    <section className={FLAT_PANEL}>
+      <CardHeader icon={Bell} title="Avisos de uso" desc="Enterate cuando se usa tu PIN para autorizar algo." />
+      <ul className="divide-y divide-border">
+        {rows.map((r) => (
+          <li key={r.key} className="flex items-center gap-3 p-4">
+            <r.icon size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium">{r.title}</p>
+              <p className="text-xs text-muted-foreground">{r.desc}</p>
+            </div>
+            <Switch
+              checked={prefs[r.key]}
+              label={r.title}
+              disabled={save.isPending}
+              onCheckedChange={(v) => change({ bell: prefs.bell, email: prefs.email, [r.key]: v })}
+            />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+NotifyPrefsCard.displayName = "NotifyPrefsCard";
 
 // ── Historial ─────────────────────────────────────────────────────────────────
 function HistoryList() {

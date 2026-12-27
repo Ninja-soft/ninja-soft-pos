@@ -1699,6 +1699,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_pin_notify(p_tenant uuid, p_kind text, p_supervisor uuid, p_requester uuid, p_action text, p_amount numeric, p_ref uuid, p_locked_until timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_platform_padron_status()"
     },
     {
@@ -11931,6 +11938,20 @@
     {
       "anon": false,
       "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "supervisor_notify_prefs_get()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "supervisor_notify_prefs_save(p_bell boolean, p_email boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
       "config": "search_path=public, extensions, pg_temp",
       "secdef": true,
       "sig": "supervisor_one_time_create(p_minutes integer, p_action text, p_max_amount numeric, p_note text)"
@@ -17539,6 +17560,15 @@
       "authenticated": "",
       "columns": {},
       "kind": "r",
+      "name": "supervisor_notify_prefs",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
       "name": "supervisor_one_time_pins",
       "policies": 0,
       "rls": true
@@ -17558,6 +17588,15 @@
       "columns": {},
       "kind": "r",
       "name": "supervisor_pin_methods",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "supervisor_pin_notices",
       "policies": 0,
       "rls": true
     },

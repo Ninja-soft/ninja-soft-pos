@@ -84,6 +84,14 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
   supervisor_pin_notices: {
     migration: "20270202173900_sec39_pin_use_notify.sql",
     sql: "revoke all on table public.supervisor_pin_notices from anon, authenticated;",
+  },  // OPS-35 (ADR-229): incidentes de operación; staff lee por RLS (internal_scope), escribe service_role.
+  ops_incidents: {
+    migration: "20270203180000_ops35_ops_incidents.sql",
+    sql: "grant select on table public.ops_incidents to authenticated;",
+  },
+  ops_collector_state: {
+    migration: "20270203180000_ops35_ops_incidents.sql",
+    sql: "revoke all on table public.ops_collector_state from public, anon, authenticated;",
   },
 };
 

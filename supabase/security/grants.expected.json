@@ -8816,6 +8816,27 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=5s,lock_timeout=2s",
+      "secdef": true,
+      "sig": "ops_collect_incidents()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": true,
+      "sig": "ops_incident_upsert(p_source text, p_key text, p_severity text, p_sample text, p_tenant uuid, p_count integer, p_seen_at timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "ops_redact(p_text text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "otp_base32(p bytea)"
@@ -15973,6 +15994,24 @@
       "columns": {},
       "kind": "r",
       "name": "onboarding_tours",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_collector_state",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_incidents",
       "policies": 1,
       "rls": true
     },

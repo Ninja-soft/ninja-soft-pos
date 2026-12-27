@@ -65,6 +65,7 @@ import { verifyMpSignature } from "../_shared/mpSignature.ts";
 import { authorizedPaymentKey } from "../_shared/billing/mpAmount.ts";
 import { syncPreapprovalAmount } from "../_shared/mpSubscriptionSync.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 // preapproval.status -> subscriptions.status
 const SUB_STATUS: Record<string, string> = {
@@ -175,7 +176,7 @@ Deno.serve(withWebhookLog("mercadopago_billing", "mp_billing_webhook", async (re
       .select("secrets")
       .eq("key", "mercadopago")
       .maybeSingle();
-    const platSecrets = (plat?.secrets ?? null) as
+    const platSecrets = ((await openRowSecrets(plat)) ?? null) as
       | { access_token?: string; webhook_secret?: string }
       | null;
     const accessToken = platSecrets?.access_token;

@@ -26,6 +26,7 @@ import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supa
 import nodemailer from "npm:nodemailer@6.9.16";
 import { sendViaNinja } from "../_shared/ninjaEmail.ts";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
+import { openSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -325,7 +326,8 @@ async function runCron(admin: SupabaseClient) {
   let sent = 0;
   let failed = 0;
   for (const [tenantId, list] of byTenant) {
-    const { data: cfg } = await admin.from("tenant_email_smtp").select("*").eq("tenant_id", tenantId).maybeSingle();
+    const { data: cfgRaw } = await admin.from("tenant_email_smtp").select("*").eq("tenant_id", tenantId).maybeSingle();
+    const cfg = await openSecrets(cfgRaw); // SEC-35: password / resend_api_key en claro o sellados
     const brand = await brandFor(admin, tenantId, cfg);
     const mailer = mailerFor(cfg, brand.name, admin, tenantId);
     try {
@@ -425,7 +427,8 @@ async function runManual(admin: SupabaseClient, req: Request, url: string, anonK
   );
   const overdue = open.filter((i) => i.due_date && i.due_date < today).reduce((a, i) => a + Number(i.open_amount), 0);
 
-  const { data: cfg } = await admin.from("tenant_email_smtp").select("*").eq("tenant_id", cust.tenant_id).maybeSingle();
+  const { data: cfgRaw } = await admin.from("tenant_email_smtp").select("*").eq("tenant_id", cust.tenant_id).maybeSingle();
+  const cfg = await openSecrets(cfgRaw); // SEC-35: password / resend_api_key en claro o sellados
   const brand = await brandFor(admin, cust.tenant_id, cfg);
   const mailer = mailerFor(cfg, brand.name, admin, cust.tenant_id);
   if (!mailer.ready) {

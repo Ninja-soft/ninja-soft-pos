@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Cifrado de secretos en reposo, sin cambio hasta cargar la clave (SEC-35 · ADR-206).** Nuevo `_shared/secretBox.ts`: AES-256-GCM con WebCrypto, formato `enc:v1:<iv_b64url>:<ct_b64url>`, clave `SECRETS_ENC_KEY` (32 bytes en base64) en los secrets de Edge. `open` acepta texto plano heredado; un valor sellado que no abre lanza un error claro (`missing_key`, `decrypt_failed`, `invalid_format`). En los jsonb se sella cada valor sensible (tokens, secretos, passwords, API keys) y no el objeto, para que SQL siga viendo `access_token` no vacío, `jsonb_object_keys`, `merchant_id`, `mp_user_id` y `device_serials`. Leen los dos formatos y escriben sellado sólo con la clave: `payment_secrets` (vía `_shared/paymentSecrets.ts`), `platform_secrets` `mercadopago` / `ai_config` / `ml_app` / `email_addon`, `ml_tokens`, `tenant_email_smtp` y `shipping_secrets`; `nubceo_credentials` y `delivery_channel_secrets` sólo se leen en los dos formatos (los escribe SQL) y `platform_secrets.internal_cron` no se sella (lo lee `pg_cron`). **Sin `SECRETS_ENC_KEY` todo se guarda en claro como antes** (`console.warn` una vez por isolate). Diseño con `vault` + `pgcrypto` para los secretos del PIN autenticador (SEC-38), sin implementar. Tests `tests/unit/secretBox.test.ts` (vectores fijos, formatos, guard de lectores). Sin migración. Redeploy de las Edges listadas en ADR-206 **antes** de cargar la clave (SEC-36) y del backfill (SEC-37).
+
 ---
 
 ## [0.2.3] - 2026-12-27

@@ -57,6 +57,7 @@ import {
   type NubceoSale,
   type SaleSnapshot,
 } from "../_shared/nubceo.ts";
+import { openSecret } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -123,7 +124,11 @@ async function loadCreds(admin: SupabaseClient, tenantId: string, env: string): 
     .eq("tenant_id", tenantId)
     .eq("environment", env)
     .maybeSingle();
-  return (data as Creds | null) ?? null;
+  const c = (data as Creds | null) ?? null;
+  if (!c) return null;
+  // SEC-35 (ADR-206): hoy la escribe la RPC nubceo_credentials_set en claro;
+  // se leen los dos formatos por si un backfill (SEC-37/38) sella el secreto.
+  return { ...c, api_key: await openSecret(c.api_key), api_secret: await openSecret(c.api_secret) };
 }
 
 function apiFor(c: Creds): NubceoApi | { error: string } {

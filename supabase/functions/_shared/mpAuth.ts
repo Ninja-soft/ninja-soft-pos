@@ -27,6 +27,7 @@
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { type MpEnv, pickMpCredential } from "./mpOrders.ts";
 import { loadProviderSecret, SecretLoadError, updateSecretRow } from "./paymentSecrets.ts";
+import { openSecrets } from "./secretBox.ts";
 
 export const MP_API = "https://api.mercadopago.com";
 
@@ -92,7 +93,8 @@ async function forcedRefreshGate(
   const { data, error } = await q.maybeSingle();
   if (error || !data) return sec;
   const row = data as { secrets?: Secrets | null; updated_at?: string | null };
-  const fresh = (row.secrets ?? {}) as Secrets;
+  // SEC-35: la fila puede venir sellada (ADR-206).
+  const fresh = ((await openSecrets(row.secrets as Record<string, unknown> | null)) ?? {}) as Secrets;
   if (fresh.refresh_token !== sec.refresh_token || fresh.expires_at !== sec.expires_at) {
     // Otra Edge ya rotó: usar lo guardado (sólo si trae un access_token).
     return fresh.access_token ? { ...sec, ...fresh } : sec;
@@ -198,7 +200,10 @@ async function refreshIfNeeded(
     .eq("key", "mercadopago")
     .maybeSingle();
   if (platErr && opts.strict) throw new SecretLoadError("platform_secrets", platErr);
-  const ps = (plat?.secrets ?? {}) as { client_id?: string; client_secret?: string };
+  const ps = ((await openSecrets(plat?.secrets as Record<string, unknown> | null)) ?? {}) as {
+    client_id?: string;
+    client_secret?: string;
+  };
   if (!ps.client_id || !ps.client_secret) return sec;
 
   const r = await fetch(`${MP_API}/oauth/token`, {

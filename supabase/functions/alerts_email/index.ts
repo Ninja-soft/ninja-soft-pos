@@ -17,6 +17,7 @@
 // =============================================================================
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { sendTenantEmail, tenantProviderReady, type TenantEmailCfg } from "../_shared/tenantMailer.ts";
+import { openSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -213,7 +214,8 @@ async function runCron(admin: SupabaseClient) {
     if (budget < g.recipients.length) break; // queda pendiente para la próxima corrida
     if (!cfgCache.has(g.tenantId)) {
       const { data: cfg } = await admin.from("tenant_email_smtp").select("*").eq("tenant_id", g.tenantId).maybeSingle();
-      cfgCache.set(g.tenantId, (cfg ?? null) as TenantEmailCfg | null);
+      // SEC-35: password / resend_api_key en claro o sellados (ADR-206).
+      cfgCache.set(g.tenantId, ((await openSecrets(cfg)) ?? null) as TenantEmailCfg | null);
     }
     const cfg = cfgCache.get(g.tenantId) ?? null;
     if (!cfg || !tenantProviderReady(cfg)) {

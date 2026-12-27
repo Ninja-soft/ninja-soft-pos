@@ -36,6 +36,7 @@ import { addMonths, periodOf } from "../_shared/staff/dates.ts";
 import { checkMpPayout, normalizeMpOperationId, parseMpPayment } from "../_shared/staff/mpPayout.ts";
 import { mpLookupAuditRow, type MpLookupAuditInput } from "../_shared/staff/audit.ts";
 import { writeEdgeAudit } from "../_shared/edgeAudit.ts";
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -307,7 +308,7 @@ Deno.serve(async (req) => {
       const expected = Math.round(num(body.expected_cents));
       if (!op) return json({ ok: false, error: "invalid_operation_id" }, 400);
       const { data: plat } = await admin.from("platform_secrets").select("secrets").eq("key", "mercadopago").maybeSingle();
-      const token = ((plat?.secrets ?? null) as { access_token?: string } | null)?.access_token;
+      const token = (((await openRowSecrets(plat)) ?? null) as { access_token?: string } | null)?.access_token;
       if (!token) return json({ ok: false, error: "mp_not_configured" });
 
       // Auditoría de la consulta (SEC-33): antes de responder, sin datos del pagador.

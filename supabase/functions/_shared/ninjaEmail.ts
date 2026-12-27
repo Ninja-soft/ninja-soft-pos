@@ -11,6 +11,7 @@
 // =============================================================================
 import type { SendArgs } from "./mailer.ts";
 import { ninjaEmailErrorMessage } from "./billing/emailAddon.ts";
+import { openSecrets } from "./secretBox.ts";
 
 // deno-lint-ignore no-explicit-any
 type Admin = any;
@@ -51,7 +52,7 @@ function safeName(name: string | null | undefined): string {
 /** API key de Resend con la que sale el complemento (null = sin configurar). */
 export async function platformResendKey(admin: Admin): Promise<string | null> {
   const { data } = await admin.from("platform_secrets").select("secrets").eq("key", "email_addon").maybeSingle();
-  const s = (data?.secrets ?? {}) as { api_key?: string; use_system_key?: boolean };
+  const s = ((await openSecrets(data?.secrets as Record<string, unknown> | null)) ?? {}) as { api_key?: string; use_system_key?: boolean };
   if (s.api_key) return s.api_key;
   if (s.use_system_key) {
     const { data: p } = await admin

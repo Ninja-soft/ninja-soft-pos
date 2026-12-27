@@ -23,6 +23,7 @@
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { bodyTenantMismatch } from "../_shared/tenantMember.ts";
 import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
+import { openRowSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -133,7 +134,7 @@ Deno.serve(async (req: Request) => {
     .eq("key", "mercadopago")
     .maybeSingle();
   if (platErr) return fail("platform_lookup_failed", 400, platErr as PgError);
-  const accessToken = (plat?.secrets as { access_token?: string } | null)
+  const accessToken = ((await openRowSecrets(plat)) as { access_token?: string } | null)
     ?.access_token;
   // Honestidad: sin el access_token de MP de NinjaSoft no se puede cobrar.
   if (!accessToken) return fail("platform_not_configured", 400);

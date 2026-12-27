@@ -7,6 +7,7 @@
 // =============================================================================
 
 import { NotImplementedError } from "./types.ts";
+import { openSecret, openSecrets } from "../secretBox.ts";
 import type {
   ChannelProvider,
   ConnectionContext,
@@ -41,6 +42,20 @@ export interface WebhookContextRow {
   has_feature: boolean;
   webhook_secret: string | null;
   credentials: Record<string, unknown> | null;
+}
+
+/**
+ * SEC-35 (ADR-206): webhook_secret y credenciales en claro (heredado) o
+ * sellados. Hoy los escribe SQL (delivery_channel_connect /
+ * delivery_channel_set_credentials) en claro; sellarlos queda para SEC-37/38.
+ */
+export async function openContextRow<T extends WebhookContextRow | null | undefined>(row: T): Promise<T> {
+  if (!row) return row;
+  return {
+    ...row,
+    webhook_secret: (await openSecret(row.webhook_secret)) ?? null,
+    credentials: (await openSecrets(row.credentials)) ?? null,
+  };
 }
 
 export function contextFromRow(row: WebhookContextRow, extra: Partial<ConnectionContext> = {}): ConnectionContext {

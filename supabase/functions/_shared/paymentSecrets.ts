@@ -17,8 +17,17 @@
 //     credencial" (null → 200) de "la base falló" (lanza → 503 y MP reintenta).
 //     Sin la opción, el comportamiento es el de siempre.
 //
+//   * SEC-35 (ADR-206): los secretos se leen en los dos formatos (texto
+//     plano heredado o `enc:v1:` de _shared/secretBox.ts) y se guardan
+//     sellados (sólo las claves sensibles) si existe SECRETS_ENC_KEY; sin la
+//     clave, en claro como siempre. Los campos que lee la base
+//     (`merchant_id`, `mp_user_id`, `device_serials`, `point_pos_ids`) no son
+//     sensibles y quedan en claro; `access_token` sí se sella y la base sólo
+//     mira si está vacío.
+//
 // Las funciones puras no usan Deno: las importa Vitest.
 // =============================================================================
+import { openSecrets, sealSecrets } from "./secretBox.ts";
 
 // deno-lint-ignore no-explicit-any
 type Admin = any;
@@ -62,10 +71,10 @@ export function exactScopeRow<T extends SecretRow>(
   return list.find((r) => r.store_id == null) ?? null;
 }
 
-function toLoaded(row: SecretRow | null): LoadedSecret | null {
+async function toLoaded(row: SecretRow | null): Promise<LoadedSecret | null> {
   if (!row) return null;
   return {
-    secrets: (row.secrets ?? {}) as Record<string, unknown>,
+    secrets: ((await openSecrets(row.secrets)) ?? {}) as Record<string, unknown>,
     scopeStoreId: row.store_id ?? null,
     rowId: row.id ?? null,
   };
@@ -111,7 +120,7 @@ export async function loadProviderSecret(
   const { data, error } = await q;
   if (!error) {
     const rows = (data ?? []) as SecretRow[];
-    return toLoaded(exact ? exactScopeRow(rows, branch) : pickSecretRow(rows, branch));
+    return await toLoaded(exact ? exactScopeRow(rows, branch) : pickSecretRow(rows, branch));
   }
   // Estricto: sólo se cae a la consulta vieja si falta la columna; cualquier
   // otro error (base caída, timeout) lanza.
@@ -126,7 +135,11 @@ export async function loadProviderSecret(
     .maybeSingle();
   if (legacy.error && opts.strict) throw new SecretLoadError("payment_secrets", legacy.error);
   if (legacy.error || !legacy.data) return null;
-  return { secrets: (legacy.data.secrets ?? {}) as Record<string, unknown>, scopeStoreId: null, rowId: null };
+  return {
+    secrets: ((await openSecrets(legacy.data.secrets as Record<string, unknown> | null)) ?? {}) as Record<string, unknown>,
+    scopeStoreId: null,
+    rowId: null,
+  };
 }
 
 /** Upsert de la credencial de un alcance (null = negocio). */
@@ -134,12 +147,13 @@ export async function saveProviderSecret(
   admin: Admin,
   args: { tenantId: string; providerKey: string; storeId: string | null; secrets: Record<string, unknown> },
 ): Promise<{ error: { message: string } | null }> {
+  const secrets = await sealSecrets(args.secrets);
   const up = await admin.from("payment_secrets").upsert(
     {
       tenant_id: args.tenantId,
       provider_key: args.providerKey,
       store_id: args.storeId,
-      secrets: args.secrets,
+      secrets,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "tenant_id,provider_key,store_id" },
@@ -148,7 +162,7 @@ export async function saveProviderSecret(
   if (args.storeId) return { error: up.error };
   // Base sin la migración.
   const legacy = await admin.from("payment_secrets").upsert(
-    { tenant_id: args.tenantId, provider_key: args.providerKey, secrets: args.secrets },
+    { tenant_id: args.tenantId, provider_key: args.providerKey, secrets },
     { onConflict: "tenant_id,provider_key" },
   );
   return { error: legacy.error ?? null };
@@ -161,8 +175,9 @@ export async function saveProviderSecret(
 export async function updateSecretRow(
   admin: Admin,
   ref: { rowId: string | null; tenantId: string; providerKey: string; storeId: string | null },
-  secrets: Record<string, unknown>,
+  plainSecrets: Record<string, unknown>,
 ): Promise<{ error: unknown }> {
+  const secrets = await sealSecrets(plainSecrets);
   if (ref.rowId) {
     const { error } = await admin.from("payment_secrets").update({ secrets }).eq("id", ref.rowId);
     return { error: error ?? null };

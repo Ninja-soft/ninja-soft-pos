@@ -12,6 +12,7 @@ import nodemailer from "npm:nodemailer@6.9.16";
 import { fetchTradeName } from "../_shared/businessName.ts";
 import { NinjaEmailError, sendViaNinja } from "../_shared/ninjaEmail.ts";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
+import { openSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -452,11 +453,12 @@ Deno.serve(async (req: Request) => {
   const member = await checkTenantMember(admin, user, sale.tenant_id, { respond: json });
   if (member instanceof Response) return member;
 
-  const { data: cfg } = await admin
+  const { data: cfgRaw } = await admin
     .from("tenant_email_smtp")
     .select("*")
     .eq("tenant_id", sale.tenant_id)
     .maybeSingle();
+  const cfg = await openSecrets(cfgRaw); // SEC-35: password / resend_api_key en claro o sellados
   // Proveedor del negocio: 'resend' (API key) o 'smtp' (default). Cada uno tiene
   // su propio requisito mínimo; sin eso, pedimos configurar el email.
   // ADR-156: 'ninjasoft' = complemento de email de NinjaSoft (el cupo, la

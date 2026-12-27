@@ -76,6 +76,15 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270201200000_sec40_audit_anchors.sql",
     sql: "revoke all on table public.audit_anchors from anon, authenticated;",
   },
+  // SEC-39 (ADR-213): preferencia de aviso del supervisor y avisos de uso de su PIN; sólo por RPC.
+  supervisor_notify_prefs: {
+    migration: "20270202173900_sec39_pin_use_notify.sql",
+    sql: "revoke all on table public.supervisor_notify_prefs from anon, authenticated;",
+  },
+  supervisor_pin_notices: {
+    migration: "20270202173900_sec39_pin_use_notify.sql",
+    sql: "revoke all on table public.supervisor_pin_notices from anon, authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

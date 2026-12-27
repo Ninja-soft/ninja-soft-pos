@@ -7792,3 +7792,34 @@ Causa: todos leen `report_store_filter(p_store_id)` (20261015200000), que ya lev
 ### Verificación
 
 `tests/integration/rls-sec49d-reports-foreign-store.test.ts` (dos negocios, A sin ventas: los seis reportes dan `forbidden` con el local de B y con un UUID suelto; con el local propio y sin local, la forma normal), `tests/integration/rls-reportes-sucursal.test.ts` sigue verde, `tests/unit/surfaceSweep.test.ts` (`infoFunctionsSet`, severidad `info`, cada entrada existe en `grants.expected.json` y es INVOKER, markdown), job `rls` de CI y barrido (esperado: 3 `review`: `mark_comanda_printed`, `mark_delivery_comanda_printed`, `delivery_channel_bill_pending`), `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-213: Aviso al supervisor cuando se usa su PIN (SEC-39)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202173900_sec39_pin_use_notify.sql` · **Base:** ADR-051 (PIN de supervisor), ADR-060 (PIN autenticador), ADR-176 (alertas H162 y Edge `alerts_email`), ADR-210 (últimos guards del PIN)
+
+### Contexto
+
+H116b dejaba pendiente avisarle al supervisor cuando alguien usa su PIN. Hoy sólo lo ve si entra a Mis PINes (historial de `audit_logs`). Un PIN filtrado o dictado de más se usa sin que el dueño o el encargado se entere. WhatsApp queda fuera (no hay infraestructura).
+
+### Decisión
+
+1. **Campana.** `supervisor_authorize` (copia exacta de `20261023100000`, la última definición) llama a la interna `_pin_notify` después de auditar la autorización, y también cuando el supervisor queda bloqueado por intentos (`supervisor_pin_locked`). El aviso va a `notifications` con `target_user_id` = supervisor, `target_tenant_id` = negocio y `type = 'security'`: la policy `notifications_select` ya lo muestra sólo a ese usuario con membresía activa. Texto: "Se usó tu PIN para un retiro de caja por $ 1.500, cajero Ana, sucursal Centro." (acción con el espejo de `ACTION_INFO`, monto en $ o % según la unidad de la acción, nombre de quien pide, sucursal del turno o venta de la referencia o, si no, del turno abierto de quien pide). Si el supervisor es quien pide, no hay aviso. `_pin_notify` corre en su propio bloque con `exception`: un error del aviso nunca corta la autorización.
+2. **Preferencia por supervisor:** tabla nueva `supervisor_notify_prefs (tenant_id, user_id, bell, email)`, sin fila = campana prendida y mail apagado. RPC `supervisor_notify_prefs_get` / `supervisor_notify_prefs_save` (sólo un supervisor del negocio, auditada como `supervisor_notify_prefs_saved`), con la tarjeta "Avisos de uso" en Mis PINes. No va en `security_settings` (una fila por negocio con la política del dueño, que la guarda entera con `security_settings_save`) ni en `supervisor_pin_methods` (`supervisor_methods_reset` borra la fila y se perdería la preferencia). No había una tabla de preferencias de usuario.
+3. **Mail por el motor de alertas, sin cambio de Edge.** Cada aviso queda en `supervisor_pin_notices` (texto, acción, monto, `notification_id` y `email_status`: `pending` si el supervisor pidió mail). `alert_email_pending` y `alert_email_mark` (copias exactas de `20270114100000`) suman esas filas a la cola que ya consume la Edge `alerts_email`: un evento `pin_supervisor` de un caso, con label "PIN de supervisor" y como destinatario el email del supervisor si sigue activo; el mark actualiza las dos tablas con la misma lista de ids. Sale con el email del negocio (sin email configurado queda `skipped`, igual que las alertas) y vence a los 2 días. Ninguna Edge se redeploya.
+4. **Sin key de plan nueva.** Es parte de `pin_supervisor` (BASE, H116): `supervisor_authorize` ya la gatea con `tenant_has_feature_for` y `supervisor_notify_prefs_save` también. El mail no depende de `alertas_programadas` (no es una regla del motor; reusa sólo la cola y el envío).
+5. Tablas con RLS sin policies y sin grants para anon/authenticated (todo por SECURITY DEFINER), registradas en `grants.expected.json` y en `POST_SEC07_NEW_TABLES`. `_pin_notify` no es ejecutable por authenticated.
+
+### Alternativas descartadas
+
+- **Reglas ocultas de `alert_rules` como portadoras del mail:** necesitan una regla por supervisor, chocan con el índice único por tipo y sucursal y aparecerían en la UI de alertas.
+- **Cola propia con cambio en la Edge:** mismo resultado con un redeploy; la Edge ya agrupa por negocio y destinatarios.
+- **Avisar también cuando se bloquea quien pide (`supervisor_requester_locked`):** el pedido es del supervisor; ese bloqueo ya queda auditado.
+
+### Deuda
+
+- El mail usa el resumen genérico de `alerts_email` ("Resumen de alertas", link a `/alertas?evento=`); un asunto y un link propios del PIN requieren cambiar la Edge.
+- WhatsApp y push quedan fuera.
+
+### Verificación
+
+`tests/integration/rls-pin-notify.test.ts` (dos negocios: el cajero autoriza con el PIN de la dueña y aparece exactamente una notificación, para ella, con acción, monto, cajero y sucursal; RLS la oculta al encargado, al cajero y al otro negocio; autorizarse a sí misma no avisa; tres fallos contra el encargado dejan un aviso de bloqueo; campana apagada no avisa y mail prendido deja el aviso en `alert_email_pending` con el email de la dueña; el cajero no guarda preferencias; nadie lee las tablas nuevas ni ejecuta `_pin_notify`), job `rls` de CI con `GRANTS_PARITY_STRICT=1`, `tests/unit/grantsMigration.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.

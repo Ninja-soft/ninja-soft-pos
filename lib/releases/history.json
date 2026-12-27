@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.3",
+    "date": "2026-12-27",
+    "time": "03:24",
+    "title": "Más controles en los avisos de pago",
+    "changes": [
+      "Los avisos de pago de GO Cuotas, Mobbex, Directo, Getnet y las compras del catálogo llevan una firma propia: se ignoran los avisos falsos.",
+      "Límite de pedidos por dirección en los avisos de Nave, Payway, MODO y Clover.",
+      "Más registro de auditoría en las operaciones internas de NinjaSoft."
+    ]
+  },
+  {
     "version": "0.2.2",
     "date": "2026-12-27",
     "time": "02:24",

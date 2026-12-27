@@ -63,6 +63,8 @@ export function buildCheckoutBody(p: {
   reference: string;
   description: string;
   webhookUrl: string;
+  /** SEC-30: retorno del navegador sin el token `t` (default: webhookUrl). */
+  returnUrl?: string;
   customer: MobbexCustomer;
 }) {
   return {
@@ -71,7 +73,7 @@ export function buildCheckoutBody(p: {
     reference: p.reference,
     description: p.description,
     webhook: p.webhookUrl,
-    return_url: p.webhookUrl,
+    return_url: p.returnUrl ?? p.webhookUrl,
     webhooksType: MOBBEX_WEBHOOKS_TYPE,
     customer: p.customer,
   };

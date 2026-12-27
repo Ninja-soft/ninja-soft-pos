@@ -6,6 +6,8 @@
 // (RPC sólo para service_role) y nunca escribe tablas directamente: el cierre
 // lo graba internal_staff_close_run con el JWT del usuario (auditoría con su
 // nombre), que vuelve a verificar la base y el invariante en SQL.
+// La única escritura directa es staff_mp_lookups (mp_lookup): cada consulta
+// deja una fila en audit_logs antes de responder (SEC-33 · ADR-204).
 //
 // Acciones (JWT del usuario + header x-ninja-scope: internal):
 //   { action: "preview", period? }      super_admin. Borrador del período abierto
@@ -32,6 +34,8 @@ import {
 } from "../_shared/staff/settlement.ts";
 import { addMonths, periodOf } from "../_shared/staff/dates.ts";
 import { checkMpPayout, normalizeMpOperationId, parseMpPayment } from "../_shared/staff/mpPayout.ts";
+import { mpLookupAuditRow, type MpLookupAuditInput } from "../_shared/staff/audit.ts";
+import { writeEdgeAudit } from "../_shared/edgeAudit.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -306,6 +310,23 @@ Deno.serve(async (req) => {
       const token = ((plat?.secrets ?? null) as { access_token?: string } | null)?.access_token;
       if (!token) return json({ ok: false, error: "mp_not_configured" });
 
+      // Auditoría de la consulta (SEC-33): antes de responder, sin datos del pagador.
+      const audit = (p: Partial<MpLookupAuditInput>) =>
+        writeEdgeAudit(
+          admin,
+          mpLookupAuditRow({
+            actorUserId: user.id,
+            operationId: op,
+            expectedCents: expected,
+            lookupId: null,
+            summary: null,
+            check: null,
+            error: null,
+            account: null,
+            ...p,
+          }),
+        );
+
       const headers = { Authorization: `Bearer ${token}` };
       const [payRes, meRes] = await Promise.all([
         fetch(`https://api.mercadopago.com/v1/payments/${op}`, { headers }),
@@ -315,11 +336,13 @@ Deno.serve(async (req) => {
       if (!payRes.ok) {
         const error = payRes.status === 404 ? "mp_not_found" : `mp_http_${payRes.status}`;
         await admin.from("staff_mp_lookups").insert({ operation_id: op, ok: false, error, fetched_by: user.id });
+        await audit({ error, account: me ? { id: me.id ?? null, nickname: me.nickname ?? null } : null });
         return json({ ok: false, error, account: me?.nickname ?? null });
       }
       const summary = parseMpPayment(await payRes.json());
       if (!summary) {
         await admin.from("staff_mp_lookups").insert({ operation_id: op, ok: false, error: "mp_unreadable", fetched_by: user.id });
+        await audit({ error: "mp_unreadable" });
         return json({ ok: false, error: "mp_unreadable" });
       }
       const check = checkMpPayout(summary, {
@@ -333,7 +356,9 @@ Deno.serve(async (req) => {
         .insert({ operation_id: op, ok: true, summary: stored, fetched_by: user.id })
         .select("id")
         .single();
-      return json({ ok: true, lookup_id: (row as { id: string } | null)?.id ?? null, summary: stored, check });
+      const lookupId = (row as { id: string } | null)?.id ?? null;
+      await audit({ lookupId, summary, check, account: stored.account });
+      return json({ ok: true, lookup_id: lookupId, summary: stored, check });
     }
 
     return json({ error: "unknown_action" }, 400);

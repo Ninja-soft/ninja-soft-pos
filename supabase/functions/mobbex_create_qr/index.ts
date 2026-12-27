@@ -25,6 +25,7 @@ import {
   parseCheckoutResponse,
 } from "../_shared/mobbex.ts";
 import { bodyStoreId, insertIntentWithScope, loadProviderSecret } from "../_shared/paymentSecrets.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
@@ -89,6 +90,9 @@ Deno.serve(async (req: Request) => {
   if (intErr || !intent) return json({ error: "intent_failed" }, 500);
 
   const webhook = `${url}/functions/v1/mobbex_webhook?intent=${intent.id}`;
+  // SEC-30 (ADR-202): el aviso lleva `&t=` (HMAC del intent); el retorno del
+  // navegador usa la URL sin token para no exponerlo al cliente.
+  const webhookWithToken = await withHookToken(webhook, intent.id);
 
   // Cliente de la venta (opcional, siempre del mismo tenant).
   let customerRow: { name: string | null; email: string | null; document_number: string | null } | null =
@@ -109,7 +113,8 @@ Deno.serve(async (req: Request) => {
     amount,
     reference: intent.id,
     description: title,
-    webhookUrl: webhook,
+    webhookUrl: webhookWithToken,
+    returnUrl: webhook,
     customer: mobbexCustomer(customerRow, { email: user.email ?? null }),
   });
 

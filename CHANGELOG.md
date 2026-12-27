@@ -13,6 +13,16 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ---
 
+## [0.2.3] - 2026-12-27
+
+### Security
+
+- **Token HMAC por intent y límite por IP en los demás webhooks de cobro sin firma (SEC-30 · ADR-202).** Las Edges que crean el cobro en GO Cuotas (`gocuotas`), Mobbex (`mobbex_create_qr`), Directo (`directo`), Getnet API Geopagos (`getnet`) y la compra de catálogos (`catalog_purchase_checkout`) agregan `&t=` (HMAC del intent, `_shared/hookToken.ts`, misma transición `HOOK_TOKEN_SINCE` que SEC-29) a la URL de notificación; sus webhooks no re-consultan al proveedor sin un token válido (200 con la nota `bad_token`; los intents anteriores al corte sin `t` se aceptan con `legacy_no_token`). En Mobbex el retorno del navegador va sin token. Nave, Payway, MODO, Clover y el aviso de Web Checkout de Getnet tienen URL fija por cuenta o por app: sólo límite por IP (token por conexión queda como deuda). Los 9 webhooks (`getnet_webhook`, `gocuotas_webhook`, `nave_webhook`, `payway_webhook`, `mobbex_webhook`, `modo_webhook`, `clover_webhook`, `directo_webhook`, `catalog_purchase_webhook`) usan `IP_LIMITS.webhook` (120/min por IP, sólo POST, 200 sin procesar con `ip_rate_limited`). Sin migración. Test `tests/unit/sec30HookTokens.test.ts`. Redeploy: las 5 Edges de creación antes del 2027-01-03 y los 9 webhooks (con `--no-verify-jwt`; las de creación, con JWT).
+- **Auditoría en las Edges de plataforma que escribían sin `audit_logs` (SEC-33 · ADR-204).** `staff_payouts` audita cada `mp_lookup` (consulta de una operación en la cuenta de Mercado Pago de NinjaSoft guardada en `staff_mp_lookups`: operación, monto esperado, resultado del control y cuenta, sin datos del pagador); `platform_billing` audita la consulta al padrón de ARCA cuando la hace el staff sobre un negocio; `platform_fx_sync` deja una fila de resumen por corrida (cron con `actor_user_id` null y `after_data.actor = "system:platform_fx_sync"`). `platform_mp_reconcile` no cambia: escribe sólo por `platform_recon_begin`/`platform_recon_finish` y la segunda ya audita. Helper `_shared/edgeAudit.ts` (`edgeAuditRow` puro + `writeEdgeAudit`, antes de responder). Nuevo guard estático `tests/unit/edgeAudit.test.ts`: toda Edge con guard de staff o de cron que hace `.from(t).insert/update/upsert/delete` directo audita o figura en `supabase/security/edge-audit-allowlist.json` con motivo y la lista exacta de escrituras (hoy 4: `ai_assistant`, `alerts_email`, `arca_padron`, `internal_create_tenant`).
+- **SEC-31 queda cubierta por SEC-60 (ADR-203).** `mp_webhook` y `mp_orders_webhook` ya verifican `x-signature` en modo sombra desde SEC-60 (ADR-189): secreto `platform_secrets.mercadopago.webhook_secret` (el de `mp_billing_webhook`) para cobros OAuth y avisos de la app, motivos `signature_*` en `webhook_events` y pase a rechazo con `system_settings.mp_webhook_signature_mode = 'enforce'` (no se suma el flag de entorno `MP_WEBHOOK_SIG_ENFORCE`). Se agregan vectores fijos de firma (pago con `ts` en segundos, order alfanumérica con `ts` en ms, calculados con openssl) y la matriz ok / bad / missing × report / enforce / off en `tests/unit/mpSignature.test.ts`. Sin migración ni redeploy.
+
+---
+
 ## [0.2.2] - 2026-12-27
 
 ### Security

@@ -7337,3 +7337,118 @@ Causa raíz, en orden de peso:
 ### Verificación
 
 `pnpm vitest run tests/unit/catalogSyncThrottle.test.ts tests/unit/catalogSync*.test.ts`, tests de migraciones, `deno check supabase/functions/catalog_sync/index.ts`, `pnpm lint`, `node scripts/deploy-check.mjs`, CI (Supabase local aplica la migración y corre las pruebas RLS de catálogo).
+
+---
+
+## ADR-202: Token HMAC por intent y límite por IP en los demás webhooks de cobro sin firma (SEC-30)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+ADR-199 (SEC-29) ató la URL de notificación de Ualá Bis, Talo y Viumi a un token HMAC del intent. Quedaban sin firma y sin token `getnet_webhook`, `gocuotas_webhook`, `nave_webhook`, `payway_webhook`, `mobbex_webhook`, `modo_webhook`, `clover_webhook`, `directo_webhook` y `catalog_purchase_webhook`: ninguno acredita con un cuerpo falso (re-consultan), pero un POST anónimo con un `?intent=` válido dispara una consulta saliente con la credencial del negocio (o de la plataforma, en catálogos) y, salvo `catalog_purchase_webhook` (SEC-32), no tenían límite por IP. Revisando el código de creación de cada uno:
+
+- **URL por cobro:** `gocuotas` (`webhook_url` del checkout), `mobbex_create_qr` (`webhook` del checkout), `directo` (`notifyUrl` de la orden, vía `hooks.soft.ninja`), `getnet` (`webhookUrl` de la orden en la API Geopagos) y `catalog_purchase_checkout` (`notification_url` de la preference de MP).
+- **URL fija por cuenta o por app:** `nave` (se informa en el onboarding), `payway` (legado: el checkout propio no manda `notifications_url`), `modo` (`modo_create_qr` no manda callback; el account-level queda pendiente), `clover` (webhook por app en el Developer Dashboard) y el aviso de Web Checkout de Getnet (URL única del Portal, sin `?intent`).
+
+### Decisión
+
+- **Token (mismo patrón y misma `HOOK_TOKEN_SINCE` que ADR-199, sin cambiar `_shared/hookToken.ts`)** en GO Cuotas, Mobbex, Directo, Getnet (`?intent=`) y la compra de catálogos: la Edge de creación arma la URL con `withHookToken` y el webhook, después de leer el intent (agrega `created_at` donde no se leía), decide con `checkHookToken` **antes** de re-consultar. `bad_token` → 200 sin re-consultar (nota `bad_token` en `webhook_events`; en `catalog_purchase_webhook`, que no usa `withWebhookLog`, `console.warn`); `legacy` (intent anterior al corte sin `t`) procesa con la nota `legacy_no_token`. En Mobbex el `return_url` del navegador (antes igual a la URL del webhook) pasa a la URL sin token (`buildCheckoutBody` suma `returnUrl` opcional) para no exponer `t` al cliente.
+- **Sólo límite por IP** (decisión por defecto del backlog) en Nave, Payway, MODO, Clover y el camino de Web Checkout de Getnet. **No** se implementa token por conexión en `payment_secrets`: pide guardar un secreto por conexión, cambiar la URL registrada en cada proveedor y coordinar el corte con cada comercio. Queda como deuda.
+- **Límite por IP en los 8 webhooks que no lo tenían** con el umbral de SEC-32 (`createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS)` = 120/min por isolate), sólo en los POST y dentro de `withWebhookLog`, igual que `mp_webhook` / `dlocalgo_webhook`: al pasarse responde 200 sin procesar con la nota `ip_rate_limited` (no 429/5xx, para que el proveedor no reintente en loop; Nave sigue respondiendo 5xx sólo ante fallas transitorias de su API).
+- Registro SEC-28 (`supabase/security/public-edges.json`): los 9 pasan a `ipLimit: true` y los 5 con token suman `url_token` (el test de registro exige `await checkHookToken(`). Test nuevo `tests/unit/sec30HookTokens.test.ts`: por proveedor, token ok / ausente + intent viejo / ausente + intent nuevo / falso, con la URL tal como la devuelve el proveedor (MP agrega `data.id` y `type`; GO Cuotas la lleva dentro del query del checkout); que cada Edge de creación firme la URL y cada webhook verifique antes de re-consultar; y el umbral de webhooks en los 9.
+
+### Alternativas descartadas
+
+- **Token por conexión para los de URL fija:** ver arriba; el límite por IP acota la amplificación sin tocar la configuración de cada comercio.
+- **Umbral 60/min de ADR-199:** se usa `IP_LIMITS.webhook` (120/min) para que la política quede en un solo lugar (ADR-200); el riesgo es el mismo.
+- **Límite por IP antes de `withWebhookLog`** (como en Talo): se prefirió el patrón de SEC-32, que deja la nota `ip_rate_limited` en `webhook_events` para ver la ráfaga en el panel interno; el costo es una fila por POST cortado.
+
+### Riesgos
+
+- **Transición:** las Edges de creación tienen que estar desplegadas antes de `HOOK_TOKEN_SINCE` (2027-01-03 03:00 UTC). Un intent creado después del corte por una Edge vieja (sin `t`) queda como `bad_token` y lo rescata el poll del POS (o, en catálogos, no se acredita por webhook: el dueño reintenta la compra o el staff lo concilia).
+- Si un proveedor descartara el query de la URL o reescribiera `&t=`, los avisos nuevos quedarían como `bad_token` (los cobros siguen por poll). GO Cuotas, Mobbex, Directo, Getnet y MP ya devuelven hoy el `?intent=`; el token viaja igual. Verificar con un cobro real de cada uno después del deploy.
+- Getnet: el camino sin `?intent` (Web Checkout) sigue sin token; quien conozca el id de la orden en Getnet puede disparar la consulta (acotado por IP).
+- Rotar `SUPABASE_SERVICE_ROLE_KEY` (o `HOOK_URL_SECRET`) invalida los tokens de los cobros en curso (igual que ADR-199).
+- El límite es por IP y por isolate: si un proveedor manda más de 120 avisos por minuto desde una IP se pierden avisos (los cubre el poll).
+
+### Verificación
+
+`pnpm vitest run tests/unit/sec30HookTokens.test.ts tests/unit/hookToken.test.ts tests/unit/publicEdgesRegistry.test.ts tests/unit/sec32IpLimits.test.ts tests/unit/mobbexSandbox.test.ts tests/unit/publicEdgesMalicious.test.ts tests/unit/modoWebhook.test.ts`, `deno check` de las 14 Edges tocadas, `pnpm lint`, `pnpm typecheck`. Tras desplegar: un cobro nuevo de GO Cuotas, Mobbex, Directo, Getnet (Geopagos) y una compra de catálogo llevan `&t=` en la URL de notificación y acreditan por webhook; un POST manual sin `t` a un intent nuevo queda `ignored` con `bad_token`.
+
+## ADR-203: SEC-31 ya estaba cubierta por SEC-60: se deja constancia y se suman vectores fijos de `x-signature`
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · sin migración · sin cambios en Edges · **Hito:** SEC
+
+### Contexto
+
+SEC-31 pedía validar `x-signature` de Mercado Pago en `mp_webhook` y `mp_orders_webhook` en modo sombra: registrar `sig_ok` / `sig_bad` / `sig_missing` en `webhook_events` sin rechazar, un flag de entorno `MP_WEBHOOK_SIG_ENFORCE=true` para pasar a rechazar (apagado por defecto), el secreto de `mp_billing_webhook` y tests con un vector real. Se solapa con SEC-60 (ADR-189, 2026-11-17), que ya está en el código.
+
+### Lo que ya existía (SEC-60 · ADR-189) frente a la spec de SEC-31
+
+| SEC-31 pide | Estado en el código |
+|---|---|
+| Calcular la firma en `mp_webhook` / `mp_orders_webhook` | Hecho: `signatureGate` en `_shared/mpWebhookHandlers.ts` → `decideMpSignature` (`_shared/mpWebhookSignature.ts`) → `verifyMpSignature` (`_shared/mpSignature.ts`, la misma función que `mp_billing_webhook`). Pagos con `?intent`, avisos de contracargos / reclamos y orders. |
+| El secreto de `mp_billing_webhook` | Hecho: `platform_secrets.mercadopago.webhook_secret` (`readPlatformWebhookSecret`, cache 60 s, tope 2 s). Sólo se usa si el cobro es de la app de NinjaSoft (credencial OAuth `via = 'oauth'`, o aviso de la app). |
+| ¿La app de OAuth es la misma que la de billing? | Sí: los tokens OAuth de los negocios los emite la app de MP de NinjaSoft, la misma cuya clave secreta de webhooks usa `mp_billing_webhook` (tabla "Qué secreto firma qué webhook" de ADR-189). Los negocios con **Access Token manual** usan su propia app y no guardamos su secreto → `signature_missing_secret`, nunca se corta. Que MP firme las `notification_url` por pago con esa clave no está verificado contra tráfico real: es lo que mide el modo sombra. |
+| Modo sombra registrando ok / bad / missing | Hecho con otros nombres, en `webhook_events.error` vía `wh.note` (no cambia el estado de la fila): `signature_invalid` (≈ `sig_bad`), `signature_missing` / `signature_no_ts` (≈ `sig_missing` de header), `signature_missing_secret` (sin secreto aplicable), `signature_expired`, `signature_secret_error`, `signature_check_failed`. Una firma válida **no deja nota** (≈ `sig_ok` = fila de `mp_webhook` / `mp_orders_webhook` en `report` sin `signature_%`). |
+| Flag `MP_WEBHOOK_SIG_ENFORCE=true`, apagado por defecto | Equivalente: `system_settings.mp_webhook_signature_mode` = `off` \| `report` \| `enforce`, default `report` (sin fila o valor raro → `report`, nunca `enforce` por error). Se cambia con un `update` sin redeploy (cache 60 s). |
+| Enforce = "200 sin procesar" | Distinto: en `enforce` una firma mala responde **401** `invalid_signature` sin leer MP ni escribir (igual que `mp_billing_webhook`); error leyendo el secreto → 503. |
+| Tests ok / bad / missing y enforce on/off | Hecho en `tests/unit/mpWebhooks.test.ts` (report, enforce, off, sin secreto, cache, timeouts, orden respecto de la credencial) y `tests/unit/mpSignature.test.ts`. Faltaba un vector **fijo**: el test existente comparaba contra un HMAC calculado en el mismo test. |
+
+### Decisión
+
+1. **No se agrega `MP_WEBHOOK_SIG_ENFORCE`.** Sería un segundo interruptor para lo mismo, con precedencia ambigua frente a `mp_webhook_signature_mode`, y obligaría a redeployar para volver atrás. El flag de SEC-31 es `mp_webhook_signature_mode = 'enforce'`.
+2. **No se renombran las notas a `sig_ok` / `sig_bad` / `sig_missing`** ni se anota `signature_ok`: las consultas de ADR-189 y Salud de webhooks ya usan `signature_%`, y una nota en cada aviso válido llenaría la columna `error` de todos los cobros buenos.
+3. **Se mantiene 401 en `enforce`** (ADR-189) en lugar de 200 sin procesar: un aviso legítimo con firma rota que recibe 401 se reintenta y queda visible; un 200 lo perdería en silencio.
+4. **Se suman vectores fijos** en `tests/unit/mpSignature.test.ts` ("vectores fijos de x-signature (SEC-31)"): un pago (`data.id` numérico, `ts` en segundos) y una order (`data.id` alfanumérico en mayúsculas → minúsculas, `ts` en ms), con el `v1` calculado fuera del repo con `openssl dgst -sha256 -hmac`, más la matriz ok / bad / missing × `report` / `enforce` / `off` y el caso sin secreto. Si alguien cambia cómo se arma el manifest, se rompen aunque el código y la referencia cambien juntos.
+
+### Riesgos y deuda
+
+- Sigue pendiente lo de ADR-189: confirmar en producción que la migración `20270125100000_sec60_mp_webhook_signature` está aplicada, `mp_webhook` / `mp_orders_webhook` desplegadas con SEC-60 y `webhook_secret` cargado; después mirar `webhook_events` unos días antes de pasar a `enforce` (decisión humana).
+- Negocios con token manual: sin verificación de firma aun en `enforce` (defensa: re-lectura en MP con su token).
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm vitest run tests/unit/mpSignature.test.ts tests/unit/mpWebhooks.test.ts`, `pnpm lint`, CI.
+
+## ADR-204: Auditoría en las Edges de plataforma que escriben directo con service_role (SEC-33)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar) · Edges `staff_payouts`, `platform_billing`, `platform_fx_sync` · helper `_shared/edgeAudit.ts` · **Hito:** F2 (criterio "toda acción administrativa queda en `audit_logs`")
+
+### Contexto
+
+Las RPC `internal_*` ya auditan (SEC-42, `internalRpcAudit.test.ts`), pero varias Edges del panel interno y crons escriben con `service_role` sin pasar por ellas. Revisión de las cuatro señaladas en el backlog:
+
+- **`staff_payouts`:** la estimación de ~7 escrituras era alta. El cierre va por `internal_staff_close_run` (con el JWT del usuario; audita con `staff_audit`). La única escritura directa es `staff_mp_lookups.insert` en `mp_lookup` (3 caminos: MP no encontró, no se pudo leer, ok), **sin auditoría**.
+- **`platform_mp_reconcile`:** sin escrituras directas. `platform_recon_begin` abre la corrida (fila técnica) y `platform_recon_finish` graba resultado, diferencias, comisiones y `audit_logs` en la misma transacción; todos los caminos (ok, degradada, error) pasan por `finish`.
+- **`platform_fx_sync`:** sin escrituras directas; `platform_fx_ingest` hace el upsert de `platform_fx_rates` y la fila de `platform_fx_runs`, **sin auditoría**.
+- **`platform_billing`:** `platform_fiscal_lookups.insert` por cada consulta real a ARCA (padrón A5). La tabla ya guarda negocio, CUIT y `requested_by`, pero la consulta del staff sobre un negocio ajeno no quedaba en `audit_logs`.
+
+### Decisión
+
+- **Helper `_shared/edgeAudit.ts`:** `edgeAuditRow` (pura) arma la fila con el esquema real (`tenant_id`, `actor_user_id`, `entity_type`, `entity_id`, `action`, `before_data`, `after_data`, `reason`); `after_data.edge` siempre, y sin usuario `actor_user_id = null` con `after_data.actor = "system:<edge>"`. Los ids que no son uuid van a `null` (la columna es uuid). `writeEdgeAudit` inserta **antes de responder** y, si falla, lo deja en el log de la función sin romper la respuesta (son consultas, no cambios de datos de negocio).
+- **`staff_payouts` · `mp_lookup`:** una fila `staff_mp_lookup` por consulta con operación, monto esperado, ok/error, id del lookup, estado y monto de MP, resultado del control y nickname de la cuenta. **Sin datos del pagador ni del destinatario** (email, documento, CBU) ni el token. El armado vive en `_shared/staff/audit.ts` (`mpLookupAuditRow`, testeado).
+- **`platform_billing`:** fila `padron_lookup` (entity `platform_fiscal_lookup`) sólo cuando la consulta la hace el staff con `x-ninja-scope: internal`; la del propio dueño queda en `platform_fiscal_lookups`, que ya es su bitácora.
+- **`platform_fx_sync`:** decisión por defecto para crons que sólo cachean datos externos: **una fila de resumen por corrida** (`platform_fx_sync`, entity `platform_fx_run` con el `run_id`), con trigger, estado, recibidos, actualizados y última fecha. No por cotización.
+- **`platform_mp_reconcile`:** sólo un comentario en la Edge; no se toca.
+- **Guard estático `tests/unit/edgeAudit.test.ts`:** recorre cada Edge (sin `_shared`, sin comentarios); si tiene guard de staff o cron (`is_internal`, `internal_level`, `X-Cron-Secret`, `rpc("internal_*")`) y escribe con `.from(t).insert|update|upsert|delete`, tiene que referenciar `audit_logs` / `writeEdgeAudit(` o figurar en `supabase/security/edge-audit-allowlist.json` con motivo y la lista **exacta** de escrituras (una escritura nueva o una entrada vieja hacen fallar el test). Allowlist inicial: `ai_assistant` (historial del propio usuario y consumo; `is_internal` sólo habilita el modo de prueba), `alerts_email` (bandeja de salida), `arca_padron` (cache público y bitácora propia de consultas; la prueba del staff audita por `arca_padron_test_record`), `internal_create_tenant` (la RPC audita el alta; `users.full_name` del invitado y el mail de bienvenida).
+
+### Alternativas descartadas
+
+- **Auditar dentro de `platform_fx_ingest` / `platform_recon_begin`:** obliga a una migración y a desplegarla junto con la Edge; el resumen por corrida desde la Edge alcanza y `finish` ya cubre la conciliación.
+- **Auditar cada consulta del dueño al padrón:** duplica `platform_fiscal_lookups` sin agregar información.
+- **Guard por tabla escrita y por cliente (service_role vs JWT):** no se distingue con un análisis estático simple; el guard es por Edge y la allowlist fija la lista exacta de escrituras.
+
+### Riesgos y deuda
+
+- **Volumen de `audit_logs`:** `platform_fx_sync` corre lunes a viernes cada hora de 10 a 15 (~6 filas por día hábil, ~130 por mes); `mp_lookup` y el padrón del staff son acciones manuales. Despreciable.
+- Si el insert de auditoría falla, la consulta responde igual (queda en el log de la Edge); no hay reintento.
+- Una corrida de `platform_fx_sync` cuyo `platform_fx_ingest` falla no deja fila (tampoco queda en `platform_fx_runs`).
+- El guard sólo ve escrituras con la forma `.from("tabla").<op>(`; un builder guardado en variable o el nombre de tabla dinámico no se detecta. Tampoco revisa RPC de `service_role` que no son `internal_*` (p. ej. `platform_recon_begin`).
+- Falta desplegar `staff_payouts`, `platform_billing` y `platform_fx_sync`.
+
+### Verificación
+
+`pnpm vitest run tests/unit/edgeAudit.test.ts`, `deno check` de las 3 Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.

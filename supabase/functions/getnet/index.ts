@@ -62,6 +62,7 @@ import {
 } from "../_shared/getnet_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -321,7 +322,7 @@ Deno.serve(async (req: Request) => {
       amount,
       title,
       intentId: intent.id,
-      webhookUrl: `${hook}?intent=${intent.id}`,
+      webhookUrl: await withHookToken(`${hook}?intent=${intent.id}`, intent.id), // SEC-30
       successUrl: `${hook}?view=success`,
       failedUrl: `${hook}?view=failed`,
       secrets: secretRow.secrets,

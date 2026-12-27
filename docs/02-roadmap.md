@@ -134,7 +134,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 ### Criterios de cierre
 - [x] NinjaSoft puede dar de alta un cliente nuevo en < 5 minutos sin tocar SQL. *Hecho: botón "Nuevo negocio" en `/internal/tenants` (Edge `internal_create_tenant`, ADR-073).*
 - [x] Cambiar un cliente de Start a Pro toma una sola acción y aplica de inmediato.
-- [x] Toda acción administrativa queda en `audit_logs`. *Hecho: todas las RPC `internal_*` de escritura y las Edges de staff (`staff_admin`, `set_platform_secret`, `internal_tenant_members`, `internal_impersonate`) escriben `audit_logs` (ADR-073, ADR-084).*
+- [x] Toda acción administrativa queda en `audit_logs`. *Hecho: todas las RPC `internal_*` de escritura y las Edges de staff (`staff_admin`, `set_platform_secret`, `internal_tenant_members`, `internal_impersonate`) escriben `audit_logs` (ADR-073, ADR-084). Las Edges de plataforma y los crons con escrituras directas también (`staff_payouts`, `platform_billing`, `platform_fx_sync`; SEC-33 · ADR-204), vigilado por `tests/unit/edgeAudit.test.ts` con allowlist justificada; las RPC `internal_*` por `internalRpcAudit.test.ts` (SEC-42).*
 
 ---
 

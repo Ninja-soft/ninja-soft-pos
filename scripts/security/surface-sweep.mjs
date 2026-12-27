@@ -17,7 +17,8 @@
 //      aleatorios. Se espera permiso denegado o un error controlado; lo que
 //      responde 2xx se reporta (las de anon-allowlist.json, aparte).
 //   2. anon → select y insert en cada tabla/vista de `public`. Se espera 0
-//      filas o 401/403.
+//      filas o 401/403 (las de anon-public-tables.json, públicas por diseño,
+//      aparte; un insert nunca se allowlistea).
 //   3. ownerA → cada RPC de authenticated con p_tenant / p_*_id, con los IDs
 //      del negocio B sembrado. Se espera error o vacío; si la respuesta trae la
 //      marca de B es una fuga.
@@ -321,11 +322,41 @@ export function anonRpcSeverity(fn, cls, allowlisted) {
   return "info"; // INVOKER IMMUTABLE/STABLE: calcula con los permisos de anon.
 }
 
-/** Severidad de una tabla para anon: filas visibles o insert aceptado. */
-export function anonTableSeverity(op, cls) {
-  if (cls === "data") return op === "insert" ? "high" : "medium";
+/**
+ * Severidad de una tabla para anon: filas visibles o insert aceptado.
+ * `publicOps`: operaciones públicas por diseño de la tabla
+ * (anon-public-tables.json). Sólo `select`: un insert aceptado siempre es high.
+ */
+export function anonTableSeverity(op, cls, publicOps = []) {
+  if (cls === "data") {
+    if (op === "insert") return "high";
+    return publicOps.includes(op) ? "allowlisted" : "medium";
+  }
   if (op === "insert" && cls === "empty") return "high"; // 201 sin cuerpo = insertó
   return "ok";
+}
+
+const PUBLIC_TABLE_OPS = new Set(["select"]);
+
+/**
+ * anon-public-tables.json → Map tabla → operaciones públicas. Falla con una
+ * operación que no sea `select`, una entrada sin motivo o una tabla repetida.
+ */
+export function publicTablesMap(doc) {
+  const out = new Map();
+  for (const t of doc?.tables ?? []) {
+    if (!t?.name || out.has(t.name))
+      throw new Error(`anon-public-tables: tabla vacía o repetida (${t?.name})`);
+    if (!Array.isArray(t.ops) || !t.ops.length)
+      throw new Error(`anon-public-tables: ${t.name} sin ops`);
+    for (const op of t.ops)
+      if (!PUBLIC_TABLE_OPS.has(op))
+        throw new Error(`anon-public-tables: ${t.name} op no permitida: ${op}`);
+    if (!t.reason || t.reason.length < 10)
+      throw new Error(`anon-public-tables: ${t.name} sin motivo`);
+    out.set(t.name, t.ops);
+  }
+  return out;
 }
 
 /** Severidad de una RPC de ownerA con IDs del negocio B. */
@@ -433,8 +464,8 @@ export function renderMarkdown(report) {
     callCols,
   );
   table(
-    "Fase 2 · Tablas que anon lee o escribe",
-    anonTables.filter((r) => r.severity !== "ok"),
+    "Fase 2 · Tablas que anon lee o escribe (no allowlisted)",
+    anonTables.filter((r) => !["ok", "allowlisted"].includes(r.severity)),
     [
       ["Severidad", (r) => r.severity],
       ["Tabla", (r) => `\`${r.name}\` (${r.kind})`],
@@ -473,6 +504,15 @@ export function renderMarkdown(report) {
         (r) =>
           r.calls.map((x) => `${x.mode}: ${x.status} ${x.class}`).join(" · "),
       ],
+    ],
+  );
+  table(
+    "Tablas públicas por diseño (anon-public-tables.json: se espera que anon las lea)",
+    anonTables.filter((r) => r.severity === "allowlisted"),
+    [
+      ["Tabla", (r) => `\`${r.name}\` (${r.kind})`],
+      ["Operación", (r) => r.op],
+      ["Resultado", (r) => `${r.status} ${r.class}`],
     ],
   );
   const info = anonRpc.filter((r) => r.severity === "info");
@@ -795,6 +835,14 @@ async function main() {
       ),
     ).functions.map((f) => f.sig),
   );
+  const publicTables = publicTablesMap(
+    JSON.parse(
+      fs.readFileSync(
+        path.join(ROOT, "supabase", "security", "anon-public-tables.json"),
+        "utf8",
+      ),
+    ),
+  );
   const tenantAllow = new Set(
     JSON.parse(
       fs.readFileSync(
@@ -888,7 +936,7 @@ async function main() {
       op,
       status: r.status,
       class: cls,
-      severity: anonTableSeverity(op, cls),
+      severity: anonTableSeverity(op, cls, publicTables.get(t.name) ?? []),
       sample: sample(r.body),
     };
   });

@@ -48,8 +48,8 @@ export function AuditLogViewer() {
   const gate = useFeatureGate("auditoria", "Auditoría");
   const { toast } = useToast();
   const { data: branches = [] } = useBranches();
-  const { data: people = [] } = useStaffPeople(!gate.locked);
-  const { data: facets } = useAuditFacets(!gate.locked);
+  const { data: people = [] } = useStaffPeople(gate.allowed);
+  const { data: facets } = useAuditFacets(gate.allowed);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [actor, setActor] = useState("");
@@ -75,7 +75,7 @@ export function AuditLogViewer() {
     }),
     [from, to, actor, store, action, entity, q, page],
   );
-  const { data, isFetching, error } = useAuditSearch(filters, !gate.locked);
+  const { data, isFetching, error } = useAuditSearch(filters, gate.allowed);
   const rows = data?.rows ?? [];
   const total = data?.total ?? 0;
   const storeName = (id: string | null) => branches.find((b) => b.id === id) ?? null;

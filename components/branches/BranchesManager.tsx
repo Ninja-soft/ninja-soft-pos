@@ -65,7 +65,7 @@ import type { MonitorShift } from "@/modules/cash/api";
 import { useOwnerStats } from "@/modules/dashboard/ownerStats";
 import { useStaffPeople } from "@/modules/staff/hooks";
 import { useAuditSearch } from "@/modules/security/hooks";
-import { useLimit } from "@/modules/saas/gating";
+import { useFeature, useLimit } from "@/modules/saas/gating";
 import { auditActionLabel } from "@/lib/security/auditLabels";
 import { capitalizeName, formatCurrency } from "@/lib/utils/format";
 import { cn } from "@/lib/utils/cn";
@@ -740,12 +740,14 @@ function BranchDetailModal({
 }
 
 function BranchHistory({ storeId }: { storeId: string }) {
-  const { data, error, isLoading } = useAuditSearch({ store: storeId, limit: 30, offset: 0 });
-  if (isLoading) return <SpinnerBlock className="py-8" />;
-  if (error) {
+  // Sin `auditoria` en el plan no se llama a la RPC (respondería 400, PRD-68).
+  const allowed = useFeature("auditoria");
+  const { data, error, isLoading } = useAuditSearch({ store: storeId, limit: 30, offset: 0 }, allowed === true);
+  if (allowed === undefined || (allowed && isLoading)) return <SpinnerBlock className="py-8" />;
+  if (allowed === false || error) {
     return (
       <Callout tone="neutral" title="El historial completo está en Seguridad y auditoría">
-        {/feature_not_in_plan/.test(error instanceof Error ? error.message : "")
+        {allowed === false || /feature_not_in_plan/.test(error instanceof Error ? error.message : "")
           ? "El visor de auditoría está en planes superiores; el registro se guarda igual."
           : "No pudimos cargar el historial."}
       </Callout>

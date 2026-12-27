@@ -7223,6 +7223,40 @@ La tarjeta pedía `script-src 'self'` + `sha256-` de los 3 scripts inline nuestr
 
 ---
 
+## ADR-199: Token HMAC por intent en las URLs de notificación sin firma (SEC-29)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta · sin migración · **Hito:** seguridad
+
+### Contexto
+
+`ualabis_webhook`, `talo_webhook` y `viumi_webhook` reciben avisos **sin firma** del proveedor. Nunca confían en el cuerpo (re-consultan la orden o el pago con la credencial del negocio), pero cada POST anónimo con un `?intent=` válido (y un cuerpo con el id externo correcto) disparaba esa consulta saliente: gastaba el rate limit del proveedor a nombre del comercio (en Talo, además, un token) y llenaba `webhook_events`. Las tres Edges que crean el cobro (`ualabis`, `talo`, `viumi`) ya arman una URL de notificación **por intent** (Ualá también por devolución, `?refund=`), así que se puede atar la URL a un secreto nuestro. Viumi acepta `webhookUrl` por orden (tope 255 caracteres; la URL con token queda en ~100).
+
+### Decisión
+
+- `supabase/functions/_shared/hookToken.ts`: `t = base64url(HMAC-SHA256(secreto, id))` truncado a 22 caracteres (132 bits); `verifyHookToken` compara en tiempo constante (`timingSafeEqualStr` de `_shared/deliveryChannels/signature.ts`). Secreto: `HOOK_URL_SECRET` si existe; si no, HKDF-SHA256 (WebCrypto) de `SUPABASE_SERVICE_ROLE_KEY` con info `hook-url-v1`. **No hay secret nuevo obligatorio.**
+- Las Edges de creación agregan `&t=` a la URL de notificación (`withHookToken`): `ualabis` (intent y devolución), `talo` y `viumi`.
+- Los webhooks, después de leer el intent (o la devolución), deciden con `decideHookToken` (pura): `t` válido → procesa; `t` presente e inválido → `bad_token` **siempre**; sin `t` → `legacy` sólo si `created_at < HOOK_TOKEN_SINCE` (`2027-01-03T03:00:00Z` = 00:00 AR del 3 de enero, constante en código; da margen para desplegar las Edges de creación antes del corte), si no `bad_token`. `bad_token` responde **200 vacío** sin re-consultar y deja la nota `bad_token` en `webhook_events` (`wh.note`, estado `ignored`); `legacy` procesa con la nota `legacy_no_token`.
+- `createIpLimiter(60, 60_000)` en los tres webhooks, sólo para POST y **antes** de `withWebhookLog`: si se pasa, 200 vacío sin procesar ni registrar (no 429, para que el proveedor no reintente en loop y la ráfaga no llene `webhook_events`).
+- Registro SEC-28: nueva clave `url_token`; las tres Edges pasan a `ipLimit: true`. `tests/unit/publicEdgesRegistry.test.ts` exige `await checkHookToken(` en las que la declaran.
+
+### Alternativas descartadas
+
+- **Secret nuevo obligatorio:** suma un paso de deploy que, si se olvida, rompe los tres cobros. HKDF de la service role key da un secreto propio sin tocar la configuración; `HOOK_URL_SECRET` queda como override.
+- **Token aleatorio guardado en el intent:** pide migración y una lectura igual; el HMAC no guarda nada.
+- **Verificar antes de leer el intent:** con `t` presente se podría, pero sin `t` hace falta `created_at` para la transición; se lee el intent (consulta local barata) y la decisión queda en un solo lugar. Lo caro (la consulta al proveedor) no se hace.
+- **429 al pasar el límite:** Ualá reintenta ante cualquier código que no sea 2xx.
+
+### Riesgos
+
+- Rotar `SUPABASE_SERVICE_ROLE_KEY` (o cambiar `HOOK_URL_SECRET`) invalida los tokens de los cobros en curso: sus avisos quedan como `bad_token` y los rescata el poll del POS / el cron de cobros en espera.
+- El límite es por IP y por isolate; los avisos legítimos de un proveedor salen de pocas IPs. 60/min alcanza para el volumen actual; si un proveedor lo supera se pierden avisos (los cubre el poll). Si `x-forwarded-for` llegara con la IP del proxy de `hooks.soft.ninja`, el límite sería compartido entre todos los avisos de esa Edge.
+- La URL completa (con `t`) la conoce el proveedor: el token no evita que él (o quien vea esa URL) dispare la consulta; sí evita que la dispare cualquiera con sólo el uuid del intent.
+- **Transición:** pensada para 7 días. Después del 2027-01-10 se puede quitar la excepción `legacy` de `decideHookToken` (los cobros viven minutos u horas).
+
+### Verificación
+
+`pnpm vitest run tests/unit/hookToken.test.ts tests/unit/publicEdgesRegistry.test.ts tests/unit/publicEdgesMalicious.test.ts`, `pnpm lint`, `pnpm typecheck`. Tras desplegar: un cobro nuevo de cada proveedor tiene `&t=` en la URL de notificación y acredita por webhook; un POST manual sin `t` a un intent nuevo queda `ignored` con `bad_token` en `webhook_events`.
+
 ## ADR-201: Sincronización del catálogo sin reescribir lo igual, con freno por salud y ventana horaria (OPS-57)
 
 **Fecha:** 2026-12-27 · **Estado:** propuesta · migración `20270131200000_ops57_catalog_sync_throttle.sql` · Edge `catalog_sync` · **Hito:** operaciones

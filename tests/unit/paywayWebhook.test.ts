@@ -16,7 +16,19 @@ import paymentApproved from "@/tests/fixtures/webhooks/payway/payment-approved.j
 import paymentRejected from "@/tests/fixtures/webhooks/payway/payment-rejected.json";
 import paymentAmountMismatch from "@/tests/fixtures/webhooks/payway/payment-amount-mismatch.json";
 import paymentOtherSite from "@/tests/fixtures/webhooks/payway/payment-other-site-transaction.json";
-import { createFakeDb, createFakeFetch, createWh, forbidGlobalFetch, jsonResponse, post, type Row } from "./webhookTestKit";
+import {
+  createFakeDb,
+  createFakeFetch,
+  createWh,
+  type Fault,
+  forbidGlobalFetch,
+  hangUntilAbort,
+  jsonResponse,
+  post,
+  type Reply,
+  type Row,
+  sequence,
+} from "./webhookTestKit";
 
 const TENANT = "11111111-2222-4333-8444-555555555555";
 const HOOK = "https://proyecto.supabase.co/functions/v1/payway_webhook";
@@ -37,11 +49,14 @@ const intentRow = (fx: Fixture, over: Row = {}): Row => ({
   ...over,
 });
 
-function setup(opts: { rows: Row[]; payway?: Response | Error; apikey?: boolean; sandbox?: boolean }) {
-  const fake = createFakeDb({
-    mp_payment_intents: opts.rows,
-    tenant_payment_methods: [{ tenant_id: TENANT, provider_key: "payway", sandbox: opts.sandbox ?? false }],
-  });
+function setup(opts: { rows: Row[]; payway?: Reply; apikey?: boolean; sandbox?: boolean; faults?: Fault[] }) {
+  const fake = createFakeDb(
+    {
+      mp_payment_intents: opts.rows,
+      tenant_payment_methods: [{ tenant_id: TENANT, provider_key: "payway", sandbox: opts.sandbox ?? false }],
+    },
+    { faults: opts.faults },
+  );
   const api = createFakeFetch([
     [PAYWAY_V2.prod, opts.payway ?? jsonResponse({ error_type: "not_found_error" }, 404)],
     [PAYWAY_V2.sandbox, opts.payway ?? jsonResponse({ error_type: "not_found_error" }, 404)],
@@ -53,6 +68,7 @@ function setup(opts: { rows: Row[]; payway?: Response | Error; apikey?: boolean;
       opts.apikey === false ? null : { secrets: { private_apikey: "pk-privada" }, scopeStoreId: null, rowId: "r" },
     fetch: api.fetch,
     now: () => NOW,
+    timeoutMs: 50,
   };
   const { wh, log } = createWh();
   return { ...fake, api, wh, log, run: (req: Request) => handlePaywayWebhook(req, wh, deps) };
@@ -146,7 +162,7 @@ describe("payway_webhook · acreditación", () => {
   });
 });
 
-describe("payway_webhook · avisos forjados y errores (siempre 200)", () => {
+describe("payway_webhook · avisos forjados y errores: 503 en lo transitorio, 200 en lo permanente (PAY-29)", () => {
   it("pago de otra operación (site_transaction_id ≠ intent) → se ignora sin escribir", async () => {
     const s = setup({ rows: [intentRow(paymentOtherSite)], payway: jsonResponse(paymentOtherSite.paywayResponse) });
     await s.run(post(hookUrl(paymentOtherSite), paymentOtherSite.request.body));
@@ -169,12 +185,63 @@ describe("payway_webhook · avisos forjados y errores (siempre 200)", () => {
     expect(s.api.calls).toHaveLength(0);
   });
 
-  it("Payway caído (red) → error transitorio registrado, 200 sin escribir", async () => {
+  const expectRetry = async (res: Response) => {
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("60");
+    expect(await res.text()).toBe("retry");
+  };
+
+  it("Payway caído (red) → 503 para que reintente, sin escribir", async () => {
     const s = setup({ rows: [intentRow(paymentApproved)], payway: new Error("ETIMEDOUT") });
-    const res = await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body));
-    expect(res.status).toBe(200);
+    await expectRetry(await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body)));
     expect(s.writes).toHaveLength(0);
     expect(s.log.fails).toEqual(["Payway no respondió"]);
+  });
+
+  it("Payway 5xx / 429 → 503; colgado → vence el tope → 503", async () => {
+    for (const payway of [new Response("err", { status: 500 }), new Response("lim", { status: 429 }), hangUntilAbort]) {
+      const s = setup({ rows: [intentRow(paymentApproved)], payway });
+      await expectRetry(await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body)));
+      expect(s.writes).toHaveLength(0);
+    }
+  });
+
+  it("apikey rechazada (401) es permanente → 200", async () => {
+    const s = setup({ rows: [intentRow(paymentApproved)], payway: jsonResponse({ error_type: "authentication_error" }, 401) });
+    const res = await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body));
+    expect(res.status).toBe(200);
+    expect(s.log.fails).toEqual(["Payway respondió 401 al consultar el pago"]);
+  });
+
+  it("reintento después de un 503: acredita una vez y la reentrega posterior no re-aplica", async () => {
+    const s = setup({
+      rows: [intentRow(paymentApproved)],
+      payway: sequence(new Response("err", { status: 503 }), jsonResponse(paymentApproved.paywayResponse)),
+    });
+    expect((await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body))).status).toBe(503);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("pending");
+    expect((await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body))).status).toBe(200);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("approved");
+    expect((await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body))).status).toBe(200);
+    expect(s.api.calls).toHaveLength(2); // ya no está pendiente: no re-consulta
+    expect(s.updates()).toHaveLength(1);
+  });
+
+  it("base caída al leer el intent, el ambiente del medio o al escribir → 503", async () => {
+    const faults: Fault[] = [
+      { table: "mp_payment_intents", op: "select", message: "db caída" },
+      { table: "tenant_payment_methods", op: "select", message: "db caída" },
+      { table: "mp_payment_intents", op: "update", message: "db caída" },
+    ];
+    for (const fault of faults) {
+      const s = setup({
+        rows: [intentRow(paymentApproved)],
+        payway: jsonResponse(paymentApproved.paywayResponse),
+        faults: [fault],
+      });
+      await expectRetry(await s.run(post(hookUrl(paymentApproved), paymentApproved.request.body)));
+      expect(s.log.fails).toEqual(["db caída"]);
+    }
   });
 
   it("sin apikey privada → 200 sin consultar", async () => {

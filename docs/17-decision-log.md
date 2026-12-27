@@ -8181,3 +8181,41 @@ Los tests (`tests/unit/{getnet,payway,nave,mobbex}Webhook.test.ts`, fixtures en 
 ### Verificación
 
 `pnpm vitest run tests/unit/getnetWebhook.test.ts tests/unit/paywayWebhook.test.ts tests/unit/naveWebhook.test.ts tests/unit/mobbexWebhook.test.ts tests/unit/sec30HookTokens.test.ts tests/unit/sec32IpLimits.test.ts`, `deno check` de las 4 Edges, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node scripts/deploy-check.mjs`. Revisión independiente de equivalencia contra `origin/tanda/2026-12-28-3`.
+
+## ADR-225: Webhooks de Getnet, Payway y Mobbex responden 503 ante fallas transitorias (PAY-29)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · sin migración · **Hito:** F1.5 / PAY
+
+### Contexto
+
+Los tests de OPS-24 (ADR-224) fijaron que `getnet_webhook` y `payway_webhook` respondían 200 cuando la re-consulta al proveedor daba 5xx o la red fallaba, y que `mobbex_webhook` respondía 200 dejando el intent como estaba con la API de Mobbex caída. Con 200 el proveedor no reintenta: la acreditación dependía sólo del poll del POS (y del cliente esperando en el mostrador). `mp_webhook` / `mp_orders_webhook` (PAY-27, ADR-188) y `nave_webhook` ya responden 503 en ese caso. Decisión del PM: igualar a los tres.
+
+### Qué dicen los proveedores (verificado el 2026-12-27)
+
+| Proveedor | Reintento documentado | Fuente |
+|---|---|---|
+| Mobbex | "Por cada envío en caso de no ser recibido, se realizan hasta 3 intentos." `Status: 200` = entregado, `Status: 500` = no entregado; reenvío manual desde la consola. No documenta el intervalo. | [ayuda.mobbex.com/administra-tus-webhooks](https://ayuda.mobbex.com/administra-tus-webhooks); [mobbex.dev/webhooks](https://mobbex.dev/webhooks) no habla de reintentos. |
+| Getnet | Para la notificación de Web Checkout / `webhookUrl` de la API Geopagos no hay doc pública de reintentos. En los webhooks documentados de la plataforma: "If your endpoint returns any status code other than 204, Getnet considers the delivery failed and will retry the webhook" (contracargos) y la suscripción de la Checkout API reintenta hasta 5 veces y después cada hora hasta 72 h (`docs/payments/getnet-checkout-api.md`). Política finita. | [docs.globalgetnet.com · chargeback](https://docs.globalgetnet.com/en/products/business-operations/chargeback) |
+| Payway (Decidir) | Sin doc pública de reintentos de `notifications_url` (el portal de Payway no la expone y el SDK sólo la declara obligatoria). | [payway-ar/sdk-node-ventaonline](https://github.com/payway-ar/sdk-node-ventaonline/blob/master/README.md) |
+
+Ninguno documenta una política peligrosa (reintento infinito, baja del webhook por fallas). Si Getnet o Payway no reintentaran, un 503 queda igual que el 200 de antes (el poll del POS sigue cubriendo), así que el cambio no empeora nada y gana el reintento donde existe. Por eso se aplica a los tres.
+
+### Decisión
+
+1. **503 + `Retry-After: 60`** (`_shared/webhookRetry.ts`: `retryLater`, `isTransientHttp`, `withTimeout`) cuando:
+   - la re-consulta al proveedor da **5xx, 429 o 408**, la red falla o vence el tope (**6 s**, `WEBHOOK_PROVIDER_TIMEOUT_MS`, `AbortSignal.timeout`; antes no había tope);
+   - Getnet: la autenticación falla y algún intento de token fue red o 5xx/429/408 (`getnetAuth` ya devolvía `attempts[].http_status`; ahora acepta un `fetchImpl` y `getnet_webhook` le pasa uno con el mismo tope). Si un perfil probado dio 5xx y otro 401, gana el 503: un rechazo real se confirma en el reintento y los reintentos son finitos;
+   - Mobbex: la operación no se pudo resolver **y** alguna de las dos consultas (operación o listado por reference) fue transitoria, incluido el cuerpo que se corta después de los headers (se lee bajo el tope); si el listado la resuelve, se acredita normal. Así un `checkout:expired` con Mobbex caído nunca rechaza el intent a ciegas;
+   - la base falla al leer el intent, el ambiente del medio (Payway: sin él se consultaría producción por error) o al escribir el estado (`{ error }` de supabase-js o excepción) y cualquier excepción no prevista (el `catch` general de Getnet y Mobbex pasó de 200 a 503; Payway no tenía `catch`: ahora lo tiene).
+   - Cuerpo: `retry` en Getnet / Payway (texto, como su `ok`), `{ok:false, retry:true}` en Mobbex (JSON, como su `{ok:true}`).
+2. **200 (permanente, no se reintenta):** token `t` inválido (`bad_token`), aviso de otra orden, intent desconocido / prefijo ambiguo, sin `?i` o sin id de pago, sin credencial, credencial rechazada (Getnet todos los intentos 4xx), **4xx del proveedor** (orden o pago inexistente, apikey rechazada: Getnet 404, Payway 401/404), Mobbex `result:false` (operación inexistente), operación o pago ajeno, monto distinto, orden todavía pendiente.
+3. **Idempotencia en el reintento (sin cambios, ahora con test):** Getnet sale por `status = approved` antes de re-consultar y el update es condicional (`.in("status", from)`); Mobbex igual (`neq approved` / `eq pending`); Payway sólo mira intents `pending`. Getnet: si la auditoría falla **después** del update, sólo se loguea (`step: "audit"`) y responde 200, como ADR-188 §6: el reintento saldría por "ya acreditado" y no la escribiría.
+4. **Registro:** `withWebhookLog` marca `error` todo status ≥ 500, así que cada intento transitorio queda en `webhook_events` y el reintento como fila propia.
+
+Descartado: (a) 503 sólo en Mobbex (el único con reintento documentado): deja a Getnet sin reintento aunque su plataforma reintenta en todos los webhooks documentados, a cambio de nada. (b) 503 también ante 401 del proveedor (token vencido, como MP OAuth): Getnet pide un token nuevo en cada aviso, Payway / Mobbex usan claves fijas; un 401 no se arregla reintentando.
+
+### Pendiente
+
+- Confirmar con tráfico real (o con Getnet / Payway) que reintentan ante 503 y con qué intervalo; `webhook_events` lo va a mostrar (filas `error` seguidas de la misma `payload_ref`).
+- Riesgo aceptado (heredado de ADR-188 §6): si la auditoría falla después de acreditar, la fila de `audit_logs` se pierde (queda en el log de la Edge). Para cerrarlo haría falta update + auditoría en una sola RPC.
+- Edges a redesplegar: `getnet_webhook`, `payway_webhook`, `mobbex_webhook` (`nave_webhook` no cambia en este PR).

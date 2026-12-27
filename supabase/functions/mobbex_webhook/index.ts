@@ -16,7 +16,8 @@
 // El checkout se crea con webhooksType "final" (no llegan intentos fallidos);
 // igual, un rechazo con el checkout abierto deja el intent PENDIENTE (el
 // cliente puede reintentar) y sólo `checkout:expired` sin pago aprobado lo
-// rechaza. Si no se puede verificar, NO se acredita. Siempre responde 200.
+// rechaza. Si no se puede verificar, NO se acredita. 200 salvo falla
+// transitoria de Mobbex o de la base: 503 para que reintente (PAY-29, ADR-225).
 // Lógica pura en _shared/mobbex.ts (tests/unit/mobbexSandbox.test.ts).
 // SEC-30 (ADR-202): el webhook del checkout lleva `&t=` (HMAC del intent,
 // _shared/hookToken.ts); sin token válido → 200 sin re-consultar (nota

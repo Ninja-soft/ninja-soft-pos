@@ -93,10 +93,12 @@ export async function getnetAuth(
   tenantId: string,
   row: LoadedSecret,
   fn: string,
+  /** fetch de los pedidos de token (getnet_webhook pasa uno con tope, PAY-29). */
+  fetchImpl: (input: string, init?: RequestInit) => Promise<Response> = fetch,
 ): Promise<AuthOk | AuthFail> {
   const sec = row.secrets ?? {};
   const sandbox = await loadGetnetSandbox(admin, tenantId);
-  const r = await resolveGetnetAuth(sec, sandbox);
+  const r = await resolveGetnetAuth(sec, sandbox, fetchImpl);
   if (!r.ok) {
     for (const d of r.attempts) logGetnetError(fn, d, { tenant_id: tenantId, mismatch: r.mismatch });
     return { ok: false, detail: describeDetectFailure(r), attempts: r.attempts, env: r.env };

@@ -16,13 +16,21 @@
 //   * POST ?i=<12 hex del intent> → NUNCA acredita a ciegas: toma el id de
 //     pago del cuerpo y re-verifica contra GET {v2}/payments/{id} con la apikey
 //     privada del tenant (approved + monto EXACTO en centavos +
-//     site_transaction_id == intent). Siempre responde 200.
+//     site_transaction_id == intent).
+//   PAY-29 (ADR-225): 503 + Retry-After ante fallas TRANSITORIAS (la
+//   re-consulta da 5xx / 429 / 408, la red falla o vence
+//   WEBHOOK_PROVIDER_TIMEOUT_MS, o la base falla), por si Payway reintenta; si
+//   no reintenta, el poll del POS lo cubre igual que antes. 200 en lo
+//   permanente: sin ?i, prefijo ambiguo, sin apikey, sin id, 4xx de Payway
+//   (pago inexistente / forjado), pago ajeno. Idempotente: sólo se escriben
+//   intents todavía pending.
 // =============================================================================
 import { readJsonLimited } from "./requestGuard.ts";
 import { decidePaymentStatus, paywayPaymentId, paywayV2Base } from "./payway.ts";
 import type { LoadedSecret } from "./paymentSecrets.ts";
 import type { WebhookCtx } from "./webhookLog.ts";
 import { returnPage, type WebhookDbPort, type WebhookSecretScopeFn } from "./webhookDbPort.ts";
+import { isTransientHttp, retryLater, WEBHOOK_PROVIDER_TIMEOUT_MS, withTimeout } from "./webhookRetry.ts";
 
 export interface PaywayWebhookDeps {
   /** Crea el cliente service_role (se llama recién al procesar, como antes). */
@@ -38,11 +46,23 @@ export interface PaywayWebhookDeps {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   /** Reloj (ms). Default Date.now. */
   now?: () => number;
+  /** Tope de la re-consulta del pago (default WEBHOOK_PROVIDER_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 type PendingRow = { id: string; tenant_id: string; status: string; amount: number | string };
 
 export async function handlePaywayWebhook(req: Request, wh: WebhookCtx, deps: PaywayWebhookDeps): Promise<Response> {
+  try {
+    return await processPaywayWebhook(req, wh, deps);
+  } catch (e) {
+    // Base caída (u otra excepción): 503 para que Payway reintente.
+    wh.fail(e);
+    return retryLater();
+  }
+}
+
+async function processPaywayWebhook(req: Request, wh: WebhookCtx, deps: PaywayWebhookDeps): Promise<Response> {
   const reqUrl = new URL(req.url);
 
   // Pantallas de retorno del cliente (GET desde el navegador).
@@ -76,13 +96,14 @@ export async function handlePaywayWebhook(req: Request, wh: WebhookCtx, deps: Pa
   }
   wh.ref(shortRef);
   const since = new Date((deps.now ?? Date.now)() - 48 * 60 * 60 * 1000).toISOString();
-  const { data: pendings } = await admin
+  const { data: pendings, error: readErr } = await admin
     .from("mp_payment_intents")
     .select("id, tenant_id, status, amount")
     .eq("provider_key", "payway")
     .eq("status", "pending")
     .gte("created_at", since)
     .limit(200);
+  if (readErr) throw readErr;
   const matches = ((pendings as PendingRow[] | null) ?? []).filter(
     (p) => String(p.id).replace(/-/g, "").toLowerCase().startsWith(shortRef),
   );
@@ -100,12 +121,14 @@ export async function handlePaywayWebhook(req: Request, wh: WebhookCtx, deps: Pa
     return new Response("ok", { status: 200 });
   }
 
-  const { data: methodRow } = await admin
+  const { data: methodRow, error: methodErr } = await admin
     .from("tenant_payment_methods")
     .select("sandbox")
     .eq("tenant_id", row.tenant_id)
     .eq("provider_key", "payway")
     .maybeSingle();
+  // Sin leer el ambiente se consultaría producción por error: 503.
+  if (methodErr) throw methodErr;
   const base = paywayV2Base((methodRow as { sandbox?: unknown } | null)?.sandbox);
 
   // El payment_id viene en el cuerpo de la notificación (sólo como pista: se
@@ -128,12 +151,14 @@ export async function handlePaywayWebhook(req: Request, wh: WebhookCtx, deps: Pa
   wh.ref(notifiedId);
 
   // Verificación independiente (nunca confiar en el cuerpo del webhook).
-  const r = await deps.fetch(`${base}/payments/${notifiedId}`, {
-    headers: { apikey: sec.private_apikey },
-  }).catch(() => null);
+  const r = await withTimeout(deps.fetch, deps.timeoutMs ?? WEBHOOK_PROVIDER_TIMEOUT_MS)(
+    `${base}/payments/${notifiedId}`,
+    { headers: { apikey: sec.private_apikey } },
+  ).catch(() => null);
   if (!r || !r.ok) {
     wh.fail(r ? `Payway respondió ${r.status} al consultar el pago` : "Payway no respondió");
-    return new Response("ok", { status: 200 });
+    // 5xx / 429 / red / tope → reintento; 4xx (inexistente, forjado) no.
+    return isTransientHttp(r?.status ?? 0) ? retryLater() : new Response("ok", { status: 200 });
   }
   const decision = decidePaymentStatus(
     await r.json().catch(() => null),
@@ -141,7 +166,7 @@ export async function handlePaywayWebhook(req: Request, wh: WebhookCtx, deps: Pa
     row.id,
   );
   if (decision.status === "ignore") return new Response("ok", { status: 200 });
-  await admin
+  const { error: updErr } = await admin
     .from("mp_payment_intents")
     .update(
       decision.status === "pending"
@@ -152,6 +177,7 @@ export async function handlePaywayWebhook(req: Request, wh: WebhookCtx, deps: Pa
     )
     .eq("id", row.id)
     .eq("status", "pending");
+  if (updErr) throw updErr;
   wh.done();
   return new Response("ok", { status: 200 });
 }

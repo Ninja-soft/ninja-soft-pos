@@ -128,7 +128,28 @@ export function createWh(): { wh: WebhookCtx; log: WhLog } {
 }
 
 export type FetchCall = { url: string; init: RequestInit };
-type Reply = Response | Error | ((call: FetchCall) => Response | Promise<Response>);
+export type Reply = Response | Error | ((call: FetchCall) => Response | Promise<Response>);
+
+/**
+ * Respuesta de un proveedor colgado: no contesta hasta que el handler aborta
+ * por su tope (PAY-29). Sin signal falla enseguida (el test no queda colgado).
+ */
+export const hangUntilAbort = (call: FetchCall): Promise<Response> =>
+  new Promise((_, reject) => {
+    const signal = call.init.signal;
+    if (!signal) return reject(new Error("fetch sin signal: el handler no puso tope"));
+    signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")));
+  });
+
+/** Respuestas en orden, una por llamada (la última se repite). */
+export const sequence = (...replies: (Response | Error)[]) => {
+  let i = 0;
+  return (): Response => {
+    const r = replies[Math.min(i++, replies.length - 1)]!;
+    if (r instanceof Error) throw r;
+    return r.clone();
+  };
+};
 
 /**
  * fetch falso: la primera regla cuyo prefijo coincide con la URL responde.

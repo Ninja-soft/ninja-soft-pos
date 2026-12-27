@@ -15,8 +15,14 @@
 // si no se resuelve, el listado por reference) y sólo acredita con reference
 // == intent, estado aprobado y monto pedido == mp_payment_intents.amount
 // (_shared/mobbex.ts). SEC-30 (ADR-202): el aviso lleva `&t=` (HMAC del
-// intent); sin token válido → 200 sin re-consultar (`bad_token`). Siempre
-// responde 200.
+// intent); sin token válido → 200 sin re-consultar (`bad_token`).
+// PAY-29 (ADR-225): 503 + Retry-After ante fallas TRANSITORIAS para que Mobbex
+// reintente (hasta 3 intentos por envío): la operación no se pudo resolver y
+// alguna re-consulta dio 5xx / 429 / 408, falló la red o venció
+// (WEBHOOK_PROVIDER_TIMEOUT_MS), o falló la base. 200 en lo permanente: token
+// inválido, intent desconocido, sin credencial, operación inexistente o ajena
+// (Mobbex responde 200 con result:false o 4xx), monto distinto. Idempotente:
+// un intent approved sale antes de re-consultar y el update es condicional.
 // =============================================================================
 import { readJsonLimited } from "./requestGuard.ts";
 import { checkHookToken } from "./hookToken.ts";
@@ -32,6 +38,7 @@ import {
 import type { LoadedSecret } from "./paymentSecrets.ts";
 import type { WebhookCtx } from "./webhookLog.ts";
 import type { WebhookDbPort, WebhookErrorLog, WebhookSecretScopeFn } from "./webhookDbPort.ts";
+import { isTransientHttp, retryLater, WEBHOOK_PROVIDER_TIMEOUT_MS, withTimeout } from "./webhookRetry.ts";
 
 export interface MobbexWebhookDeps {
   /** Crea el cliente service_role (se llama recién al procesar, como antes). */
@@ -51,6 +58,8 @@ export interface MobbexWebhookDeps {
   ) => Promise<LoadedSecret | null>;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   log: WebhookErrorLog;
+  /** Tope de cada re-consulta a Mobbex (default WEBHOOK_PROVIDER_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 type IntentRow = { id: string; tenant_id: string; amount: number | string; status: string; created_at: string };
@@ -80,12 +89,13 @@ export async function handleMobbexWebhook(req: Request, wh: WebhookCtx, deps: Mo
 
     const admin = deps.db();
 
-    const { data } = await admin
+    const { data, error: readErr } = await admin
       .from("mp_payment_intents")
       .select("id, tenant_id, amount, status, created_at")
       .eq("id", intentId)
       .eq("provider_key", "mobbex")
       .maybeSingle();
+    if (readErr) throw readErr;
     const intent = data as IntentRow | null;
     if (!intent) return ok();
     wh.tenant(intent.tenant_id);
@@ -114,11 +124,26 @@ export async function handleMobbexWebhook(req: Request, wh: WebhookCtx, deps: Mo
     const paymentId = webhookPaymentId(body);
     const kind = webhookType(body);
     const [first, second] = operationLookupUrls(paymentId, intentId);
+    const fetchMobbex = withTimeout(deps.fetch, deps.timeoutMs ?? WEBHOOK_PROVIDER_TIMEOUT_MS);
+    // Alguna re-consulta falló de forma transitoria (5xx / 429 / red / tope).
+    const seen: { transient: number | null } = { transient: null };
     const getJson = async (u: string): Promise<unknown> => {
       try {
-        const r = await deps.fetch(u, { headers });
-        return r.ok ? await r.json().catch(() => null) : null;
+        const r = await fetchMobbex(u, { headers });
+        if (!r.ok) {
+          if (isTransientHttp(r.status)) seen.transient = r.status;
+          return null;
+        }
+        // El cuerpo se lee bajo el mismo tope: si se corta (red / vence) es
+        // transitorio; un JSON inválido no.
+        const text = await r.text();
+        try {
+          return JSON.parse(text) as unknown;
+        } catch {
+          return null;
+        }
       } catch {
+        seen.transient = 0;
         return null;
       }
     };
@@ -131,6 +156,15 @@ export async function handleMobbexWebhook(req: Request, wh: WebhookCtx, deps: Mo
     const listUrl = paymentId ? second : first;
     if (!payment && listUrl) {
       payment = pickOperationFromList(await getJson(listUrl), paymentId);
+    }
+
+    if (!payment && seen.transient !== null) {
+      wh.fail(
+        seen.transient === 0
+          ? "Mobbex no respondió al consultar la operación"
+          : `Mobbex respondió ${seen.transient} al consultar la operación`,
+      );
+      return retryLater("json");
     }
 
     const decision = decideMobbex({
@@ -158,13 +192,16 @@ export async function handleMobbexWebhook(req: Request, wh: WebhookCtx, deps: Mo
       .eq("id", intentId);
     // approved gana sobre un intent cancelado (plata cobrada: queda para la
     // conciliación); pending/rejected sólo mueven un intent todavía pendiente.
-    await (decision.status === "approved" ? q.neq("status", "approved") : q.eq("status", "pending"));
+    const { error: updErr } = await (decision.status === "approved"
+      ? q.neq("status", "approved")
+      : q.eq("status", "pending"));
+    if (updErr) throw updErr; // base caída: 503 y Mobbex reintenta
 
     wh.done();
     return ok();
   } catch (e) {
     deps.log.error("[mobbex_webhook] unexpected", String(e).slice(0, 200));
     wh.fail(e);
-    return ok();
+    return retryLater("json");
   }
 }

@@ -23,9 +23,12 @@ import {
   createWh,
   type Fault,
   forbidGlobalFetch,
+  hangUntilAbort,
   jsonResponse,
   post,
+  type Reply,
   type Row,
+  sequence,
 } from "./webhookTestKit";
 
 const TENANT = "11111111-2222-4333-8444-555555555555";
@@ -52,10 +55,12 @@ const intentRow = (fx: { intent: { id: string; amount: number; preference_id: st
 
 function setup(opts: {
   rows: Row[];
-  getnet?: Response | Error;
+  getnet?: Reply;
   profile?: keyof typeof GETNET_PROFILES;
   creds?: boolean;
   authOk?: boolean;
+  /** HTTP de los intentos de token cuando authOk es false (0 = red). */
+  authAttempts?: number[];
   faults?: Fault[];
 }) {
   const fake = createFakeDb({ mp_payment_intents: opts.rows }, { faults: opts.faults });
@@ -72,9 +77,13 @@ function setup(opts: {
       if (opts.creds === false) return null;
       return { secrets: { client_id: "cid", client_secret: "csec" }, scopeStoreId: null, rowId: "secret-row" };
     },
-    auth: async () => (opts.authOk === false ? { ok: false } : { ok: true, profile, token: "tok-getnet" }),
+    auth: async () =>
+      opts.authOk === false
+        ? { ok: false, attempts: (opts.authAttempts ?? [401]).map((http_status) => ({ http_status })) }
+        : { ok: true, profile, token: "tok-getnet" },
     fetch: api.fetch,
     log: { error: (...args: unknown[]) => errors.push(args) },
+    timeoutMs: 50,
   };
   const { wh, log } = createWh();
   const run = (req: Request) => handleGetnetWebhook(req, wh, deps);
@@ -227,44 +236,117 @@ describe("getnet_webhook · acreditación", () => {
   });
 });
 
-describe("getnet_webhook · errores (siempre 200: Getnet no reintenta en loop)", () => {
-  it("Getnet responde 503 al re-consultar: 200, sin escribir, queda como error", async () => {
+describe("getnet_webhook · errores: 503 en lo transitorio, 200 en lo permanente (PAY-29)", () => {
+  const expectRetry = async (res: Response) => {
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("60");
+    expect(await res.text()).toBe("retry");
+  };
+
+  it("Getnet responde 503 al re-consultar: 503 para que reintente, sin escribir, queda como error", async () => {
     const s = setup({ rows: [intentRow(orderApproved)], getnet: new Response("down", { status: 503 }) });
-    const res = await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body));
-    expect(res.status).toBe(200);
+    await expectRetry(await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body)));
     expect(s.writes).toHaveLength(0);
     expect(s.log.fails).toEqual(["Getnet respondió 503 al consultar la orden"]);
     expect(JSON.parse(String(s.errors[0]![0]))).toMatchObject({ fn: "getnet_webhook", step: "status", status: 503 });
   });
 
-  it("red caída al consultar Getnet: 502 interno, 200 sin escribir", async () => {
+  it("Getnet 429 (límite) también es transitorio → 503", async () => {
+    const s = setup({ rows: [intentRow(orderApproved)], getnet: new Response("slow down", { status: 429 }) });
+    await expectRetry(await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body)));
+  });
+
+  it("red caída al consultar Getnet: 502 interno → 503 sin escribir", async () => {
     const s = setup({ rows: [intentRow(orderApproved)], getnet: new Error("ECONNRESET") });
-    await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body));
+    await expectRetry(await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body)));
     expect(s.writes).toHaveLength(0);
     expect(s.log.fails).toEqual(["Getnet respondió 502 al consultar la orden"]);
   });
 
+  it("Getnet colgado: la re-consulta vence por el tope → 503 sin escribir", async () => {
+    const s = setup({ rows: [intentRow(orderApproved)], getnet: hangUntilAbort });
+    await expectRetry(await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body)));
+    expect(s.api.calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
+    expect(s.writes).toHaveLength(0);
+    expect(s.log.fails).toEqual(["Getnet respondió 502 al consultar la orden"]);
+  });
+
+  it("Getnet 404 (orden inexistente o aviso forjado) es permanente → 200, sin reintento", async () => {
+    const s = setup({ rows: [intentRow(orderApproved)], getnet: jsonResponse({ error: "not_found" }, 404) });
+    const res = await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("ok");
+    expect(s.writes).toHaveLength(0);
+    expect(s.log.fails).toEqual(["Getnet respondió 404 al consultar la orden"]);
+  });
+
+  it("reintento después de un 503: acredita una sola vez y la reentrega posterior no re-aplica", async () => {
+    const s = setup({
+      rows: [intentRow(orderApproved)],
+      getnet: sequence(new Response("down", { status: 502 }), jsonResponse(orderApproved.getnetResponse)),
+    });
+    const url = await tokenUrl(orderApproved);
+    expect((await s.run(post(url, orderApproved.request.body))).status).toBe(503);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("pending");
+    expect((await s.run(post(url, orderApproved.request.body))).status).toBe(200);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("approved");
+    const writes = s.writes.length;
+    expect((await s.run(post(url, orderApproved.request.body))).status).toBe(200);
+    expect(s.api.calls).toHaveLength(2); // el tercero sale por "ya acreditado"
+    expect(s.writes).toHaveLength(writes);
+    expect(s.tables.audit_logs).toHaveLength(1);
+  });
+
   it("sin credencial Web Checkout o con la autenticación rechazada: 200 sin consultar", async () => {
     const noCreds = setup({ rows: [intentRow(orderApproved)], creds: false });
-    await noCreds.run(post(await tokenUrl(orderApproved), orderApproved.request.body));
+    expect((await noCreds.run(post(await tokenUrl(orderApproved), orderApproved.request.body))).status).toBe(200);
     expect(noCreds.log.fails).toEqual(["sin credenciales de Getnet"]);
-    const badAuth = setup({ rows: [intentRow(orderApproved)], authOk: false });
-    await badAuth.run(post(await tokenUrl(orderApproved), orderApproved.request.body));
+    const badAuth = setup({ rows: [intentRow(orderApproved)], authOk: false, authAttempts: [401, 400] });
+    expect((await badAuth.run(post(await tokenUrl(orderApproved), orderApproved.request.body))).status).toBe(200);
     expect(badAuth.log.fails).toEqual(["Getnet rechazó la autenticación"]);
     expect(noCreds.api.calls.length + badAuth.api.calls.length).toBe(0);
   });
 
-  it("error de base al escribir: se registra (unhandled) y responde 200", async () => {
+  it("autenticación caída (red o 5xx en algún intento de token) → 503 sin consultar", async () => {
+    for (const attempts of [[0], [401, 503]]) {
+      const s = setup({ rows: [intentRow(orderApproved)], authOk: false, authAttempts: attempts });
+      await expectRetry(await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body)));
+      expect(s.log.fails).toEqual(["Getnet no respondió al autenticar"]);
+      expect(s.api.calls).toHaveLength(0);
+    }
+  });
+
+  it("error de base al escribir: se registra (unhandled) y responde 503", async () => {
     const s = setup({
       rows: [intentRow(orderApproved)],
       getnet: jsonResponse(orderApproved.getnetResponse),
       faults: [{ table: "mp_payment_intents", op: "update", message: "db caída" }],
     });
-    const res = await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body));
-    expect(res.status).toBe(200);
+    await expectRetry(await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body)));
     expect(s.log.fails).toEqual(["db caída"]);
     expect(JSON.parse(String(s.errors[0]![0]))).toMatchObject({ fn: "getnet_webhook", step: "unhandled" });
     expect(s.tables.audit_logs ?? []).toHaveLength(0);
+  });
+
+  it("error de base al leer el intent → 503", async () => {
+    const s = setup({
+      rows: [intentRow(orderApproved)],
+      faults: [{ table: "mp_payment_intents", op: "select", message: "db caída" }],
+    });
+    await expectRetry(await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body)));
+    expect(s.api.calls).toHaveLength(0);
+  });
+
+  it("la auditoría falla después de acreditar: 200 (el reintento no la escribiría) y se loguea", async () => {
+    const s = setup({
+      rows: [intentRow(orderApproved)],
+      getnet: jsonResponse(orderApproved.getnetResponse),
+      faults: [{ table: "audit_logs", op: "insert", message: "audit caída" }],
+    });
+    const res = await s.run(post(await tokenUrl(orderApproved), orderApproved.request.body));
+    expect(res.status).toBe(200);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("approved");
+    expect(JSON.parse(String(s.errors[0]![0]))).toMatchObject({ fn: "getnet_webhook", step: "audit" });
   });
 
   it("cuerpo no-JSON con ?intent: igual re-consulta (el cuerpo es sólo una pista)", async () => {

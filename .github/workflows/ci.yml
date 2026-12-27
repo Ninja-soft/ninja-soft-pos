@@ -138,6 +138,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # OPS-27: detalle de la matriz RPC de escritura × rol (lo escribe
+      # tests/integration/rpc-matriz-roles.test.ts dentro de test:rls).
+      - name: Subir matriz RPC × rol
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpc-role-matrix
+          path: tmp/rpc-role-matrix.*
+          if-no-files-found: ignore
+          retention-days: 14
+
   # Smoke E2E (OPS-15): build de producción + Playwright en "modo smoke" (sin
   # sesión: páginas públicas, /rest/v1 respondido vacío desde el navegador,
   # falla ante errores de consola). No requerido hasta OPS-04.

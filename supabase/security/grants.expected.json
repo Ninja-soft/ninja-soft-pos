@@ -1391,6 +1391,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_mp_token_broker_register_failure(p_key uuid, p_max_failures integer, p_lock_seconds integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_my_pins_guard(p_mode text)"
     },
     {

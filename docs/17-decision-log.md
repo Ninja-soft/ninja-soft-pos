@@ -8318,3 +8318,42 @@ En prod (2026-12-27, consultas de sólo lectura por índice): `cron.job_run_deta
 ### Rollback
 
 `select cron.unschedule('cron-history-retention');` (la función puede quedar: sin el job no corre).
+
+---
+
+## ADR-229: Incidentes de operación en `ops_incidents` con un recolector barato cada 5 minutos (OPS-35)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270203180000_ops35_ops_incidents.sql` · **Base:** ADR-070 (sin servicios externos), ADR-052 (`internal_scope()`), ADR-220 (OPS-32, patrón de ventana por `runid`), ADR-228 (OPS-33), ADR-201 / ADR-223 (incidente de Disk IO del 2026-12-26), ADR-208 (no aplica: el job no hace http)
+
+### Contexto
+
+No había ninguna tabla de errores ni de incidentes: los fallos de crons quedaban en `cron.job_run_details`, los de webhooks en `webhook_events`, el dead-letter de ARCA en `fiscal_documents` y los errores del front sólo en los logs de Vercel (`event: "client_error"`). Nadie se enteraba si un cron fallaba durante días. OPS-36 (alertas por email) necesita una fuente única con deduplicación.
+
+### Decisión
+
+1. **Tabla `public.ops_incidents`** (uuid; `source` ∈ cron | webhook | arca | client_error | edge; `key` ≤ 200; `severity` ∈ low | medium | high | critical; `count`; `first_seen` / `last_seen`; `sample` ≤ 500 sin PII; `tenant_id` nullable; `acknowledged_at` / `acknowledged_by`; `resolved_at`; `deleted_at`). Índice único parcial `(source, key) where resolved_at is null and deleted_at is null`: **un solo incidente abierto por clave**. Una recurrencia después de resuelto abre una fila nueva (para OPS-36, "reabierto").
+2. **RLS**: tabla de plataforma, `select` sólo con `(select public.internal_scope())` (staff desde el panel interno). No `is_internal()` suelto: tiene `tenant_id` y `rls_internal_scope_leaks()` la vigila. Sin policies de escritura; `authenticated` sólo tiene `SELECT`. Baja lógica por `acknowledged_at` / `resolved_at` / `deleted_at`.
+3. **`ops_incident_upsert(source, key, severity, sample, tenant, count = 1, seen_at = now())`**, SECURITY DEFINER, sólo `service_role`. Suma `count`, mueve `last_seen`, la severidad sólo sube y **si sube borra el reconocimiento** (OPS-36 vuelve a avisar ante una escalada); si llega un evento de otro negocio, `tenant_id` queda NULL (uno sin negocio no lo borra). `sample` pasa siempre por **`ops_redact()`** (el mismo tachado de `lib/errors/clientError.ts#redact`: emails, JWT, tokens, CUIT, DNI), así ninguna fuente guarda PII aunque se olvide de limpiar.
+4. **Recolector `ops_collect_incidents()` + job `ops-collector` (`1-56/5 * * * *`)**, SECURITY DEFINER, `statement_timeout` 5 s, `lock_timeout` 2 s, advisory lock (dos corridas no se apilan). Señales:
+   - `cron/<jobname>`: corridas `failed` nuevas desde la marca de agua (`ops_collector_state.last_runid`). high; critical con 3+ en una pasada. Se resuelve con una corrida `succeeded` posterior o tras 24 h sin fallos.
+   - `cron/stale:<jobname>`: jobs activos de cada minuto sin corridas en 10 min (el `crons_stale` de OPS-32). high. Se resuelve cuando vuelve a correr.
+   - `webhook/<provider>`: 3+ errores en la pasada (1+ si ya hay uno abierto). high; critical con 10+. Se resuelve tras 30 min sin errores.
+   - `arca/dead_letter`: comprobantes en dead-letter. high. Se resuelve con la cola en 0.
+   - `client_error/…` (lo abre el front, punto 6): se resuelve tras 24 h sin repetirse.
+5. **Costo**: sólo lecturas por índice. `cron.job_run_details` (~1M filas, sólo pkey): las últimas **300** corridas por `runid` (~35 min). Medido en prod con 1000: 139 ms en frío y ~900 buffers; con 300 y la caché caliente, pocos ms. `webhook_events` por `webhook_events_created_idx`; `fiscal_documents` por el índice parcial `fiscal_documents_dead_letter_idx` (mismo nombre y definición que OPS-32, `if not exists`). 288 corridas por día.
+6. **`/api/client-error`**: si el mismo error (digest de Next, o nombre + path) se repite **5 veces en 10 min** en la instancia, llama a `ops_incident_upsert` (`client_error`, medium) desde el server con `SUPABASE_SERVICE_ROLE_KEY`, con un tope de 20 upserts por instancia y ventana (el endpoint es público y la clave la arma el cliente). El digest sólo se usa si es alfanumérico de hasta 32; el path pierde los segmentos con números / uuid (`:id`) para no abrir un incidente por registro; la muestra **no lleva el mensaje** (texto libre del cliente): nombre del error, boundary, path normalizado y digest. Sin la env queda dormido. Siempre responde 204.
+7. **Auditoría**: los upserts son del sistema, no acciones humanas: no escriben `audit_logs`. El reconocimiento humano (`ops_incident_ack`, OPS-36) sí lo va a escribir.
+
+**Alternativas descartadas.** (a) Llamar a `ops_health_summary()` (lo pedía la tarjeta como fuente): devuelve sólo conteos, sin nombres de jobs ni proveedores (por diseño, para el healthcheck), y el incidente necesita la clave; además OPS-32 viaja en otra tanda (`tanda/2026-12-28-2`) y no está en prod ni en esta base. Se reusan su patrón y sus umbrales. (b) Sentry u otro servicio externo: ADR-070; Sentry es complementario (OPS-39). (c) Escanear `cron.job_run_details` por `start_time`: seq scan de 1,4 GB.
+
+### Riesgos y seguimiento
+
+- La marca de agua avanza hasta la última corrida terminada sin pasar por encima de una en curso; una en curso hace más de 10 min ya no la frena (si después falla, no se cuenta). Con el job pausado más de ~35 min, los fallos de cron de ese hueco se pierden. Webhooks miran hasta 1 min antes de la pasada (margen para filas confirmadas tarde).
+- `return_message` de pg_cron pasa por `ops_redact` (emails, JWT, tokens, CUIT, DNI); otro dato personal dentro de un mensaje de error de SQL (un teléfono, un nombre) no se detecta.
+- El contador del front es por instancia de Vercel: es una señal, no un conteo exacto.
+- **Para OPS-36**: leer los abiertos (`resolved_at is null and deleted_at is null`) con `severity = 'critical'` y `acknowledged_at is null`; "nuevo o reabierto" = `first_seen` posterior a la última alerta de esa clave. La página `/internal/ops` y `ops_incident_ack` (con `audit_logs`) son de OPS-36.
+- Deploy: la migración es aditiva y compatible hacia atrás. Para los incidentes del front hace falta `SUPABASE_SERVICE_ROLE_KEY` en Vercel (la usa también OPS-32); sin ella sólo funciona el recolector.
+
+### Rollback
+
+`select cron.unschedule('ops-collector');` (la tabla y las funciones pueden quedar: sin el job nadie escribe salvo el server de Next).

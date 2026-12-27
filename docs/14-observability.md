@@ -224,6 +224,25 @@ pg_cron guarda una fila por corrida (~530 por hora, ~12.500 por día) y no la pu
 
 Chequeo: `select runid, start_time from cron.job_run_details order by runid limit 1;` tiene que dar menos de 15 días cuando termine el backlog.
 
+### 9.4 Incidentes de operación (`ops_incidents`, OPS-35, ADR-229)
+
+Una fila por incidente **abierto** por `(source, key)`: el primer evento lo abre, los siguientes suben `count` y `last_seen`, y se resuelve solo (`resolved_at`) cuando la señal desaparece. Una recurrencia después de resuelto abre otro (`first_seen` nuevo). `sample` (≤ 500) pasa siempre por `ops_redact()`: sin emails, JWT, tokens, CUIT ni DNI.
+
+| `source` / `key` | Señal | Severidad | Se resuelve |
+|---|---|---|---|
+| `cron` / `<jobname>` | corridas `failed` nuevas | high; critical con 3+ en una pasada | corrida `succeeded` posterior, o 24 h sin fallos |
+| `cron` / `stale:<jobname>` | job activo de cada minuto sin corridas en 10 min | high | vuelve a correr |
+| `webhook` / `<provider>` | 3+ errores en `webhook_events` en la pasada | high; critical con 10+ | 30 min sin errores |
+| `arca` / `dead_letter` | comprobantes en dead-letter (`requiere_accion`) | high | cola en 0 |
+| `client_error` / `<kind>:digest:<d>` o `<kind>:<name>@<path>` | el mismo error del front 5 veces en 10 min (por instancia) | medium | 24 h sin repetirse |
+| `edge` / … | reservado para las Edges de cron (OPS-38, `withJobLog`) | | |
+
+- **Recolector:** job `ops-collector` (`1-56/5 * * * *`) → `public.ops_collect_incidents()`. Sólo lecturas por índice: las últimas 300 corridas de `cron.job_run_details` por `runid`, `webhook_events` por `created_at`, `fiscal_documents` por el índice parcial de dead-letter. `statement_timeout` 5 s y advisory lock. Devuelve un resumen (`crons_failed`, `crons_stale`, `webhook_errors`, `arca_dead_letter`, `resolved`).
+- **Escribir desde otro lado** (Edges, server): `select public.ops_incident_upsert(source, key, severity, sample, tenant, count, seen_at)` con service role. La severidad sólo sube; si sube, se borra el reconocimiento.
+- **Leer:** staff desde el panel interno (`internal_scope()`); en SQL, `select source, key, severity, count, first_seen, last_seen, sample from ops_incidents where resolved_at is null and deleted_at is null order by last_seen desc;`.
+- **Front:** `/api/client-error` llama al upsert con `SUPABASE_SERVICE_ROLE_KEY` (server-only; sin la env queda dormido), con un tope de 20 upserts por instancia cada 10 min. La clave usa el digest (si es alfanumérico) o el nombre + path sin ids (`:id`); la muestra no lleva el mensaje.
+- Alertas por email al staff sobre estos incidentes: OPS-36.
+
 ## 10. Performance budgets
 
 | Métrica | Budget | Alerta si |

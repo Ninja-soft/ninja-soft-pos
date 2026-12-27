@@ -210,7 +210,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [ ] FKs e índices redundantes del resto del esquema (`db-audit-perf.mjs --all-tables`) cuando crezca el volumen.
 - [~] **Observabilidad avanzada:** *Webhooks de cobro con log propio (ADR-070); sin Sentry por decisión de ADR-070.*
   - [ ] Sentry para errores frontend.
-  - [~] Logs estructurados centralizados. *`webhook_events` y log JSON en las Edge de cobro (ADR-070); faltan los crons y el resto de la app.*
+  - [~] Logs estructurados centralizados. *`webhook_events` y log JSON en las Edge de cobro (ADR-070). Incidentes de operación en `ops_incidents` con recolector cada 5 min (crons, webhooks, dead-letter de ARCA) y errores repetidos del front (OPS-35, ADR-229; `tests/integration/ops35-ops-incidents.test.ts`); faltan las corridas de las Edges de cron (OPS-38).*
   - [ ] Alertas en Slack/email para errores críticos.
 
 ### Criterios de cierre

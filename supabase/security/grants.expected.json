@@ -4943,6 +4943,13 @@
       "sig": "catalog_dedupe_stats_compute()"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "catalog_dedupe_stats_refresh()"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -5039,6 +5046,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "catalog_search(p_catalog_id uuid, p_query text, p_limit integer, p_offset integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "catalog_stats_refresh_decision(p_has_cache boolean, p_stored_changes bigint, p_current_changes bigint, p_sync_running boolean, p_cache_age interval)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "catalog_stats_source_changes()"
     },
     {
       "anon": false,

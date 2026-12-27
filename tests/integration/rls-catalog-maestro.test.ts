@@ -218,6 +218,35 @@ describe.skipIf(!enabled)("ADR-109 · catálogo maestro y ofertas", () => {
     expect(stats.tiendas.find((t) => t.key === S3)?.en_catalogo).toBe(false);
   });
 
+  it("OPS-34: el cron sólo recalcula si el catálogo cambió (y no en plena sync)", async () => {
+    const decide = async (has: boolean, stored: number | null, current: number, running: boolean, age: string | null) => {
+      const r = await ctx.admin.rpc("catalog_stats_refresh_decision" as never, {
+        p_has_cache: has, p_stored_changes: stored, p_current_changes: current, p_sync_running: running, p_cache_age: age,
+      } as never);
+      expect(r.error).toBeNull();
+      return r.data as unknown as string;
+    };
+    expect(await decide(false, null, 10, false, null)).toBe("compute");
+    expect(await decide(false, null, 10, true, null)).toBe("compute");
+    expect(await decide(true, 10, 10, false, "30 days")).toBe("skip_unchanged");
+    expect(await decide(true, null, 10, false, "1 hour")).toBe("compute");
+    expect(await decide(true, 10, 11, false, "1 minute")).toBe("compute");
+    expect(await decide(true, 10, 11, true, "1 hour")).toBe("skip_sync_running");
+    expect(await decide(true, 10, 11, true, "7 hours")).toBe("compute");
+
+    // La entrada del cron responde qué hizo; un usuario no puede llamarla.
+    const ref = await ctx.admin.rpc("catalog_dedupe_stats_refresh" as never);
+    expect(ref.error).toBeNull();
+    expect(["compute", "skip_unchanged", "skip_sync_running"]).toContain((ref.data as unknown as { action: string }).action);
+    expect((await rpc(ctx.staffInternal, "catalog_dedupe_stats_refresh")).error).not.toBeNull();
+    expect((await rpc(ctx.staffInternal, "catalog_stats_source_changes")).error).not.toBeNull();
+    // La salida de la RPC del panel conserva las claves que lee parseDedupeStats.
+    const stats = (await rpc(ctx.staffInternal, "catalog_dedupe_stats")).data as Record<string, unknown>;
+    for (const k of ["items", "items_globales", "items_por_tienda", "items_con_varias_tiendas", "ofertas", "ofertas_tienda", "ofertas_vendedores", "tiendas", "computed_at"]) {
+      expect(stats).toHaveProperty(k);
+    }
+  });
+
   it("import: ficha del maestro, precio 0, medidas primero, fotos y bultos", async () => {
     const imp = await rpc(ctx.ownerA, "import_catalog_product", { p_catalog_id: ctx.catalog, p_catalog_product_id: ctx.offerS1 });
     expect(imp.error).toBeNull();

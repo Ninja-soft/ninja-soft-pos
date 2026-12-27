@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.5] - 2026-12-27
+
 ### Security
 
 - **Barrido automático de la superficie anon y cross-tenant del Data API (SEC-49 · ADR-209).** `pnpm security:sweep` (`scripts/security/surface-sweep.mjs`), sólo contra el Supabase local (guard duro por host de API y base y por `ref` en las keys). Con anon llama a cada RPC que anon puede ejecutar (args null y aleatorios) y hace select / insert en cada tabla; con un owner del negocio A llama a cada RPC con `p_tenant` / `p_*_id` usando los IDs de un negocio B sembrado y detecta su marca en la respuesta. Cuenta filas por fase para ver efectos colaterales. Reporte en `tmp/surface-sweep.{json,md}`; las RPCs de `anon-allowlist.json` van aparte. Corre en el job `rls` de CI como paso informativo (`continue-on-error`) con el reporte como artefacto `surface-sweep`. Tests `tests/unit/surfaceSweep.test.ts`. Sin migración ni deploy.

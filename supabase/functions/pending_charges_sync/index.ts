@@ -25,6 +25,7 @@
 // el gateway; la autenticación real es el X-Cron-Secret).
 // =============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 import { loadPagos360, syncPagos360Intent } from "../_shared/pagos360_server.ts";
 import { intentSecretScope } from "../_shared/paymentSecrets.ts";
 import {
@@ -65,13 +66,6 @@ const json = (b: unknown, s = 200) =>
 
 const MAX_PER_RUN = 150;
 
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let r = 0;
-  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return r === 0;
-}
-
 Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const url = Deno.env.get("SUPABASE_URL")!;
@@ -80,13 +74,8 @@ Deno.serve(async (req: Request) => {
 
   const secret = req.headers.get("X-Cron-Secret") ?? "";
   if (!secret) return json({ error: "forbidden" }, 403);
-  const { data: row } = await admin
-    .from("platform_secrets")
-    .select("secrets")
-    .eq("key", "internal_cron")
-    .maybeSingle();
-  const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-  if (!token || !safeEqual(secret, token)) return json({ error: "forbidden" }, 403);
+  const auth = await verifyCronSecret(admin, secret, "pending_charges_sync");
+  if (!auth.ok) return json({ error: auth.error }, auth.status);
 
   const t0 = performance.now();
   const { data: charges, error } = await admin

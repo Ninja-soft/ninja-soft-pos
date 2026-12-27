@@ -33,6 +33,11 @@ jobs:
         id: start
         run: supabase start
 
+      # OPS-58: las migraciones de cron tienen la URL de prod fija; en esta base
+      # nueva los jobs le pegarían a las Edge de producción cada minuto.
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
       - name: RLS / aislamiento multi-tenant
         id: rls
         run: |

@@ -23,6 +23,7 @@
 //          (sólo conexiones del simulador; firma y manda el webhook real)
 // =============================================================================
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 import { getAdapter } from "../_shared/deliveryChannels/registry.ts";
 import {
   buildSimulatedOrder,
@@ -53,13 +54,6 @@ const json = (b: unknown, s = 200) =>
 
 const CRON_BUDGET_MS = 40_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let r = 0;
-  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return r === 0;
-}
 
 function simStoreFor(admin: SupabaseClient, connectionId: string): SimStore {
   return {
@@ -207,9 +201,8 @@ Deno.serve(async (req: Request) => {
   // --- Cron -------------------------------------------------------------------
   const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
   if (cronSecret) {
-    const { data: row } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-    if (!token || !safeEqual(cronSecret, token)) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "delivery_channel_worker");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const outbox = await processOutbox(admin, null, t0);
     const events = await retryEvents(admin);
     const recon = await reconcile(admin, null, t0);

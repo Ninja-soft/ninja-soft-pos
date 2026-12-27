@@ -99,6 +99,11 @@ jobs:
       - name: Start Supabase local (aplica migraciones)
         run: supabase start
 
+      # OPS-58: las migraciones de cron tienen la URL de prod fija; en esta base
+      # nueva los jobs le pegarían a las Edge de producción cada minuto.
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
       - name: RLS / aislamiento multi-tenant
         run: |
           eval "$(supabase status -o env | sed 's/^/export /')"
@@ -109,7 +114,7 @@ jobs:
           export GRANTS_PARITY_STRICT=1
           pnpm test:rls
 
-      # SEC-49 (ADR-208): barrido de la superficie anon / cross-tenant contra el
+      # SEC-49 (ADR-209): barrido de la superficie anon / cross-tenant contra el
       # stack local. Informativo: no bloquea el job; el reporte va al resumen
       # del job y como artefacto.
       - name: Barrido de superficie (informativo)

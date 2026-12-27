@@ -1,5 +1,5 @@
 // =============================================================================
-// Barrido de superficie del Data API (SEC-49 · ADR-208). SÓLO Supabase LOCAL.
+// Barrido de superficie del Data API (SEC-49 · ADR-209). SÓLO Supabase LOCAL.
 //
 //   pnpm security:sweep                 (toma las variables de abajo o, si faltan,
 //                                        `supabase status -o env`)

@@ -7618,7 +7618,41 @@ ADR-083 dejó pendiente "anclar la cabeza de la cadena fuera de la base": `audit
 
 `tests/unit/auditAnchor.test.ts` (JSON canónico, vectores fijos de digest, fecha ART, ruta, destinos pendientes, base64 por tramos, plantilla del SQL), `tests/integration/rls-audit-anchor.test.ts` (canónico SQL = Edge, ancla sembrada ok también tras más actividad, alterada por hash / seq / digest, fecha sin ancla, guard de acceso, inmutabilidad y unique), `pnpm lint`, `pnpm typecheck`, CI.
 
-## ADR-208: Barrido automático de la superficie anon y cross-tenant del Data API (SEC-49)
+## ADR-208: Las bases nuevas (CI, dev local) no llaman a las Edge de producción; 503 si falla la lectura del secreto del cron (OPS-58)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar) · Sin migración · `scripts/db/unschedule-prod-crons.mjs` · `.github/workflows/ci.yml` (job `rls`) y `ci-cli-canary.yml` · helper `_shared/cronAuth.ts` · **Base:** el patrón de cron de `20260608420000_email_autosend` (`platform_secrets.internal_cron`)
+
+### Contexto
+
+20 migraciones de cron programan `cron.schedule(... net.http_post(url := 'https://hrkditzrsavehnhngakb.supabase.co/functions/v1/...'))` con la URL de **producción** fija, y `20260608420000_email_autosend` siembra además el anon JWT de prod en `platform_secrets.internal_cron.apikey`. CI corre `supabase start`, que aplica todas las migraciones: cada base de CI quedaba llamando cada minuto a las Edge de prod (`arca_wsfe`, `pending_charges_sync`, `delivery_channel_worker`, `process_pending_emails`, …) con un `X-Cron-Secret` aleatorio → 403 de ruido en los logs de prod, y llamadas reales mientras el stack siguiera arriba. Pasa lo mismo con `pnpm db:start` / `db:reset` en dev.
+
+Aparte, en un incidente de sobrecarga de la base, las Edge que leen `platform_secrets` para validar el cron recibieron un error, tomaron el token como vacío y respondieron **403**: una caída de la base se vio como un problema de credenciales.
+
+### Decisión
+
+1. **Stopgap en CI y dev.** `scripts/db/unschedule-prod-crons.mjs` corre `psql` **dentro del contenedor local** (`docker exec supabase_db_<project_id>`, nunca una URL remota) y: desprograma los jobs `pg_cron` cuyo `command` hace `net.http_post` o nombra el host de prod (los jobs SQL puros quedan), vacía `net.http_request_queue`, imprime `ops58: N jobs pg_cron desprogramados, M requests pg_net descartados` y falla si queda algún job con el host de prod. Tolera que no estén `pg_cron` / `pg_net`. Va como paso inmediato después de `supabase start` en el job `rls` de `ci.yml` y en `ci-cli-canary.yml`, y encadenado en `pnpm db:start` / `pnpm db:reset`. Queda una ventana de segundos entre el fin de `supabase start` y el script en la que un job de cada minuto puede salir una vez.
+2. **Sin migración durable.** No hay un marcador confiable de "esto es prod" en SQL: `current_database()` es `postgres` en todos lados y el apikey sembrado es el de prod también en CI. Una migración que adivine mal desprogramaría los crons de producción. Las migraciones aplicadas son inmutables, así que el fix para las existentes es el paso 1.
+3. **Regla para las migraciones nuevas.** `tests/unit/cronMigrationsLint.test.ts` falla si una migración con versión **posterior a `20270201200000`** contiene `hrkditzrsavehnhngakb.supabase.co` o un JWT literal (`eyJ….…`). Un cron nuevo arma la URL en **cada corrida** desde `platform_secrets`: `(select secrets ->> 'url' from platform_secrets where key = 'internal_cron') || '/functions/v1/<fn>'` (y el apikey con `secrets ->> 'apikey'`, como ya se hace). En una base sin `url` el `http_post` falla y no sale nada. **Paso operativo pendiente** antes del primer cron con esa forma: cargar `url = 'https://hrkditzrsavehnhngakb.supabase.co'` en `platform_secrets.internal_cron` de prod (merge jsonb, sin tocar `token` ni `apikey`).
+4. **`_shared/cronAuth.ts`.** `verifyCronSecret(admin, header, fn)` lee `platform_secrets('internal_cron')`: si la consulta devuelve error (o el cliente lanza) responde **503 `{ error: "secret_lookup_failed" }`** y deja `console.error` con el detalle; secreto ausente o distinto sigue siendo 403 `forbidden`; compara con `safeEqual` (tiempo constante). Lo usan `arca_wsfe`, `pending_charges_sync`, `delivery_channel_worker`, `process_pending_emails` (pasa de `===` a `safeEqual`) y `catalog_sync`; se borran sus copias locales de `safeEqual`. El resto del comportamiento no cambia.
+5. **Plan (CLAUDE.md §6).** Sin key nueva: es operación interna de la plataforma.
+
+### Alternativas descartadas
+
+- **Migración que reprograma todos los crons leyendo la URL de `platform_secrets`:** arreglaría la raíz, pero en prod obliga a cargar antes la `url` (si no, los 20 crons quedan sin destino) y toca jobs de cobro y facturación en producción. Se puede hacer más adelante, coordinado con el deploy.
+- **Desprogramar en CI sólo con `psql "$DB_URL"`:** el runner trae `psql`, pero en Windows no; `docker exec` sirve igual en CI y en dev.
+- **Guardar la URL en un GUC (`app.settings.*`):** Supabase no deja `alter database ... set` estable entre proyectos y no hay nada sembrado hoy.
+
+### Riesgos y deuda
+
+- Los otros 11 Edge de cron (`account_reminders`, `alerts_email`, `audit_anchor`, `ml_full`, `ml_worker`, `mp_update_subscription_amount`, `nubceo_sync`, `platform_fx_sync`, `platform_mp_reconcile`, `settlements`, `shipping`) siguen con su lectura inline (403 ante error de la base; varios con `!==`). Migrarlos a `verifyCronSecret` es mecánico pero suma redeploys: queda para otra tanda.
+- Un PR en vuelo con un cron nuevo que tenga la URL fija pone rojo el lint al mergear: es lo buscado.
+- El stopgap no protege una base nueva creada fuera de estos comandos (p. ej. un branch de Supabase): esos sí aplican las migraciones y llaman a prod hasta que se haga la reprogramación durable.
+
+### Verificación
+
+`tests/unit/cronAuth.test.ts` (ok / 403 / 503, excepción del cliente, `console.error` sólo en el 503), `tests/unit/cronMigrationsLint.test.ts`, la línea `ops58:` y `ops58_remaining_prod_jobs=0` en el log del job `rls` de CI, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-209: Barrido automático de la superficie anon y cross-tenant del Data API (SEC-49)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada · Script `scripts/security/surface-sweep.mjs` (`pnpm security:sweep`) · Paso informativo del job `rls` de CI · **Base:** ADR-052 (`internal_scope`), SEC-07 (grants explícitos), SEC-13 (`anon-allowlist.json`), SEC-15 (lint de seguridad, `tenant-param-allowlist.json`)
 

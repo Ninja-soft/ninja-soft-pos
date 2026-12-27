@@ -26,8 +26,11 @@ export const LOGO_POS_ON_LIGHT =
   "https://res.cloudinary.com/dl6yhrcx0/image/upload/f_png,h_120/Ninja_POS_Dark_majzi0";
 export const LOGO_SOFT_ON_LIGHT =
   "https://res.cloudinary.com/dl6yhrcx0/image/upload/f_png,h_120/Ninja_Soft_Dark_h9aklw";
-export const FLAME_ISOTIPO =
-  "https://tgaromemhaixgdsdlxiq.supabase.co/storage/v1/object/public/brand/ninja-isotipo-flame.png";
+// Isotipo de la llama: PNG propio servido por Vercel desde
+// public/brand/ninja-isotipo-flame.png (148x192, se muestra a 40x52). Antes
+// apuntaba a un bucket `brand` de otro proyecto de Supabase que no es el de
+// prod (OPS-59): no depender de Storage ajeno para la marca de los emails.
+export const FLAME_ISOTIPO = `${APP_URL}/brand/ninja-isotipo-flame.png`;
 
 export const FONT_STACK =
   "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";

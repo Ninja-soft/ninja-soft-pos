@@ -237,3 +237,100 @@ jobs:
             test-results/
             next-start.log
           retention-days: 7
+
+  # Suite E2E completa con sesión (OPS-18, ADR-222) contra un Supabase local:
+  # tenant QA local (seed-e2e.sql) + sesión del owner QA (OPS-17). Las Edge
+  # Functions no se sirven: los specs las mockean (tests/e2e/support/mocks.ts).
+  # Se excluyen los specs que necesitan un servicio externo real (@external:
+  # asistente IA) o un service worker (@pwa). Todavía no es check requerido.
+  e2e-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_APP_URL: http://localhost:3005
+      APP_ENV: preview
+      BASE_URL: http://localhost:3005
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 22+: los scripts de setup usan supabase-js (WebSocket nativo).
+          node-version: 22
+          cache: pnpm
+
+      # Misma versión fijada que `rls` (SEC-03).
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Start Supabase local (aplica migraciones)
+        run: supabase start
+
+      # OPS-58 / ADR-208: la base de CI nunca le pega a las Edge de producción.
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
+      # El build embebe la URL y la anon key del stack local (son públicas y
+      # fijas del CLI; igual se enmascaran).
+      - name: Claves públicas del stack local
+        run: |
+          eval "$(supabase status -o env | sed 's/^/export /')"
+          echo "::add-mask::$ANON_KEY"
+          echo "NEXT_PUBLIC_SUPABASE_URL=$API_URL" >> "$GITHUB_ENV"
+          echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=$ANON_KEY" >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: pnpm build
+
+      # Tenant QA local + sesión E2E (OPS-17), justo antes del suite: el access
+      # token local dura 1 h y el build no se lo come.
+      - name: Tenant QA local y sesión E2E
+        run: node scripts/e2e-local-setup.mjs
+
+      - name: Start app
+        run: |
+          pnpm start -p 3005 > next-start.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3005/api/health > /dev/null; then
+              echo "app lista (${i}s)"; exit 0
+            fi
+            sleep 1
+          done
+          echo "la app no respondió /api/health en 60 s"; cat next-start.log; exit 1
+
+      # session-end.spec.ts (proyecto teardown) consume la sesión al final.
+      - name: E2E full
+        run: pnpm test:e2e --grep-invert "@external|@pwa"
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-e2e-full
+          path: |
+            playwright-report/
+            test-results/
+            !test-results/.e2e-auth/
+            next-start.log
+          retention-days: 7

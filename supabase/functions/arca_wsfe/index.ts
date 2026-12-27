@@ -30,6 +30,7 @@
 // Deploy: verify_jwt = true (el cron manda el anon key como Bearer).
 // =============================================================================
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
 import { endpointsFor, EXPECTED_ISSUER_CN, type ArcaEnv } from "../_shared/arca/config.ts";
 import { createWsfeClient, loginCms, type FetchLike } from "../_shared/arca/client.ts";
@@ -55,13 +56,6 @@ const json = (b: unknown, s = 200) =>
 const CRON_BUDGET_MS = 40_000;
 const ENVS: ArcaEnv[] = ["homologacion", "produccion"];
 const isEnv = (v: unknown): v is ArcaEnv => v === "homologacion" || v === "produccion";
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let r = 0;
-  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return r === 0;
-}
 
 const fetcher: FetchLike = (url, init) => fetch(url, init);
 const envVars = () => Deno.env.toObject();
@@ -662,9 +656,8 @@ Deno.serve(async (req: Request) => {
   // --- Cron -------------------------------------------------------------------
   const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
   if (cronSecret) {
-    const { data: row } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-    if (!token || !safeEqual(cronSecret, token)) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "arca_wsfe");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const t0 = Date.now();
     const { data: due, error } = await admin.rpc("arca_due_tenants", { p_limit: 20 });
     if (error) return json({ error: "query_failed", detail: error.message }, 500);

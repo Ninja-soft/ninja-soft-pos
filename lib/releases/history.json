@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.2.5",
+    "date": "2026-12-27",
+    "time": "05:31",
+    "title": "Tareas automáticas más confiables",
+    "changes": [
+      "Las tareas automáticas (facturación ARCA, cobros pendientes, delivery, emails) informan bien cuando la base está saturada.",
+      "Revisión automática de seguridad de lo que se puede llamar sin sesión o desde otro negocio."
+    ]
+  },
+  {
     "version": "0.2.4",
     "date": "2026-12-27",
     "time": "04:29",

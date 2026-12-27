@@ -99,6 +99,11 @@ jobs:
       - name: Start Supabase local (aplica migraciones)
         run: supabase start
 
+      # OPS-58: las migraciones de cron tienen la URL de prod fija; en esta base
+      # nueva los jobs le pegarían a las Edge de producción cada minuto.
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
       - name: RLS / aislamiento multi-tenant
         run: |
           eval "$(supabase status -o env | sed 's/^/export /')"
@@ -108,6 +113,30 @@ jobs:
           # SEC-07: grants explícitos → la paridad con grants.expected.json es estricta.
           export GRANTS_PARITY_STRICT=1
           pnpm test:rls
+
+      # SEC-49 (ADR-209): barrido de la superficie anon / cross-tenant contra el
+      # stack local. Informativo: no bloquea el job; el reporte va al resumen
+      # del job y como artefacto.
+      - name: Barrido de superficie (informativo)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          eval "$(supabase status -o env | sed 's/^/export /')"
+          export SUPABASE_TEST_URL="$API_URL"
+          export SUPABASE_TEST_ANON_KEY="$ANON_KEY"
+          export SUPABASE_TEST_SERVICE_KEY="$SERVICE_ROLE_KEY"
+          pnpm security:sweep
+
+      - name: Subir reporte del barrido
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: surface-sweep
+          path: tmp/surface-sweep.*
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Smoke E2E (OPS-15): build de producción + Playwright en "modo smoke" (sin
   # sesión: páginas públicas, /rest/v1 respondido vacío desde el navegador,

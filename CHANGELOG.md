@@ -13,6 +13,17 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ---
 
+## [0.2.5] - 2026-12-27
+
+### Security
+
+- **Barrido automático de la superficie anon y cross-tenant del Data API (SEC-49 · ADR-209).** `pnpm security:sweep` (`scripts/security/surface-sweep.mjs`), sólo contra el Supabase local (guard duro por host de API y base y por `ref` en las keys). Con anon llama a cada RPC que anon puede ejecutar (args null y aleatorios) y hace select / insert en cada tabla; con un owner del negocio A llama a cada RPC con `p_tenant` / `p_*_id` usando los IDs de un negocio B sembrado y detecta su marca en la respuesta. Cuenta filas por fase para ver efectos colaterales. Reporte en `tmp/surface-sweep.{json,md}`; las RPCs de `anon-allowlist.json` van aparte. Corre en el job `rls` de CI como paso informativo (`continue-on-error`) con el reporte como artefacto `surface-sweep`. Tests `tests/unit/surfaceSweep.test.ts`. Sin migración ni deploy.
+### Fixed
+
+- **Las bases de CI y dev ya no llaman a las Edge de producción; 503 si falla la lectura del secreto del cron (OPS-58 · ADR-208).** 20 migraciones de cron tienen la URL de prod fija, así que cada `supabase start` de CI le pegaba cada minuto a las Edge de prod con un `X-Cron-Secret` inválido. Nuevo `scripts/db/unschedule-prod-crons.mjs` (sólo contra el contenedor Docker local): desprograma los jobs `pg_cron` con `net.http_post` o el host de prod, vacía la cola de `pg_net` y falla si queda alguno; corre después de `supabase start` en CI (`rls` y canary) y en `pnpm db:start` / `db:reset`. `tests/unit/cronMigrationsLint.test.ts` prohíbe la URL de prod y JWT literales en migraciones posteriores a `20270201200000` (la URL va en `platform_secrets.internal_cron.url`). Nuevo `_shared/cronAuth.ts` (`verifyCronSecret`): un error al leer `platform_secrets` responde 503 `secret_lookup_failed` con `console.error` en vez de 403; lo usan `arca_wsfe`, `pending_charges_sync`, `delivery_channel_worker`, `process_pending_emails` (ahora con `safeEqual`) y `catalog_sync`. Sin migración. Redeploy de esas 5 Edges.
+
+---
+
 ## [0.2.4] - 2026-12-27
 
 ### Security

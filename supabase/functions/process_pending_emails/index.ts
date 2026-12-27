@@ -23,6 +23,7 @@
 // (evitan que una promesa SMTP colgada mate al worker → 503 deployment_id null).
 // =============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
 // @ts-ignore tipos de nodemailer no resuelven en Deno; el archivo está excluido del tsconfig.
 import nodemailer from "npm:nodemailer@6.9.16";
@@ -250,17 +251,9 @@ Deno.serve(async (req: Request) => {
     let viaCron = false;
 
     if (cronSecret) {
-      const { data: sec } = await admin
-        .from("platform_secrets")
-        .select("secrets")
-        .eq("key", "internal_cron")
-        .maybeSingle();
-      const token = (sec?.secrets as { token?: string } | null)?.token ?? "";
-      if (token && cronSecret === token) {
-        viaCron = true;
-      } else {
-        return json({ error: "forbidden" }, 403);
-      }
+      const auth = await verifyCronSecret(admin, cronSecret, "process_pending_emails");
+      if (!auth.ok) return json({ error: auth.error }, auth.status);
+      viaCron = true;
     } else {
       // Camino staff: validar JWT is_internal (mirror send_email).
       const userClient = createClient(url, anonKey, {

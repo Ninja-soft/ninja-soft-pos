@@ -41,6 +41,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270130100000_sec64_card_attempts.sql",
     sql: "revoke all on table public.card_payment_attempts from anon, authenticated;",
   },
+  // SEC-34 (ADR-205): ventanas de rate limit de las RPC públicas; sólo por RPC.
+  public_rate_windows: {
+    migration: "20270201100000_sec34_public_rpc_rate_limit.sql",
+    sql: "revoke all on table public.public_rate_windows from public, anon, authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

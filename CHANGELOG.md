@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Rate limit en las RPC públicas que no lo tenían (SEC-34 · ADR-205).** `quote_public_respond` (20/min por IP y 5/min por token), `quote_public_get` (60/min por IP) y `public_catalog_order_status` (60/min por token y 300/min por IP: la página de seguimiento la llama desde el servidor, con la IP de Vercel) responden `rate_limited` al pasarse. Tabla nueva `public_rate_windows` (una fila por bucket, clave hasheada y ventana de 1 minuto, `fillfactor` 50; RLS sin policies ni grants), helper `_public_rate_hit` (SECURITY DEFINER, sin EXECUTE para anon/authenticated; ya en el tope sólo lee) y purga `public_rate_windows_sweep` por pg_cron cada 10 minutos. `quote_public_respond` devuelve sus errores de negocio con el mismo cuerpo y HTTP 400 vía `response.status` (un `raise` revertía el contador); `quote_public_get` y `public_catalog_order_status` pasan a VOLATILE. `public_catalog` y `public_product_sheet` no se limitan en SQL (lecturas de alto tráfico, incidente de Disk IO): su freno queda en el borde (deuda SEC-34b). Migración `20270201100000_sec34_public_rpc_rate_limit.sql`. Test en `tests/integration/rls-presupuestos.test.ts`.
+
 ---
 
 ## [0.2.3] - 2026-12-27

@@ -7452,3 +7452,45 @@ Las RPC `internal_*` ya auditan (SEC-42, `internalRpcAudit.test.ts`), pero varia
 ### Verificación
 
 `pnpm vitest run tests/unit/edgeAudit.test.ts`, `deno check` de las 3 Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.
+
+## ADR-205: Rate limit en las RPC públicas que no lo tenían (SEC-34)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta (sin aplicar en prod) · migración `20270201100000_sec34_public_rpc_rate_limit.sql` · **Hito:** seguridad
+
+### Contexto
+
+De las RPC que anon ejecuta a propósito (`supabase/security/anon-allowlist.json`), tenían límite `public_catalog_order_create` (`catalog_order_attempts`) y `api_token_issue` / `api_v1_*` (`api_rate_windows`, por credencial). Sin límite: `quote_public_get`, `quote_public_respond`, `public_catalog_order_status`, `public_catalog` y `public_product_sheet` (además `ai_public_config` y `public_plans`, config estática de la landing, fuera de alcance). Restricción: el incidente de Disk IO del 2026-12-26 (ADR-201) obliga a no sumar escrituras en caminos de lectura de alto tráfico.
+
+### Decisión
+
+- **Tabla `public_rate_windows(bucket, rate_key, window_start, hits)`**: ventana fija, **una fila por (bucket, clave, ventana)**, nunca una por request. `rate_key` = sha256 de la IP o del token (no se guardan en claro). PK compuesta, sin otros índices, `fillfactor = 50` para que `hits = hits + 1` sea HOT. RLS activa sin policies y sin grants a anon/authenticated.
+- **`_public_rate_hit(p_bucket, p_key, p_limit, p_window) → boolean`** (true = entra): `insert … on conflict do update set hits = hits + 1`. Si la ventana ya está en el tope **sólo lee** (no escribe): una inundación no genera WAL. Clave null → true (sin cabecera de IP se limita sólo por token). SECURITY DEFINER, `search_path = public, pg_temp`, **sin EXECUTE para anon ni authenticated**: lo llaman las RPC públicas, que son SECURITY DEFINER del dueño.
+- **`_public_request_ip()`**: primer valor de `x-forwarded-for` de `request.headers`.
+- **Límites** (error `raise exception 'rate_limited'`, igual que `public_catalog_order_create`):
+  - `quote_public_respond`: 20/min por IP y 5/min por token.
+  - `quote_public_get`: 60/min por IP.
+  - `public_catalog_order_status`: **60/min por token y 300/min por IP** (se aparta del 60/min por IP del backlog: la página `/c/[slug]/pedido/[token]` la llama desde un Server Component, así que la IP que ve PostgREST es la de Vercel, compartida por todos los compradores, y la página se auto-refresca cada 30 s; 60/min por IP cortaría a ~30 pestañas abiertas en total).
+- **`quote_public_respond` devuelve sus errores de negocio sin `raise`**: un `raise` revierte la request completa de PostgREST, contador incluido, y los intentos fallidos (token inexistente, ya respondido) no sumarían nunca. Devuelve el mismo cuerpo que PostgREST arma para un `raise` (`{code: "P0001", message: "<código>"}`) con HTTP 400 vía `set_config('response.status', '400', true)`; supabase-js expone el mismo `error.message`. Sólo cambia que la transacción se confirma (no había escrituras antes de esos errores).
+- `quote_public_get` y `public_catalog_order_status` pasan de STABLE a VOLATILE (escriben la ventana; PostgREST corre las STABLE en transacción de sólo lectura). Firma, grants y el resto del cuerpo, iguales.
+- **Limpieza**: `public_rate_windows_sweep()` borra ventanas de más de 20 minutos en lotes de 5.000 (tope 20 lotes por corrida); pg_cron `public-rate-windows-sweep` cada 10 minutos, registrado de forma idempotente (unschedule + schedule, se omite sin pg_cron).
+- **`public_catalog` y `public_product_sheet` NO se limitan en SQL**: son las lecturas de las tiendas públicas (`/c/[slug]`, `/p/[slug]/[code]`), de tráfico alto, y cada llamada sumaría un upsert (WAL, lo que causó el incidente de Disk IO). Además se llaman desde Server Components, así que la IP en la base sería la de Vercel y el límite no distinguiría compradores. Su protección queda en el borde: Vercel (Firewall/WAF y la mitigación de DDoS de la plataforma) para las páginas, y los límites propios de Supabase para quien pegue directo a `/rest/v1/rpc`.
+
+### Alternativas descartadas
+
+- **Una fila por request (como `catalog_order_attempts`)**: WAL e índice por cada llamada; descartado por el incidente.
+- **Ventana deslizante**: necesita varias filas o un array por clave; la fija alcanza para un freno de abuso.
+- **Contar con `raise` + subtransacción**: el error final revierte igual la transacción de PostgREST; haría falta una transacción autónoma (dblink), desproporcionado.
+- **Límite por IP en `public_catalog` con muestreo**: sigue escribiendo y la IP es la de Vercel.
+
+### Riesgos y deuda
+
+- **Deuda (SEC-34b)**: limitar `public_catalog` y `public_product_sheet` en el borde de forma explícita (regla de rate limit de Vercel Firewall por IP en `/c/*` y `/p/*`, o un limiter en memoria en esas rutas como `lib/api/ipRateLimit.ts`), y evaluar cachear `public_catalog` unos segundos. Las llamadas directas a PostgREST con la anon key no pasan por Vercel.
+- **IP de Vercel en `public_catalog_order_status`**: 300/min es compartido entre todos los compradores que siguen un pedido desde la misma IP de salida; si crece el tráfico, pasar la consulta al navegador o a una ruta con limiter en memoria. Con `rate_limited` la página hoy muestra 404.
+- **`x-forwarded-for`**: se toma el primer valor tal como lo arma el gateway de Supabase; si el gateway respetara un valor enviado por el cliente, el límite por IP se podría esquivar rotando la cabecera (el límite por token de `quote_public_respond` sigue valiendo).
+- Una escritura chica (HOT) por llamada en `quote_public_get`, `quote_public_respond` y `public_catalog_order_status`: tráfico bajo (un cliente mirando su presupuesto o pedido).
+- Ventana fija: en el borde de minuto se pueden pasar hasta 2× el tope en 2 s.
+- La migración crea una tabla nueva y reemplaza 3 funciones: sin locks sobre tablas en uso, segura con la base en uso.
+
+### Verificación
+
+`tests/integration/rls-presupuestos.test.ts` (el 6.º `quote_public_respond` seguido con el mismo token da `rate_limited` y el presupuesto queda sin responder; el flujo público de siempre sigue igual; tabla y helper cerrados a anon), paridad de grants estricta (`grants.expected.json`), security-lint y CI.

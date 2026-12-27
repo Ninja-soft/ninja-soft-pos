@@ -19,6 +19,18 @@ import { buildCheckoutBody } from "@/supabase/functions/_shared/mobbex";
 
 const FUNCTIONS = path.join(process.cwd(), "supabase", "functions");
 const src = (name: string) => fs.readFileSync(path.join(FUNCTIONS, name, "index.ts"), "utf8");
+/**
+ * OPS-24: los webhooks extraídos a un handler de _shared (index.ts sólo arma
+ * las deps) se revisan en el handler, que es donde vive el flujo.
+ */
+const HANDLERS: Record<string, string> = {
+  getnet_webhook: "getnetWebhookHandler.ts",
+  mobbex_webhook: "mobbexWebhookHandler.ts",
+};
+const webhookSrc = (name: string) => {
+  const handler = HANDLERS[name];
+  return handler ? fs.readFileSync(path.join(FUNCTIONS, "_shared", handler), "utf8") : src(name);
+};
 
 const INTENT = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
 const OTHER = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
@@ -119,7 +131,7 @@ describe.each(TOKEN_PROVIDERS)("SEC-30 · $provider · código de las Edges", (p
   });
 
   it("el webhook verifica el token antes de re-consultar al proveedor", () => {
-    const s = src(p.webhook);
+    const s = webhookSrc(p.webhook);
     const check = s.indexOf("await checkHookToken(");
     expect(check).toBeGreaterThan(0);
     expect(s).toMatch(/reqUrl\.searchParams\.get\("t"\)/);
@@ -127,6 +139,16 @@ describe.each(TOKEN_PROVIDERS)("SEC-30 · $provider · código de las Edges", (p
     expect(reconsult).toBeGreaterThan(check);
     // bad_token corta con 200 sin seguir.
     expect(s).toMatch(/if \(tok === "bad_token"\) \{[^}]*return ok\(\);/);
+  });
+
+  it("OPS-24: si el flujo vive en un handler, el index.ts de la Edge lo llama", () => {
+    const handler = HANDLERS[p.webhook];
+    if (!handler) return;
+    const fn = `handle${handler.replace("WebhookHandler.ts", "").replace(/^./, (c) => c.toUpperCase())}Webhook(`;
+    const s = src(p.webhook);
+    expect(s).toContain(`from "../_shared/${handler}"`);
+    expect(s).toContain(`return ${fn}req, wh, {`);
+    expect(s).not.toMatch(/checkHookToken|fetchGetnetOrderFor\(/);
   });
 });
 

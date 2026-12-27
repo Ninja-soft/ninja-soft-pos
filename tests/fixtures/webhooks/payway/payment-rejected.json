@@ -1,0 +1,23 @@
+{
+  "description": "Pago rechazado por Payway.",
+  "intent": {
+    "id": "7c3e9a1b-2d4f-4e6a-8b0c-1d2e3f4a5b6c",
+    "amount": 12500
+  },
+  "request": {
+    "method": "POST",
+    "query": "i=7c3e9a1b2d4f",
+    "body": {
+      "payment_id": 98765432,
+      "status": "approved"
+    }
+  },
+  "paywayResponse": {
+    "id": 98765432,
+    "site_transaction_id": "7c3e9a1b-2d4f-4e6a-8b0c-1d2e3f4a5b6c",
+    "status": "rejected",
+    "amount": 1250000,
+    "currency": "ars",
+    "payment_method_id": 1
+  }
+}

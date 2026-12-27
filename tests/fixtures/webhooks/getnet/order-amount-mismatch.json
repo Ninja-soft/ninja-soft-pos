@@ -1,0 +1,41 @@
+{
+  "description": "Getnet dice APPROVED pero la orden re-consultada cobra otro monto ($10.000 contra $12.500): no acredita, queda rejected con reason amount_mismatch.",
+  "intent": {
+    "id": "4b1d2c3e-5f60-4a7b-8c9d-0e1f2a3b4c5d",
+    "amount": 12500,
+    "preference_id": "ord_7Q2pX9aZ"
+  },
+  "request": {
+    "method": "POST",
+    "query": "intent=4b1d2c3e-5f60-4a7b-8c9d-0e1f2a3b4c5d",
+    "body": {
+      "data": {
+        "order": {
+          "uuid": "ord_7Q2pX9aZ"
+        },
+        "type": "order.updated"
+      }
+    }
+  },
+  "getnetResponse": {
+    "data": {
+      "id": "ord_7Q2pX9aZ",
+      "type": "orders",
+      "attributes": {
+        "status": "APPROVED",
+        "currency": "032",
+        "items": [
+          {
+            "id": 1,
+            "name": "Venta",
+            "unitPrice": {
+              "currency": "032",
+              "amount": "1000000"
+            },
+            "quantity": 1
+          }
+        ]
+      }
+    }
+  }
+}

@@ -8794,6 +8794,13 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "ops27_probe_unclassified()"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,

@@ -7764,3 +7764,31 @@ Mejora posible (deuda, no bug): que los reportes devuelvan null con un local aje
 ### Verificación
 
 `tests/unit/surfaceSweep.test.ts` (severidad allowlisted sólo para select, `publicTablesMap` rechaza ops que no sean select, markdown separa tablas públicas), `tests/unit/anonAllowlist.test.ts`, `tests/unit/grantsMigration.test.ts`, paridad de grants y barrido en el job `rls` de CI (esperado: 0 `medium`, `plans` y `features` como `allowlisted`, `gen_voucher_code` fuera de la fase 1), `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-212: Reportes con un local ajeno dan `forbidden` siempre y helpers puros como `info` en el barrido (SEC-49d)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202160000_sec49d_reports_foreign_store.sql` · Lista `supabase/security/sweep-info-functions.json` · **Base:** ADR-209 (barrido de superficie), ADR-210 (null en `owner_dashboard_stats`), ADR-211 (ítems `review`), ADR-049 (reportes por sucursal)
+
+### Contexto
+
+El barrido de SEC-49 (fase 3, ownerA con IDs del negocio B) dejaba 14 ítems `review`, ninguno con la marca de B (detalle en ADR-211). Seis son reportes: `sales_report` y `gastro_delivery_report`, `gastro_kitchen_report`, `gastro_tables_report`, `gastro_top_items_report`, `gastro_turnover_report` devolvían ceros y listas vacías con un local de B.
+
+Causa: todos leen `report_store_filter(p_store_id)` (20261015200000), que ya levanta `forbidden` (42501) con una sucursal ajena o no permitida, pero en un CTE `f` que sólo se cruza con las filas del negocio (`sales cross join f`, `table_orders cross join f`…). Sin filas que filtrar el planner nunca evalúa `f` y el reporte sale vacío; con ventas sale `forbidden` (lo que prueba `rls-reportes-sucursal.test.ts`). La respuesta dependía de los datos. No era fuga: todo filtra por `current_tenant_id()`.
+
+### Decisión
+
+1. **Reportes: `forbidden` determinístico.** Cada función, copia exacta de su última definición (`20261109900000` para `sales_report`, `20261109600000` para `gastro_turnover_report`, `20261015200000` para las otras cuatro), lee `f` también en el select final (`… from f`): `report_store_filter` corre siempre antes de armar el resultado. `f` tiene una sola fila, así que con un local propio o sin local el resultado no cambia. Se eligió `forbidden` y no null (ADR-210) porque es el contrato que ya tenía `report_store_filter`, y porque los llamadores (`modules/reports/api.ts` → `modules/reports/hooks.ts` → `app/(app)/reportes/page.tsx`, `components/sales/SalesSummary.tsx`) tiran el error a TanStack Query, que deja `data` undefined (estados de carga / `isError`); con null, `data as SalesReport` llegaría a la UI y rompería los accesos a `total`/`by_day`. La UI sólo ofrece sucursales permitidas: no hay cambio de front.
+2. **Efecto lateral asumido:** sin negocio en el JWT los reportes levantan `no_tenant` (el contrato de `report_store_filter`) en vez de ceros. El único llamador sin sucursal que no usa TanStack Query es la tarjeta "Ventas de hoy" de `app/(app)/dashboard/page.tsx`, que ignora el error y muestra 0.
+3. **`mark_comanda_printed` y `mark_delivery_comanda_printed`: sin cambios.** Su UPDATE filtra por `tenant_id = _dining_assert_member()` y con IDs ajenos marca 0 filas (`{"marked":0}`): no hay escritura ni lectura de B. Un guard extra no cambia nada salvo el código de respuesta y la cocina las llama en lote; quedan como `review` en el barrido. `delivery_channel_bill_pending` tampoco cambia (resuelve el turno del negocio actual y responde `no_open_shift`).
+4. **Barrido: helpers `info` en la fase 3.** `supabase/security/sweep-info-functions.json` lista, con clase y motivo, las INVOKER que responden con datos sin leer B: `pure_formatter` (`_delivery_order_label`, `_dunning_email_html`, `audit_log_row_hash`, `nubceo_venta_id`: arman el resultado sólo con sus args) e `invoker_rls_check` (`acc_tenant_gone`: con un negocio ajeno RLS lo oculta y da `true`). `infoFunctionsSet` valida el archivo y `crossTenantSeverity(cls, leak, info)` las baja a `info` sólo si además no son SECURITY DEFINER; la marca de B sigue siendo `high`. Salen de la tabla de hallazgos de la fase 3 y van a una sección `Info` aparte del markdown.
+5. Grants, `language sql`, `STABLE`, `SECURITY DEFINER` y `search_path` sin cambios (`grants.expected.json` no cambia). Sin key de plan nueva: es endurecimiento, no función del producto.
+
+### Alternativas descartadas
+
+- **Devolver null como `owner_dashboard_stats`:** obliga a un guard en cada consumidor del front y contradice el `forbidden` que ya documentaba `report_store_filter`.
+- **Pasar los reportes a plpgsql con un `if … raise` al principio:** reescribe seis cuerpos SQL para lograr lo mismo que una línea.
+- **Allowlist por nombre o sin clase:** una DEFINER con el mismo nombre o una entrada sin motivo pasaría como `info`; por eso es por firma, con clase cerrada y chequeo de `secdef`.
+
+### Verificación
+
+`tests/integration/rls-sec49d-reports-foreign-store.test.ts` (dos negocios, A sin ventas: los seis reportes dan `forbidden` con el local de B y con un UUID suelto; con el local propio y sin local, la forma normal), `tests/integration/rls-reportes-sucursal.test.ts` sigue verde, `tests/unit/surfaceSweep.test.ts` (`infoFunctionsSet`, severidad `info`, cada entrada existe en `grants.expected.json` y es INVOKER, markdown), job `rls` de CI y barrido (esperado: 3 `review`: `mark_comanda_printed`, `mark_delivery_comanda_printed`, `delivery_channel_bill_pending`), `pnpm lint`, `pnpm typecheck`, `pnpm test`.

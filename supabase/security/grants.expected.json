@@ -2039,6 +2039,20 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_public_rate_hit(p_bucket text, p_key text, p_limit integer, p_window interval)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_public_request_ip()"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -10159,6 +10173,13 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "public_rate_windows_sweep(p_batch integer, p_max_batches integer)"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -16677,6 +16698,15 @@
       "kind": "r",
       "name": "promotions",
       "policies": 4,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "public_rate_windows",
+      "policies": 0,
       "rls": true
     },
     {

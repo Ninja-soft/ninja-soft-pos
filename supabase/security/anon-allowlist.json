@@ -13,12 +13,12 @@
     { "sig": "api_v1_stock_list(p_token text, p_store_id uuid, p_skus text[], p_limit integer, p_after_id uuid)", "group": "api_publica", "reason": "GET /api/v1/stock; token + scope." },
     { "sig": "api_v1_stores_list(p_token text)", "group": "api_publica", "reason": "GET /api/v1/stores; token + scope." },
     { "sig": "current_tenant_id()", "group": "rls", "reason": "La evalúan las policies `to public` cuando anon lee una tabla; devuelve null sin sesión. Revocarla haría que anon reciba error en vez de vacío." },
-    { "sig": "public_catalog(p_slug text)", "group": "catalogo", "reason": "Catálogo público del negocio (/c/[slug]) si lo publicó." },
+    { "sig": "public_catalog(p_slug text)", "group": "catalogo", "reason": "Catálogo público del negocio (/c/[slug]) si lo publicó. Sin rate limit en SQL (lectura de alto tráfico): freno en el borde (ADR-205)." },
     { "sig": "public_catalog_order_create(p_slug text, p_order jsonb)", "group": "catalogo", "reason": "Pedido desde el catálogo público; precios del servidor y rate limit por IP y negocio." },
-    { "sig": "public_catalog_order_status(p_token text)", "group": "catalogo", "reason": "Estado del pedido público por token secreto." },
+    { "sig": "public_catalog_order_status(p_token text)", "group": "catalogo", "reason": "Estado del pedido público por token secreto; rate limit 60/min por token y 300/min por IP (SEC-34)." },
     { "sig": "public_plans()", "group": "landing", "reason": "Planes y precios públicos de la landing." },
-    { "sig": "public_product_sheet(p_slug text, p_product uuid)", "group": "catalogo", "reason": "Ficha pública de un producto del catálogo publicado." },
-    { "sig": "quote_public_get(p_token text)", "group": "presupuesto", "reason": "Presupuesto público (/p/...) por token secreto." },
-    { "sig": "quote_public_respond(p_token text, p_accept boolean, p_name text, p_comment text)", "group": "presupuesto", "reason": "El cliente acepta o rechaza el presupuesto por token." }
+    { "sig": "public_product_sheet(p_slug text, p_product uuid)", "group": "catalogo", "reason": "Ficha pública de un producto del catálogo publicado. Sin rate limit en SQL (lectura de alto tráfico): freno en el borde (ADR-205)." },
+    { "sig": "quote_public_get(p_token text)", "group": "presupuesto", "reason": "Presupuesto público (/p/...) por token secreto; rate limit 60/min por IP (SEC-34)." },
+    { "sig": "quote_public_respond(p_token text, p_accept boolean, p_name text, p_comment text)", "group": "presupuesto", "reason": "El cliente acepta o rechaza el presupuesto por token; rate limit 5/min por token y 20/min por IP (SEC-34)." }
   ]
 }

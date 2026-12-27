@@ -3,6 +3,8 @@ import {
   assertLocalDocker,
   classifyRestoreErrors,
   diffMaps,
+  firstDifference,
+  normalizeDef,
   parseRows,
   rlsViolations,
   tableDigestSql,
@@ -51,6 +53,15 @@ describe("restore-drill (OPS-29)", () => {
     leak.set("stranger.sales", "20");
     leak.set("anon.products", "30");
     expect(rlsViolations(leak)).toHaveLength(2);
+  });
+
+  it("normalizeDef iguala la re-impresión de paréntesis sólo en expresiones", () => {
+    const src = "CHECK ((((part >= 1) AND (part <= parts_total)) AND (parts_total >= 1)))";
+    const dst = "CHECK (((part >= 1) AND (part <= parts_total) AND (parts_total >= 1)))";
+    expect(normalizeDef("constraint", src)).toBe(normalizeDef("constraint", dst));
+    expect(normalizeDef("constraint", src)).not.toBe(normalizeDef("constraint", dst.replace(">= 1)))", ">= 2)))")));
+    expect(normalizeDef("function", "f(a)")).toBe("f(a)");
+    expect(firstDifference("abcdef", "abcXef", 2)).toEqual({ at: 3, src: "bcde", dst: "bcXe" });
   });
 
   it("se niega a usar un daemon Docker remoto", () => {

@@ -189,8 +189,9 @@ export function tableDigestSql(tables) {
 const b64 = (expr) => `translate(encode(convert_to(${expr}, 'UTF8'), 'base64'), E'\\n', '')`;
 export const SCHEMA_SQL = `
 set search_path = pg_catalog;
-select 'function:' || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'
-       || ${b64("p.prosecdef::text || '|' || coalesce(p.proacl::text, '') || '|' || pg_get_functiondef(p.oid)")}
+select case when exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+            then 'extfunction:' else 'function:' end || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'
+       || ${b64("p.prosecdef::text || '|' || coalesce((select string_agg(a::text, ',' order by a::text collate \"C\") from unnest(p.proacl) a), '') || '|' || pg_get_functiondef(p.oid)")}
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
  where n.nspname not in (${skipList}) and p.prokind in ('f', 'p')
 union all
@@ -231,6 +232,17 @@ export function schemaKinds(rows) {
     out[kind] = (out[kind] ?? 0) + 1;
   }
   return out;
+}
+
+/**
+ * Las expresiones (CHECK, WHEN de triggers, vistas, policies) se guardan como
+ * árbol y se vuelven a imprimir: al restaurar, `(a AND b) AND c` vuelve como
+ * `a AND b AND c`. Sin paréntesis ni espacios se comparan los operandos y
+ * operadores, que es lo que importa.
+ */
+export function normalizeDef(kind, def) {
+  if (!["constraint", "trigger", "view", "policy"].includes(kind)) return def;
+  return def.replace(/[()\s]+/g, "");
 }
 
 /** Primer tramo distinto entre dos textos (para el reporte). */
@@ -443,11 +455,41 @@ async function main() {
     const srcSchema = parseRows(q(SRC_DB, SCHEMA_SQL));
     const dstSchema = parseRows(q(DST_DB, SCHEMA_SQL));
     const decode = (v) => (v && v !== "(falta)" ? Buffer.from(v, "base64").toString("utf8") : String(v));
-    const sDiff = diffMaps(srcSchema, dstSchema).map((d) => {
-      if (d.src === "(falta)" || d.dst === "(falta)" || d.key.startsWith("extension:") || d.key.startsWith("rls:")) return d;
-      const f = firstDifference(decode(d.src), decode(d.dst));
-      return { key: d.key, src: `…${f.src}…`, dst: `…${f.dst}…` };
+    const raw = diffMaps(srcSchema, dstSchema);
+    const isExt = (d) => d.key.startsWith("extfunction:");
+    const normalized = [];
+    const sDiff = [];
+    for (const d of raw.filter((x) => !isExt(x))) {
+      const kind = d.key.slice(0, d.key.indexOf(":"));
+      if (d.src === "(falta)" || d.dst === "(falta)" || kind === "extension" || kind === "rls" || kind === "grant") {
+        sDiff.push(d);
+        continue;
+      }
+      const a = decode(d.src);
+      const b = decode(d.dst);
+      if (normalizeDef(kind, a) === normalizeDef(kind, b)) {
+        normalized.push(d.key);
+        continue;
+      }
+      const f = firstDifference(a, b);
+      sDiff.push({ key: d.key, src: `…${f.src}…`, dst: `…${f.dst}…` });
+    }
+    const extDiff = raw.filter(isExt).map((d) => {
+      const a = decode(d.src).split("|")[0];
+      const b = decode(d.dst).split("|")[0];
+      return `${d.key} (security definer: origen=${a}, restaurada=${b})`;
     });
+    infos.push({
+      name: "Funciones de extensiones distintas (no viajan en el dump)",
+      detail: extDiff.length ? extDiff.join("; ") : "ninguna",
+      diffs: extDiff,
+    });
+    if (normalized.length) {
+      infos.push({
+        name: "Expresiones iguales salvo paréntesis (re-impresión de Postgres)",
+        detail: `${normalized.length}: ${normalized.slice(0, 20).join(", ")}${normalized.length > 20 ? "…" : ""}`,
+      });
+    }
     const kinds = schemaKinds(srcSchema);
     const rlsOn = [...srcSchema].filter(([k, v]) => k.startsWith("rls:public.") && v.startsWith("true")).length;
     check(

@@ -346,7 +346,7 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
   it("table_order_voids tiene role_write_guard (operate, habilitado) como delivery_order_voids", () => {
     const out = execFileSync("psql", [DB_URL!, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-"], {
       encoding: "utf8",
-      input: `select c.relname || ':' || t.tgenabled || ':' || encode(t.tgargs, 'escape')
+      input: `select c.relname || ':' || t.tgenabled::text || ':' || encode(t.tgargs, 'escape')
                 from pg_trigger t join pg_class c on c.oid = t.tgrelid
                where t.tgname = 'role_write_guard' and not t.tgisinternal
                  and c.relname in ('table_order_voids', 'delivery_order_voids') order by 1;`,

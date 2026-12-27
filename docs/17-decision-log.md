@@ -8244,6 +8244,7 @@ Los specs con sesión (`smoke-piloto`, `pos`, `ventas`, `devoluciones`, `compras
 
 - **Venta offline**: abrir la hoja de cobro por primera vez ya sin conexión, sin service worker activo, cae en "Hay una versión nueva" (ChunkLoadError del chunk diferido). El spec la abre una vez con conexión antes de cortar; el bug queda como tarjeta.
 - **Expedición**: contra el stack local, `parent:dispatches!dispatches_parent_dispatch_id_fkey(number)` responde 400 PGRST200 aunque la FK existe; el flujo termina igual. El spec permite sólo ese 400; hay que ver si pasa en prod y corregir el embed.
+- **Seguridad y auditoría** (menor): sin la feature `auditoria`, la sección llama igual a `audit_log_search` y deja un 400 `feature_not_in_plan` en la consola.
 - `pos.spec.ts` "Directo" se saltea: el tenant QA local no tiene Directo configurado.
 - Los specs dependen de copys de la UI (no hay `data-testid`): un rediseño los rompe y ahora se entera el PR, no la corrida manual.
 

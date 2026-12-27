@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { createClient } from "@/lib/supabase/server";
@@ -15,16 +16,19 @@ type Params = { params: { slug: string; code: string } };
 // Todo lo resuelve el servidor (public_product_sheet, SECURITY DEFINER): el
 // negocio del slug, el producto activo de ESE negocio y el plan con
 // etiquetas_pro. El código es el UUID en base64url (22 caracteres).
-async function load(p: Params["params"]): Promise<PublicProductSheet | null> {
-  const id = shortToUuid(p.code);
+// cache(): generateMetadata y la página comparten una sola llamada (ADR-215).
+const loadSheet = cache(async (slug: string, code: string): Promise<PublicProductSheet | null> => {
+  const id = shortToUuid(code);
   if (!id) return null;
   try {
-    const { data } = await createClient().rpc("public_product_sheet" as never, { p_slug: p.slug, p_product: id } as never);
+    const { data } = await createClient().rpc("public_product_sheet" as never, { p_slug: slug, p_product: id } as never);
     return normalizeSheet(data);
   } catch {
     return null;
   }
-}
+});
+
+const load = (p: Params["params"]) => loadSheet(p.slug, p.code);
 
 function businessName(s: PublicProductSheet): string {
   return businessDisplayName(

@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { getPublicCatalog } from "@/lib/catalog/publicCatalogCache";
 import { businessDisplayName } from "@/lib/branding/businessName";
 import { accentPalette } from "@/lib/invoices/style";
 import type { Catalog } from "@/lib/catalog/publicOrder";
@@ -17,22 +17,16 @@ function catalogTitle(c: Catalog): string {
 }
 
 export async function generateMetadata({ params }: { params: { slug: string } }): Promise<Metadata> {
-  try {
-    const { data } = await createClient().rpc("public_catalog", { p_slug: params.slug });
-    const catalog = data as unknown as Catalog | null;
-    return catalog ? { title: `${catalogTitle(catalog)} · Catálogo` } : {};
-  } catch {
-    return {};
-  }
+  const catalog = await getPublicCatalog(params.slug);
+  return catalog ? { title: `${catalogTitle(catalog)} · Catálogo` } : {};
 }
 
 // Catálogo público (H10). El carrito y el pedido (ADR-130) viven en el
 // componente cliente; acá sólo se trae el catálogo (precios, disponible y si
-// el negocio toma pedidos, todo resuelto por el servidor).
+// el negocio toma pedidos, todo resuelto por el servidor). La llamada se
+// comparte unos segundos entre visitas (ADR-215, getPublicCatalog).
 export default async function PublicCatalogPage({ params }: { params: { slug: string } }) {
-  const supabase = createClient();
-  const { data } = await supabase.rpc("public_catalog", { p_slug: params.slug });
-  const catalog = data as unknown as Catalog | null;
+  const catalog = await getPublicCatalog(params.slug);
   if (!catalog) notFound();
 
   const pal = accentPalette(catalog.branding?.accent || "#EC3F17");

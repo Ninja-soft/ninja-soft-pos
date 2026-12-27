@@ -7485,6 +7485,7 @@ De las RPC que anon ejecuta a propósito (`supabase/security/anon-allowlist.json
 ### Riesgos y deuda
 
 - **Deuda (SEC-34b)**: limitar `public_catalog` y `public_product_sheet` en el borde de forma explícita (regla de rate limit de Vercel Firewall por IP en `/c/*` y `/p/*`, o un limiter en memoria en esas rutas como `lib/api/ipRateLimit.ts`), y evaluar cachear `public_catalog` unos segundos. Las llamadas directas a PostgREST con la anon key no pasan por Vercel.
+  - Cerrada por **ADR-215** (limiter en memoria de 300/min por IP en el middleware para `/c/*` y `/p/*` y caché de 10 s de `public_catalog`).
 - **IP de Vercel en `public_catalog_order_status`**: 300/min es compartido entre todos los compradores que siguen un pedido desde la misma IP de salida; si crece el tráfico, pasar la consulta al navegador o a una ruta con limiter en memoria. Con `rate_limited` la página hoy muestra 404.
 - **`x-forwarded-for`**: se toma el primer valor tal como lo arma el gateway de Supabase; si el gateway respetara un valor enviado por el cliente, el límite por IP se podría esquivar rotando la cabecera (el límite por token de `quote_public_respond` sigue valiendo).
 - Una escritura chica (HOT) por llamada en `quote_public_get`, `quote_public_respond` y `public_catalog_order_status`: tráfico bajo (un cliente mirando su presupuesto o pedido).
@@ -7875,3 +7876,43 @@ El orden importa: si se recrean las RPC viejas antes de abrir, leerían el sobre
 ### Verificación
 
 `tests/integration/rls-pin-autenticador-vault.test.ts` (rotativo y TOTP se guardan con el prefijo del sobre y siguen autorizando; el `totp_secret` crudo leído con `service_role` no es el secreto ni genera códigos que autoricen; una fila heredada en claro autoriza por TOTP y rotativo y el rotativo del servidor coincide con el calculado en claro; `_pin_secrets_backfill` la sella, una segunda corrida no la cambia y sigue autorizando; anon, la dueña y la cajera no ejecutan los helpers), `tests/integration/rls-pin-autenticador.test.ts` y `rls-pin-notify.test.ts` sin cambios, job `rls` de CI con `GRANTS_PARITY_STRICT=1`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-215: Límite por IP en el borde para el catálogo público y caché corta de `public_catalog` (SEC-34b)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-205 (deuda SEC-34b), ADR-163 (`lib/api/ipRateLimit.ts`), H10 / ADR-130 (catálogo), H24 / ADR-148 (ficha pública)
+
+### Contexto
+
+`public_catalog` y `public_product_sheet` no tienen rate limit en SQL a propósito: son lecturas de mucho tráfico y un contador en la base suma una escritura por visita (el incidente de Disk IO del 2026-12-26 agotó la base). ADR-205 dejó como deuda frenarlas en el borde. Las páginas que las llaman son `app/(public)/c/[slug]/page.tsx` (catálogo; también `/c/[slug]/pedido/[token]`, seguimiento del pedido) y `app/(public)/p/[slug]/[code]/page.tsx` (ficha del QR). Además, cada visita al catálogo llamaba a `public_catalog` **dos veces** (`generateMetadata` y la página) y la ficha a `public_product_sheet` otras dos.
+
+### Decisión
+
+1. **Limiter en el middleware** (`lib/catalog/edgeLimit.ts`): `/c/<slug>[/…]` y `/p/<slug>[/…]` cuentan en un `IpRateLimiter` de **300 pedidos por minuto por IP** (ventana deslizante de `lib/api-publica/rateLimit.ts`), antes de `updateSession` y antes de renderizar. Pasado el tope responde **429** con una página HTML corta en castellano ("Esperá N segundos y volvé a cargar la página"), `Retry-After`, `RateLimit-*`, `Cache-Control: no-store` y `X-Robots-Tag: noindex`. El resto de las rutas no cuenta. El `matcher` suma `/c/:path+` y `/p/:path+` sin la exclusión de prefetch: si no, un request con `Purpose: prefetch` o `Next-Router-Prefetch` se salteaba el middleware y el tope; esos prefetch cuentan y siguen sin `updateSession`. 300/min deja de sobra a un comprador navegando (y a varios detrás de la misma IP de un local) y corta un scraper o un loop.
+2. **Reuso, no copia.** `lib/api/ipRateLimit.ts` ya tomaba el tope por constructor; se generaliza sólo su comentario (sandbox 60/min y catálogo 300/min, sin dependencias de Node, corre en Edge). `clientIp` y `rateHeaders` se comparten.
+3. **Caché de 10 s de `public_catalog`** (`lib/catalog/publicCatalogCache.ts`, `getPublicCatalog`): `unstable_cache` con clave `["public_catalog", slug]`, `revalidate: 10` y tag `public_catalog:<slug>`, envuelto en `React.cache` para que `generateMetadata` y la página compartan una sola llamada. Usa un cliente anon **sin cookies** (`unstable_cache` no admite leer cookies adentro); es seguro porque la RPC es SECURITY DEFINER y no depende de `auth.uid()`: el mismo slug devuelve lo mismo a cualquiera. Un error de la RPC se lanza dentro (no se guarda) y afuera da `null` → 404, como antes; un slug inexistente (`null`) sí se guarda los 10 s, lo que también frena el martilleo de slugs falsos.
+4. **Ficha: sólo deduplicar.** `public_product_sheet` queda con `React.cache` (una llamada por visita en vez de dos), sin caché entre visitas: el tráfico es bajo (un QR) y la clave sería slug × producto.
+
+**Alternativas descartadas.** Regla de Vercel Firewall por IP: es configuración del dashboard, fuera del repo (queda como refuerzo manual). Rate limit en SQL para estas dos RPC: vuelve a sumar una escritura por visita, lo que ADR-205 evitó a propósito. Caché más larga (60 s o ISR): el stock disponible y "toma pedidos" quedarían demasiado atrasados.
+
+### Riesgos residuales
+
+- **PostgREST directo.** Quien llame a `/rest/v1/rpc/public_catalog` con la anon key (pública) no pasa por Vercel: ni el limiter ni la caché lo frenan. Queda la protección de Supabase (pool, statement timeout). Mitigación futura si hace falta: mover la lectura a una ruta propia y sacarle `execute` a anon.
+- **En memoria por instancia.** Cada isolate de Edge cuenta por separado y se reinicia en frío: el tope real puede ser varias veces 300/min repartido entre instancias. Es un freno al abuso, no una cuota exacta.
+- **IP compartida o rotada.** Muchos compradores detrás de un mismo NAT comparten el tope; un atacante con muchas IPs (o IPv6) lo esquiva. `clientIp` toma el primer valor de `x-forwarded-for`, que según la documentación de Vercel el proxy reescribe con la IP real (no confía en el valor del cliente); no se verificó con un request falsificado contra prod: si no fuera así, rotar la cabecera esquivaría el tope (afecta también al sandbox, ADR-163). Sin cabecera de IP todos caen en el bucket `unknown` (no pasa detrás de Vercel).
+- **Cardinalidad de la caché.** Cada slug distinto (también los inexistentes, que guardan `null` 10 s) es una entrada del Data Cache; lo acota el tope por IP, no un tope por slug.
+- **Falla de la base = 404.** Como antes del cambio, un error de la RPC muestra "no existe"; no se guarda en caché.
+- **Datos hasta 10 s atrasados** en el catálogo (precio, disponible, abierto/cerrado). `public_catalog_order_create` revalida todo al confirmar el pedido.
+- **Data Cache de Vercel**: un catálogo de más de 2 MB serializado no se guarda y sigue yendo a la base en cada visita (funciona igual, sin el ahorro).
+- **Seguimiento compartido**: `/c/<slug>/pedido/<token>` entra en el mismo tope por IP (antes sólo tenía el de SQL de ADR-205).
+
+### Seguimiento manual (no hecho)
+
+- Opcional: regla de rate limit de **Vercel Firewall** por IP en `/c/*` y `/p/*` (dashboard del proyecto → Firewall → Rules), como capa compartida entre instancias. Requiere el dashboard; no se intentó.
+
+### Rollback
+
+Revertir el PR (sin migración): el middleware deja de llamar a `limitPublicCatalog` y las páginas vuelven a llamar a la RPC con `createClient()` del servidor.
+
+### Verificación
+
+`tests/unit/catalogEdgeLimit.test.ts` (rutas cubiertas y no cubiertas; tope configurable del limiter y sandbox en 60/min; 300 pasan y el 301 da 429 HTML con `Retry-After`; otra IP no se ve afectada; se libera en la ventana siguiente; el middleware corta antes de `updateSession` y no toca `/panel`; los prefetch de `/c` y `/p` pasan por el matcher, cuentan y no piden sesión; `getPublicCatalog` usa la clave por slug, `revalidate` de 10 s y devuelve `null` ante un error sin guardarlo), `tests/unit/apiSandboxPublico.test.ts` sin cambios, `pnpm lint`, `pnpm typecheck`, `pnpm test`.

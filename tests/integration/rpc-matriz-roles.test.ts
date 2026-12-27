@@ -12,7 +12,9 @@
 //      se espera un error de permiso (42501, `forbidden*`, RLS…), NO un error
 //      de argumentos que tape la falta de guard. Las que hoy contestan con un
 //      error de datos antes del guard están marcadas `viewer: "datos"` en el
-//      manifiesto (deuda, trinquete: si pasan a negar, hay que sacar la marca).
+//      manifiesto, y las que con IDs ficticios no tocan filas (el guard es el
+//      trigger `role_write_guard` de la tabla) `viewer: "trigger"`. Son deuda
+//      con trinquete: si pasan a negar, el test pide sacar la marca.
 //   3. Cada RPC `internal` se llama además como `owner` del negocio: el dueño
 //      de un negocio no es staff de NinjaSoft.
 //   4. Lo mismo para `anon` con las VOLATILE que anon puede ejecutar: ninguna
@@ -121,7 +123,12 @@ export function dummyValue(a: Arg, tenant: string): unknown {
   if (t === "interval") return "1 hour";
   if (t === "inet") return "127.0.0.1";
   if (t === "bytea") return "\\x00";
-  if (/^(text|character varying|character|citext|name)/.test(t)) return /email/.test(n) ? `x-${STAMP}@test.local` : "x";
+  if (/^(text|character varying|character|citext|name)/.test(t)) {
+    if (/email/.test(n)) return `x-${STAMP}@test.local`;
+    // Motivos con largo mínimo: un `reason_required` taparía el guard.
+    if (/(reason|motivo|note|comment|justif|descr)/.test(n)) return "Matriz OPS-27: motivo de prueba";
+    return "x";
+  }
   return null;
 }
 
@@ -301,26 +308,29 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
     const hidden: string[] = [];
     const ratchet: string[] = [];
     for (const [sig, o] of ctx.viewerRes) {
-      const marked = RPC_ROLE_MANIFEST[sig]!.viewer === "datos";
-      if (o.kind === "ok") ran.push(fmt(sig, o));
-      else if (o.kind !== "denied" && !marked) hidden.push(fmt(sig, o));
-      else if (o.kind === "denied" && marked) ratchet.push(sig);
+      const mark = RPC_ROLE_MANIFEST[sig]!.viewer;
+      if (o.kind === "denied") {
+        if (mark) ratchet.push(sig);
+      } else if (o.kind === "ok" && mark !== "trigger") ran.push(fmt(sig, o));
+      else if (o.kind !== "ok" && !mark) hidden.push(fmt(sig, o));
     }
     expect(ran, "viewer (solo lectura) ejecutó sin error RPC de escritura de un rol mayor: falta el guard de rol").toEqual([]);
     expect(
       hidden,
-      'viewer recibió un error de datos, no de permiso: el guard de rol no corre primero (o no existe). Poné el guard al principio; si es deuda conocida, marcala viewer: "datos" con una tarjeta',
+      'viewer recibió un error de datos, no de permiso: el guard de rol no corre primero (o no existe). Poné el guard al principio; si es deuda conocida, marcala viewer: "datos" con nota',
     ).toEqual([]);
-    expect(ratchet, 'Ahora niegan por permiso: sacales la marca viewer: "datos" del manifiesto').toEqual([]);
+    expect(ratchet, 'Ahora niegan por permiso: sacales la marca viewer ("datos" / "trigger") del manifiesto').toEqual([]);
   });
 
   it("owner de un negocio: ninguna RPC internal se ejecuta", () => {
     const ran = [...ctx.ownerRes].filter(([, o]) => o.kind === "ok").map(([s, o]) => fmt(s, o));
     expect(ran, "el dueño de un negocio ejecutó una RPC del panel interno").toEqual([]);
     const hidden = [...ctx.ownerRes]
-      .filter(([s, o]) => o.kind !== "denied" && RPC_ROLE_MANIFEST[s]!.owner !== "datos")
+      .filter(([s, o]) => o.kind !== "denied" && o.kind !== "ok" && RPC_ROLE_MANIFEST[s]!.owner !== "datos")
       .map(([s, o]) => fmt(s, o));
     expect(hidden, 'owner recibió un error de datos en una RPC internal: el guard de staff no corre primero (o marcala owner: "datos")').toEqual([]);
+    const ratchet = [...ctx.ownerRes].filter(([s, o]) => o.kind === "denied" && RPC_ROLE_MANIFEST[s]!.owner).map(([s]) => s);
+    expect(ratchet, 'Ahora niegan por permiso: sacales la marca owner: "datos" del manifiesto').toEqual([]);
   });
 
   it("anon: ninguna VOLATILE ejecutable por anon contesta 2xx salvo las públicas por diseño", () => {
@@ -331,6 +341,16 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
     );
     const ran = [...ctx.anonRes].filter(([s, o]) => o.kind === "ok" && !allow.has(s)).map(([s, o]) => fmt(s, o));
     expect(ran, "anon ejecutó sin error una RPC de escritura que no es pública por diseño").toEqual([]);
+  });
+
+  it("table_order_voids tiene role_write_guard como delivery_order_voids (arreglo OPS-27)", () => {
+    const out = execFileSync("psql", [DB_URL!, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-"], {
+      encoding: "utf8",
+      input: `select c.relname from pg_trigger t join pg_class c on c.oid = t.tgrelid
+               where t.tgname = 'role_write_guard' and not t.tgisinternal
+                 and c.relname in ('table_order_voids', 'delivery_order_voids') order by 1;`,
+    });
+    expect(out.trim().split(/\r?\n/)).toEqual(["delivery_order_voids", "table_order_voids"]);
   });
 
   it("ninguna llamada colgó", () => {
@@ -355,6 +375,7 @@ describe("OPS-27 · clasificador", () => {
     expect(dummyValue(a("uuid"), "T")).toMatch(/^[0-9a-f-]{36}$/);
     expect(dummyValue(a("numeric(12,2)"), "T")).toBe(1);
     expect(dummyValue(a("jsonb"), "T")).toEqual({});
+    expect(String(dummyValue(a("text", "p_reason"), "T")).length).toBeGreaterThan(10);
     expect(dummyValue(a("text[]", "p_x", { cat: "A" }), "T")).toEqual([]);
     expect(dummyValue(a("sale_status", "p_x", { typtype: "e", enum1: "open" }), "T")).toBe("open");
   });
@@ -363,7 +384,7 @@ describe("OPS-27 · clasificador", () => {
     const roles = new Set(["internal", "owner", "manager", "cashier", "member", "token"]);
     for (const [sig, e] of Object.entries(RPC_ROLE_MANIFEST)) {
       expect(roles.has(e.min), sig).toBe(true);
-      if (e.viewer || e.owner) expect(e.note && e.note.length > 5, `${sig}: una marca "datos" lleva nota`).toBe(true);
+      if (e.viewer || e.owner || e.min === "member") expect((e.note ?? "").length > 5, `${sig}: una marca o un member lleva nota`).toBe(true);
     }
   });
 });

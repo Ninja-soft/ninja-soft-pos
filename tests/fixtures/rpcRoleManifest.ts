@@ -22,13 +22,15 @@
 // (not_found, argumento inválido…) antes de llegar al guard de rol, así que la
 // matriz no puede probar que el guard exista. Lleva nota. Trinquete: si pasa a
 // negar por permiso, el test pide sacar la marca.
+// viewer: "trigger" = con IDs ficticios la RPC no toca filas (contesta 2xx) y el
+// corte real es el trigger role_write_guard de la tabla que escribe. Lleva nota.
 // =============================================================================
 
 export type RpcMinRole = "internal" | "owner" | "manager" | "cashier" | "member" | "token";
 
 export interface RpcRoleEntry {
   min: RpcMinRole;
-  viewer?: "datos";
+  viewer?: "datos" | "trigger";
   owner?: "datos";
   note?: string;
 }
@@ -95,8 +97,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "arca_set_environment(p_environment text, p_reason text)": { min: "owner" },
   "arca_settings_save(p jsonb)": { min: "cashier" },
   "arca_ticket_mode_set(p_mode text)": { min: "cashier" },
-  "assert_account_active(p_tenant uuid)": { min: "cashier" },
-  "assert_payment_method_allowed(p_method text, p_tenant uuid)": { min: "cashier" },
+  "assert_payment_method_allowed(p_method text, p_tenant uuid)": { min: "member", note: "Guard de medio de pago por plan; sólo audita el bloqueo." },
   "assign_courier(p_id uuid, p_courier_name text)": { min: "cashier" },
   "audit_chain_verify(p_tenant uuid, p_from_seq bigint, p_limit integer)": { min: "internal" },
   "audit_chain_verify_anchor(p_date date)": { min: "internal" },
@@ -175,8 +176,8 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "dispatch_stock_status(p_dispatch uuid)": { min: "cashier" },
   "driver_profile_save(p_user uuid, p jsonb)": { min: "cashier" },
   "empty_my_catalog()": { min: "manager" },
-  "ensure_current_tenant()": { min: "cashier" },
-  "ensure_service_types()": { min: "cashier" },
+  "ensure_current_tenant()": { min: "member", note: "Fija el negocio actual del propio usuario (app_metadata)." },
+  "ensure_service_types()": { min: "member", note: "Siembra los tipos de servicio del negocio; con solo lectura devuelve 0 sin escribir." },
   "exchange_sale(p_sale_id uuid, p_return_items jsonb, p_new_items jsonb, p_difference_payments jsonb, p_reason_id uuid, p_new_discount numeric, p_customer_id uuid, p_allowed_branch_ids uuid[], p_surplus_to text, p_notes text, p_extras jsonb, p_cash_shift_id uuid)": { min: "cashier" },
   "expedition_settings_save(p jsonb)": { min: "cashier" },
   "fire_delivery_order_course(p_order_id uuid, p_course smallint)": { min: "cashier" },
@@ -184,7 +185,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "iibb_liquidation_confirm(p_jurisdiction text, p_period date, p_expected_to_pay numeric, p_expected_credit numeric, p_opening_credit numeric)": { min: "cashier" },
   "iibb_liquidation_void(p_id uuid, p_reason text)": { min: "cashier" },
   "impersonation_claim(p_nonce text)": { min: "cashier" },
-  "impersonation_end()": { min: "cashier" },
+  "impersonation_end()": { min: "member", note: "Termina la impersonación de la sesión propia." },
   "import_catalog_product(p_catalog_id uuid, p_catalog_product_id bigint, p_overrides jsonb)": { min: "manager" },
   "import_customers(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
   "import_price_lists(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
@@ -313,9 +314,9 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "logistics_origin_save(p_id uuid, p jsonb)": { min: "cashier" },
   "logistics_settings_save(p jsonb)": { min: "cashier" },
   "margin_settings_save(p_min_margin_pct numeric, p_notify boolean)": { min: "cashier" },
-  "mark_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier" },
-  "mark_comanda_void_printed(p_void_ids uuid[])": { min: "cashier" },
-  "mark_delivery_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier" },
+  "mark_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
+  "mark_comanda_void_printed(p_void_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
+  "mark_delivery_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
   "mark_pending_charge_shared(p_id uuid, p_via text, p_to text)": { min: "cashier" },
   "mark_waitlist_notice_sent(p_notice_id uuid)": { min: "cashier" },
   "ml_account_disconnect(p_account uuid, p_reason text)": { min: "cashier" },
@@ -395,11 +396,11 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "price_editor_save(p jsonb)": { min: "cashier" },
   "price_fx_rule_delete(p_id uuid)": { min: "cashier" },
   "price_fx_rule_save(p jsonb)": { min: "cashier" },
-  "price_labels_mark_printed(p_ids uuid[])": { min: "cashier" },
+  "price_labels_mark_printed(p_ids uuid[])": { min: "member", note: "Marca impresas etiquetas de la cola de su sucursal; imprimir es lectura (decidido por agente, revisar)." },
   "price_list_import(p_list uuid, p_rows jsonb)": { min: "manager" },
   "price_schedule_cancel(p_id uuid)": { min: "manager" },
   "price_schedule_set(p jsonb)": { min: "manager" },
-  "price_schedules_apply_due()": { min: "cashier" },
+  "price_schedules_apply_due()": { min: "member", note: "Puesta al día perezosa: aplica precios que ya programó un encargado (idempotente)." },
   "price_settings_save(p jsonb)": { min: "owner" },
   "printer_mark_test(p_printer_id uuid, p_ok boolean)": { min: "cashier" },
   "public_catalog_order_create(p_slug text, p_order jsonb)": { min: "token" },
@@ -441,7 +442,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "replace_pending_charge_intent(p_id uuid, p_new_intent_id uuid, p_version integer, p_sale jsonb, p_cart jsonb, p_lines jsonb, p_channel text, p_share_url text, p_qr_data text, p_expires_minutes integer)": { min: "cashier" },
   "request_account_closure(p_reason text)": { min: "owner" },
   "request_plan_change(p_plan_key text)": { min: "owner" },
-  "require_supervisor(p_action text, p_amount numeric, p_ref uuid)": { min: "manager" },
+  "require_supervisor(p_action text, p_amount numeric, p_ref uuid)": { min: "member", note: "Guard de PIN que llaman las RPC de venta y caja; sin PIN válido no autoriza nada." },
   "resume_paused_sale(p_id uuid, p_cash_shift_id uuid, p_cancel_pending boolean, p_version integer)": { min: "manager" },
   "return_sale(p_sale_id uuid, p_items jsonb, p_reason text, p_refund text)": { min: "cashier" },
   "return_sale_v2(p_sale_id uuid, p_items jsonb, p_reason_id uuid, p_refund text, p_customer_id uuid, p_allowed_branch_ids uuid[], p_cash_shift_id uuid, p_mp_payment_id uuid, p_mp_amount numeric)": { min: "manager" },
@@ -459,14 +460,14 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "route_set_status(p_route uuid, p_to text)": { min: "cashier" },
   "route_start(p_route uuid, p_event jsonb)": { min: "cashier" },
   "route_tracking_settings_save(p jsonb)": { min: "cashier" },
-  "sale_letter_override_clear()": { min: "cashier" },
+  "sale_letter_override_clear()": { min: "member", note: "Descarta la marca de letra pendiente del propio usuario." },
   "sale_letter_override_set(p_customer uuid, p_letter text, p_reason text)": { min: "cashier" },
   "sale_order_cancel(p_id uuid, p_reason text)": { min: "manager" },
   "sale_order_complete(p_id uuid, p_sale_id uuid)": { min: "cashier" },
   "sale_order_create(p_id uuid, p_store_id uuid, p_order jsonb)": { min: "cashier" },
   "sale_order_leave(p_id uuid)": { min: "manager" },
   "sale_order_take(p_id uuid)": { min: "manager" },
-  "sale_ticket_only_clear()": { min: "cashier" },
+  "sale_ticket_only_clear()": { min: "member", note: "Descarta la marca de ticket no fiscal pendiente del propio usuario." },
   "sale_ticket_only_set(p_customer uuid, p_reason text)": { min: "cashier" },
   "school_mark_lesson(p_course text, p_lesson text, p_done boolean)": { min: "cashier" },
   "school_submit_quiz(p_course text, p_answers jsonb)": { min: "cashier" },
@@ -504,10 +505,9 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "staff_branch_cancel(p_assignment_id uuid, p_reason text)": { min: "manager" },
   "staff_branch_schedule(p_store_id uuid, p_kind text, p_user_id uuid, p_cashier_profile_id uuid, p_from date, p_until date, p_role text, p_reason text)": { min: "manager" },
   "staff_end_status(p_event_id uuid, p_reason text)": { min: "cashier" },
-  "staff_people()": { min: "manager" },
   "staff_rehire(p_user uuid, p_profile uuid, p_role text, p_store_id uuid, p_reason text)": { min: "owner" },
   "staff_set_status(p_user uuid, p_profile uuid, p_kind text, p_subtype text, p_from date, p_until date, p_reason text, p_notes text)": { min: "cashier" },
-  "staff_sync_due()": { min: "owner" },
+  "staff_sync_due()": { min: "member", note: "Puesta al día perezosa: aplica bajas de personal ya cargadas por un encargado (auditada)." },
   "stock_adjustment_cancel(p_id uuid)": { min: "cashier" },
   "stock_adjustment_decide(p_id uuid, p_approve boolean, p_notes text)": { min: "cashier" },
   "stock_adjustment_decide_many(p_ids uuid[], p_approve boolean, p_notes text)": { min: "cashier" },
@@ -586,7 +586,6 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "unsplit_table_order(p_split_id uuid)": { min: "cashier" },
   "update_payment_voucher(p_payment_id uuid, p_patch jsonb, p_reason text)": { min: "manager" },
   "update_pending_charge(p_id uuid, p_patch jsonb, p_version integer)": { min: "cashier" },
-  "validate_coupon(p_code text, p_subtotal numeric, p_customer_id uuid)": { min: "cashier" },
   "vehicle_delete(p_id uuid)": { min: "cashier" },
   "vehicle_photo_add(p_vehicle uuid, p_path text, p_kind text, p_caption text)": { min: "cashier" },
   "vehicle_photo_set(p_photo uuid, p_action text)": { min: "cashier" },
@@ -615,5 +614,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
  * cada una con su motivo.
  */
 export const RPC_READ_ONLY: Record<string, string> = {
-
+  "assert_account_active(p_tenant uuid)": "Guard: sólo lee el estado de la cuenta y levanta excepción.",
+  "staff_people()": "Lista del equipo; sólo llama a staff_sync_due si es encargado.",
+  "validate_coupon(p_code text, p_subtotal numeric, p_customer_id uuid)": "Valida un cupón contra el subtotal; no reserva ni consume.",
 };

@@ -3,8 +3,13 @@ import { updateSession } from "@/lib/supabase/middleware";
 import { legacyHostRedirect } from "@/lib/site";
 import { webhookTarget } from "@/lib/hooks";
 import { isPublicApiPath } from "@/lib/api-publica/paths";
+import { isPublicCatalogPath, limitPublicCatalog } from "@/lib/catalog/edgeLimit";
 
 const OPEN_ROUTES = new Set(["/api/health", "/api/client-error"]);
+
+function isPrefetch(request: NextRequest): boolean {
+  return request.headers.has("next-router-prefetch") || request.headers.get("purpose") === "prefetch";
+}
 
 export async function middleware(request: NextRequest) {
   // Webhooks con dominio propio → proxy a la Edge Function (sin sesión).
@@ -23,6 +28,13 @@ export async function middleware(request: NextRequest) {
     request.nextUrl.pathname + request.nextUrl.search,
   );
   if (target) return NextResponse.redirect(target, 308);
+  // Catálogo público y ficha de producto (ADR-215): tope por IP antes de
+  // renderizar, porque public_catalog / public_product_sheet no lo tienen en SQL.
+  const limited = limitPublicCatalog(request.nextUrl.pathname, request.headers);
+  if (limited) return limited;
+  // Los prefetch de /c y /p entran sólo para contar en el tope (si no, con la
+  // cabecera de prefetch se esquivaba el límite); no necesitan sesión.
+  if (isPrefetch(request) && isPublicCatalogPath(request.nextUrl.pathname)) return NextResponse.next();
   // API pública (ADR-094): sin sesión ni cookies; la credencial es el token.
   if (isPublicApiPath(request.nextUrl.pathname)) return NextResponse.next();
   // Healthcheck y reporte de errores del front (ADR-098): públicos, sin sesión.
@@ -50,6 +62,10 @@ export const config = {
       source: "/:path*",
       has: [{ type: "host", value: "hooks.soft.ninja" }],
     },
+    // Catálogo público y ficha (ADR-215): pasan también los prefetch, para
+    // que la cabecera de prefetch no esquive el tope por IP.
+    "/c/:path+",
+    "/p/:path+",
     {
       source:
         "/((?!_next/static|_next/image|favicon.ico|sw\\.js$|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|otf|txt|xml|webmanifest)$).*)",

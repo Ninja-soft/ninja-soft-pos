@@ -68,7 +68,7 @@ test.describe("venta offline", () => {
 
     // Al volver la conexión se envía sola.
     await context.setOffline(false);
-    await expect(page.getByText("Ventas offline sincronizadas")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Ventas offline sincronizadas", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(banner).toHaveCount(0);
   });
 });

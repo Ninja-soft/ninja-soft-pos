@@ -8251,3 +8251,32 @@ Los specs con sesión (`smoke-piloto`, `pos`, `ventas`, `devoluciones`, `compras
 ### Rollback
 
 Borrar los jobs `e2e-changes` y `e2e-full` de `ci.yml`. El plan `qa_e2e_full` sólo existe en bases locales (`pnpm db:reset` lo borra).
+---
+
+## ADR-228: Retención de 14 días de `cron.job_run_details` en lotes nocturnos (OPS-33)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270203170000_ops33_cron_history_retention.sql` · **Base:** ADR-201 / ADR-223 (incidente de Disk IO del 2026-12-26), ADR-220 (`ops_health_summary()` lee las últimas 5000 corridas por `runid`), ADR-208 (URL de crons; no aplica: el job no hace http)
+
+### Contexto
+
+En prod (2026-12-27, consultas de sólo lectura por índice): `cron.job_run_details` tiene ~960k filas y 1457 MB, la corrida más vieja es del 2026-06-08 y entran ~530 por hora (~12.500 por día). Ningún job la purga y sólo tiene el índice pkey (`runid`). La tarjeta proponía un `delete … where end_time < now() - interval '14 days'` diario más una purga inicial a mano en lotes de 50.000: sin índice por fecha, cada corrida sería un seq scan de 1,4 GB, y la primera borraría ~785k filas en una transacción, justo el tipo de pico de IO y WAL que agotó el presupuesto de Disk IO el 2026-12-26.
+
+### Decisión
+
+1. **Retención de 14 días** (decisión por defecto de la tarjeta). No son datos de negocio: no aplica la baja lógica ni el guardrail de DELETE.
+2. **`public.cron_history_purge(p_keep interval default '14 days', p_batch int default 5000) returns int`**: SECURITY DEFINER, `search_path = ''`, `statement_timeout` 30 s, `lock_timeout` 2 s, EXECUTE sólo para `service_role` (el cron corre como `postgres`, dueño). Un advisory lock evita dos purgas a la vez. Lee la corrida de `runid` más bajo; si ya está dentro de la retención, sale (una lectura de índice). Si no, mira las `p_batch` de `runid` más bajo y borra, por rango de `runid` y con SQL dinámico, desde la primera hasta la anterior a la primera que arrancó después del corte (la ventana entera si no hay ninguna; así las corridas sin `start_time` no traban la purga) (se planifica con los valores reales, así que siempre usa el índice). El `runid` sale de una secuencia al insertar la corrida, así que crece con el tiempo: las de `runid` menor son anteriores, incluidas las que no tienen `start_time`. Valida `p_keep ≥ 1 día` y `1 ≤ p_batch ≤ 50.000`. pg_cron 1.6.4 tiene RLS en la tabla (`username = current_user`); `postgres` tiene BYPASSRLS en Supabase (verificado en prod), así que el DELETE ve todas las corridas.
+3. **Job `cron-history-retention`: `3-58/5 5-8 * * *`** (UTC; `cron.timezone = GMT`). Son 48 llamadas por noche entre las 02 y las 06 h de Argentina, en minutos sin otros jobs y fuera de la franja 04:13-04:50 UTC de las otras retenciones.
+4. **El backlog inicial se vacía solo, sin script manual**: hasta 240k filas por noche, unas 4 noches para ~785k. Después borra ~12.500 por noche en unas 3 llamadas; las otras ~45 salen enseguida. Cada lote son ~5000 filas, unos 7 MB de heap.
+
+**Alternativas descartadas.** (a) Un DELETE diario por `end_time` (el de la tarjeta): un seq scan de toda la tabla cada día. (b) Un índice por `start_time` / `end_time`: más escritura en cada corrida (530 por hora) en una tabla de pg_cron que no es nuestra (dueño `supabase_admin`). (c) La purga inicial a mano en lotes de 50.000: más IO concentrado y un paso humano; el job hace lo mismo repartido. (d) `TRUNCATE`: pierde el historial reciente que usan OPS-32 y el diagnóstico.
+
+### Riesgos y seguimiento
+
+- El archivo no se achica: autovacuum marca el espacio libre y las corridas nuevas lo reutilizan, así que la tabla deja de crecer en ~1,4 GB. Devolver ~1,2 GB al disco con `VACUUM FULL` / `pg_repack` bloquea y reescribe la tabla, y queda como decisión humana aparte.
+- Durante el backlog, autovacuum va a pasar unas 4 veces por la tabla (umbral ~20 % de filas muertas). Es IO limitado por el cost limit de autovacuum.
+- Si el ritmo de corridas se multiplicara por más de 19 (más de 240k por día), el job no alcanzaría. Se ve en `ops_health_summary` / OPS-37, y la salida es subir `p_batch`.
+- Aceptación (tarjeta): `select count(*) from cron.job where jobname = 'cron-history-retention'` = 1; terminado el backlog, `select start_time from cron.job_run_details order by runid limit 1` ≥ now() − 15 días.
+
+### Rollback
+
+`select cron.unschedule('cron-history-retention');` (la función puede quedar: sin el job no corre).

@@ -212,6 +212,18 @@ Para investigar un incidente:
 
 **Después de cada deploy:** [`13-deployment.md`](./13-deployment.md) §11.2.
 
+### 9.3 Historial de pg_cron (`cron.job_run_details`, OPS-33, ADR-228)
+
+pg_cron guarda una fila por corrida (~530 por hora, ~12.500 por día) y no la purga. El job `cron-history-retention` llama a `public.cron_history_purge()` cada 5 min de 05:03 a 08:58 UTC (02 a 06 h de Argentina) y conserva **14 días**:
+
+- Cada llamada borra a lo sumo **5000** corridas, las de `runid` más bajo que arrancaron antes del corte, por rango de `runid` (índice pkey; la tabla no tiene índice por fecha y nunca se recorre entera). Si la más vieja ya está dentro de la retención, sale con una sola lectura de índice.
+- Capacidad: 48 llamadas por noche, hasta 240k filas. El backlog inicial de prod (~785k filas de más de 14 días, desde 2026-06-08) se vacía solo en unas 4 noches; después cada noche borra ~12.500 en 3 llamadas.
+- Purga a mano, si hiciera falta: `select public.cron_history_purge(interval '14 days', 5000);` (service_role), de a una llamada y de noche. La función acepta hasta 50.000 por llamada, pero más de 5000 en una transacción vuelve a concentrar IO y WAL (`statement_timeout` 30 s).
+- El espacio liberado lo reutiliza Postgres (autovacuum); el archivo no se achica. Un `VACUUM FULL` / `pg_repack` para devolver los ~1,2 GB al disco es una decisión aparte (bloquea la tabla y escribe la tabla entera).
+- `ops_health_summary()` (OPS-32) mira las últimas 5000 corridas por `runid`: con 14 días (~175k) siempre están.
+
+Chequeo: `select runid, start_time from cron.job_run_details order by runid limit 1;` tiene que dar menos de 15 días cuando termine el backlog.
+
 ## 10. Performance budgets
 
 | Métrica | Budget | Alerta si |

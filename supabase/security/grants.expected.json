@@ -5391,6 +5391,13 @@
       "sig": "create_sale(p_items jsonb, p_payments jsonb, p_discount_total numeric, p_customer_id uuid, p_notes text, p_extras jsonb, p_table_order_id uuid, p_delivery_order_id uuid, p_promo_discount numeric, p_promo_id uuid, p_promo_name text, p_coupon_id uuid, p_cash_shift_id uuid, p_service jsonb, p_client_request_id uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=30s,lock_timeout=2s",
+      "secdef": true,
+      "sig": "cron_history_purge(p_keep interval, p_batch integer)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",

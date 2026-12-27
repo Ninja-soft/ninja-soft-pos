@@ -13,8 +13,13 @@
 //   * GET → pantalla neutra (por si alguien abre la URL). No confirma nada.
 //   * Siempre 200 para que Viumi no reintente en loop (el POS y el cron de
 //     cobros en espera son el respaldo).
+//   * SEC-29 (ADR-199): el webhookUrl de la orden lleva `&t=` (HMAC del
+//     intent, _shared/hookToken.ts). Sin token válido → 200 vacío sin
+//     re-consultar (nota `bad_token`). Más de 60 POST/min por IP (por isolate)
+//     → 200 vacío sin procesar ni registrar.
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, readJsonLimited } from "../_shared/requestGuard.ts";
+import { checkHookToken } from "../_shared/hookToken.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { parseWebhook, UUID_RE } from "../_shared/viumi.ts";
 import { INTENT_COLS, loadCredsScoped, syncIntent, type IntentRow } from "../_shared/viumi_server.ts";
@@ -22,8 +27,11 @@ import { intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { withWebhookLog } from "../_shared/webhookLog.ts";
 
 const ok = () => new Response("ok", { status: 200 });
+/** SEC-29: token inválido o ráfaga → 200 vacío (el proveedor no reintenta). */
+const empty = () => new Response(null, { status: 200 });
+const limiter = createIpLimiter(60, 60_000);
 
-Deno.serve(withWebhookLog("viumi", "viumi_webhook", async (req: Request, wh) => {
+const handler = withWebhookLog("viumi", "viumi_webhook", async (req: Request, wh) => {
   const reqUrl = new URL(req.url);
 
   if (req.method === "GET") return ok();
@@ -55,8 +63,16 @@ Deno.serve(withWebhookLog("viumi", "viumi_webhook", async (req: Request, wh) => 
       .eq("provider_key", "viumi")
       .maybeSingle();
     const row = data as IntentRow | null;
-    if (row) wh.tenant(row.tenant_id);
-    if (!row || row.status === "approved") return ok(); // idempotente
+    if (!row) return ok();
+    wh.tenant(row.tenant_id);
+    // SEC-29: sin token válido no se re-consulta a Viumi.
+    const tok = await checkHookToken(row.id, reqUrl.searchParams.get("t"), row.created_at);
+    if (tok === "bad_token") {
+      wh.note("bad_token");
+      return empty();
+    }
+    if (tok === "legacy") wh.note("legacy_no_token");
+    if (row.status === "approved") return ok(); // idempotente
     // La orden del cuerpo tiene que ser la que creamos para este intent.
     if (!row.preference_id || row.preference_id !== hint.uuid) {
       wh.fail("orden distinta a la del cobro");
@@ -84,4 +100,10 @@ Deno.serve(withWebhookLog("viumi", "viumi_webhook", async (req: Request, wh) => 
     wh.fail(e);
   }
   return ok();
-}));
+});
+
+// SEC-29: el límite por IP va antes del registro para que una ráfaga no
+// llene webhook_events.
+Deno.serve((req: Request) =>
+  req.method === "POST" && !limiter.hit(clientIp(req)) ? empty() : handler(req)
+);

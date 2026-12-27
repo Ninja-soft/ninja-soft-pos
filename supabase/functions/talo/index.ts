@@ -54,6 +54,7 @@ import {
   type IntentRow,
 } from "../_shared/talo_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-29
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
@@ -159,7 +160,7 @@ Deno.serve(async (req: Request) => {
     const created = await clientFor(creds, env).createPayment({
       amount,
       externalId: intentId,
-      webhookUrl: `${hooksBase()}/talo?intent=${intentId}`,
+      webhookUrl: await withHookToken(`${hooksBase()}/talo?intent=${intentId}`, intentId),
       redirectUrl: `${appUrl}/pagar/listo?estado=ok&medio=talo`,
       motive,
     });

@@ -50,6 +50,7 @@ import {
   type IntentRow,
 } from "../_shared/ualabis_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
+import { withHookToken } from "../_shared/hookToken.ts"; // SEC-29
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
@@ -173,7 +174,7 @@ Deno.serve(async (req: Request) => {
       // sirven HTML como texto plano (se veía el código de la página).
       callbackSuccess: `${appUrl}/pagar/listo?estado=ok&medio=ualabis${brandQs}`,
       callbackFail: `${appUrl}/pagar/listo?estado=error&medio=ualabis${brandQs}`,
-      notificationUrl: `${hooks}?intent=${intentId}`,
+      notificationUrl: await withHookToken(`${hooks}?intent=${intentId}`, intentId),
       externalReference: intentId,
     };
 
@@ -291,7 +292,7 @@ Deno.serve(async (req: Request) => {
     const r = await clientFor(creds, envOfIntent(row)).refund(
       row.preference_id,
       amount,
-      `${hooksBase()}/ualabis?refund=${refundId}`,
+      await withHookToken(`${hooksBase()}/ualabis?refund=${refundId}`, refundId),
     );
     const c = classifyRefundResponse(r.httpStatus, r.body);
     await admin

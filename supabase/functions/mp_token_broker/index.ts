@@ -27,7 +27,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { tenantMpCredential } from "../_shared/mpAuth.ts";
 import { loadProviderSecret } from "../_shared/paymentSecrets.ts";
-import { clientIp as limiterIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS } from "../_shared/requestGuard.ts";
+import { clientIp as limiterIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, trustedClientIp } from "../_shared/requestGuard.ts";
 import {
   BROKER_LOCK_SECONDS,
   BROKER_MAX_FAILED_ATTEMPTS,
@@ -62,10 +62,10 @@ async function sha256Hex(s: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// SEC-51 (ADR-216): la IP de la allowlist sale de cf-connecting-ip, nunca del
+// x-forwarded-for que manda quien llama.
 function clientIp(req: Request): string | null {
-  const xff = req.headers.get("x-forwarded-for");
-  const first = xff?.split(",")[0]?.trim();
-  return first || req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || null;
+  return trustedClientIp(req.headers);
 }
 
 Deno.serve(async (req: Request) => {

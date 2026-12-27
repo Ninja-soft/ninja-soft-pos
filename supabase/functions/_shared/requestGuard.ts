@@ -58,11 +58,23 @@ export async function readJsonLimited<T = any>(req: Request, maxBytes = DEFAULT_
   return JSON.parse(await readTextLimited(req, maxBytes)) as T;
 }
 
-/** IP del cliente según el proxy de Supabase (primer x-forwarded-for). */
+/**
+ * IP del cliente según Cloudflare (SEC-51, ADR-216): `cf-connecting-ip`, que el
+ * gateway de Supabase fija con la IP que abrió la conexión (un solo valor).
+ * Nunca `x-forwarded-for` ni `x-real-ip`: el primero llega a la Edge tal cual lo
+ * mandó quien llama y del segundo no hay garantía documentada.
+ */
+export function trustedClientIp(headers: Headers): string | null {
+  const v = headers.get("cf-connecting-ip")?.trim();
+  return v && v.length <= 64 && !v.includes(",") ? v : null;
+}
+
+/** Clave de `clientIp` sin cabecera confiable; los limitadores no la cuentan. */
+export const UNKNOWN_IP = "unknown";
+
+/** IP del cliente para límites y hashes; `UNKNOWN_IP` si no hay cabecera confiable. */
 export function clientIp(req: Request): string {
-  const xff = req.headers.get("x-forwarded-for") ?? "";
-  const first = xff.split(",")[0]?.trim();
-  return first || req.headers.get("x-real-ip")?.trim() || "unknown";
+  return trustedClientIp(req.headers) ?? UNKNOWN_IP;
 }
 
 export interface IpLimiter {
@@ -74,6 +86,9 @@ export function createIpLimiter(limit: number, windowMs: number, maxKeys = 5_000
   const hits = new Map<string, { start: number; count: number }>();
   return {
     hit(key, nowMs = Date.now()) {
+      // SEC-51: sin IP confiable no hay tope por IP (un bucket compartido por
+      // todos frenaría webhooks legítimos); quedan los límites por clave/token.
+      if (key === UNKNOWN_IP) return true;
       const cur = hits.get(key);
       if (!cur || nowMs - cur.start >= windowMs) {
         // Tope de memoria: si se llena, se descartan las ventanas vencidas y,

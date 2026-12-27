@@ -211,6 +211,35 @@ describe.skipIf(!enabled)("H10 · pedidos desde el catálogo público (anon + RL
     expect((st2.data as { dispatch: { status: string } }).dispatch.status).toBe("entregado");
   });
 
+  // SEC-51 (ADR-216): el tope por IP usa cf-connecting-ip (lo fija Cloudflare);
+  // un x-forwarded-for falsificado adelante no cambia el bucket. Se llena el
+  // bucket de una IP con 5 intentos sembrados (hash = sha256(ip:negocio)) y el
+  // pedido de 50 unidades sólo puede fallar por rate_limited o por stock.
+  it("SEC-51: x-forwarded-for falsificado no esquiva el tope por IP", async () => {
+    const { createHash } = await import("node:crypto");
+    const ip = `198.51.100.${1 + Math.floor(Math.random() * 250)}`;
+    const ipHash = createHash("sha256").update(`${ip}:${ctx.tenant}`).digest("hex");
+    const seed = await ctx.admin
+      .from("catalog_order_attempts" as never)
+      .insert(Array.from({ length: 5 }, () => ({ tenant_id: ctx.tenant, ip_hash: ipHash })) as never);
+    expect(seed.error).toBeNull();
+    const as = (headers: Record<string, string>) =>
+      createClient(URL_!, ANON!, { auth: { persistSession: false }, global: { headers } });
+    const place = (c: SupabaseClient) =>
+      rpc(c, "public_catalog_order_create", { p_slug: ctx.slug, p_order: order(50) });
+
+    for (const spoof of ["1.2.3.4", "10.0.0.1, 8.8.8.8", `${ip}x`]) {
+      const r = await place(as({ "cf-connecting-ip": ip, "x-forwarded-for": `${spoof}, ${ip}` }));
+      expect(r.error?.message, spoof).toMatch(/rate_limited/);
+    }
+    // Otra IP real: pasa el tope (y frena en el stock).
+    const other = await place(as({ "cf-connecting-ip": "198.51.100.251", "x-forwarded-for": ip }));
+    expect(other.error?.message).toMatch(/insufficient_available_stock/);
+    // Sin cf-connecting-ip, el x-forwarded-for no se usa: sin tope por IP.
+    const noCf = await place(as({ "x-forwarded-for": ip }));
+    expect(noCf.error?.message).toMatch(/insufficient_available_stock/);
+  });
+
   it("seguridad: stock del servidor, aislamiento, honeypot y feature", async () => {
     const over = await rpc(ctx.anon, "public_catalog_order_create", { p_slug: ctx.slug, p_order: order(50) });
     expect(over.error?.message).toMatch(/insufficient_available_stock/);

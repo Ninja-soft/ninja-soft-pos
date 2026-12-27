@@ -85,5 +85,6 @@ describe("registro de Edges públicas · contenido", () => {
     if (f.auth.includes("state")) expect(has(/_oauth_states/), "state").toBe(true);
     if (f.auth.includes("api_key")) expect(has(/SHA-256/), "api_key").toBe(true);
     if (f.auth.includes("static_token")) expect(has(/safeEqual\(/), "static_token").toBe(true);
+    if (f.auth.includes("url_token")) expect(has(/await checkHookToken\(/), "url_token").toBe(true);
   });
 });

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Token HMAC en las URLs de notificación de Ualá Bis, Talo y Viumi (SEC-29 · ADR-199).** Sus webhooks no vienen firmados y cada POST anónimo con un `?intent=` válido disparaba una consulta saliente con la credencial del comercio. Ahora `ualabis`, `talo` y `viumi` agregan `&t=` (HMAC-SHA256 del intent, o de la devolución en Ualá, truncado a 22 caracteres; `_shared/hookToken.ts`) a la URL de notificación, y `ualabis_webhook`, `talo_webhook` y `viumi_webhook` sólo re-consultan si el token verifica: si falta o es falso responden 200 vacío y anotan `bad_token` en `webhook_events`. Transición: los cobros creados antes de `HOOK_TOKEN_SINCE` (2026-12-27T12:00Z) se aceptan sin `t` (quitar la excepción a los 7 días). Secreto: `HOOK_URL_SECRET` opcional; si no está se deriva de la service role key con HKDF (sin secret nuevo obligatorio). Los tres webhooks suman 60 POST/min por IP (200 vacío, sin registrar). Tests `tests/unit/hookToken.test.ts`. Sin migración. Redeploy: `ualabis`, `talo`, `viumi`, `ualabis_webhook`, `talo_webhook`, `viumi_webhook` (los webhooks con `--no-verify-jwt`).
+
 ---
 
 ## [0.2.1] - 2026-12-26

@@ -22,6 +22,7 @@
 | `static_token` | Header con un secreto fijo compartido con el proveedor. |
 | `app_id` | `application_id` de la app más una cuenta conectada. Sin firma. |
 | `rate_limit_email` | Límite por email guardado en la base. |
+| `url_token` | Token HMAC del recurso (intent o devolución) en la query de la URL de notificación que arma NinjaSoft al crear el cobro (`&t=`, `_shared/hookToken.ts`, SEC-29). Sin token válido el webhook no re-consulta al proveedor. |
 
 En la columna "Cuerpo", "sí" significa que la Edge lee el cuerpo con `readJsonLimited` / `readTextLimited` (64 KB por defecto). En la columna "Límite IP", "sí" significa que usa `createIpLimiter`: es best-effort, por isolate (ADR-098).
 
@@ -50,9 +51,9 @@ En la columna "Cuerpo", "sí" significa que la Edge lee el cuerpo con `readJsonL
 | `payway_checkout` | página pública `/pagar/[intent]` | link_token (uuid del intent; el PAN va del navegador a Payway) | sí | sí (120/min) | `mp_payment_id` guardado; 409 mientras hay un pago en revisión | cobro; intent `approved` / `rejected` | card testing con el link, igual que Getnet | — |
 | `payway_webhook` | Payway (legado) | reconsulta (`?i=<12 hex>` contra intents pendientes de 48 h; apikey privada; monto exacto + `site_transaction_id`) | sí | no | `eq pending` | estado del intent | con más de 200 pendientes en 48 h el prefijo puede no encontrarse (funcional, no de seguridad) | SEC-32 |
 | `send_password_recovery` | login (sin sesión) | rate_limit_email (3 por email cada 15 min) | sí | sí (10 cada 10 min) | — | `system_emails` | **el `origin` del link sale del cuerpo y la allowlist acepta `https://ninja-soft-pos-<cualquier>.vercel.app` y `http://localhost:<puerto>`**: si un tercero registra ese subdominio en Vercel, el email legítimo lleva un `token_hash` válido a su sitio | sin tarea (proponer, prioridad alta) |
-| `talo_webhook` | Talo (sin firma) | reconsulta (`paymentId` = el guardado; SUCCESS / OVERPAID + `external_id` + precio) | sí | no | updates condicionales | estado del intent, monto recibido, devoluciones | sin firma; cada aviso dispara token + consulta saliente | SEC-29, SEC-32 |
-| `ualabis_webhook` | Ualá Bis (sin firma), `?intent=` / `?refund=` | reconsulta (uuid de la orden = el del intent; PROCESSED / APPROVED + `external_reference` + monto en pesos) | sí | no | updates condicionales | intent, `ualabis_refunds`, `audit_logs` | sin firma; consulta saliente por aviso | SEC-29, SEC-32 |
-| `viumi_webhook` | Viumi (sin firma), `?intent=<uuid>` | reconsulta (uuid de la orden = el del intent; aprobado + centavos exactos) | sí | no | corta si está `approved`; updates condicionales | estado del intent | sin firma; consulta saliente por aviso | SEC-29, SEC-32 |
+| `talo_webhook` | Talo (sin firma), `?intent=&t=` | url_token + reconsulta (`paymentId` = el guardado; SUCCESS / OVERPAID + `external_id` + precio) | sí | sí (60/min, sólo POST) | updates condicionales | estado del intent, monto recibido, devoluciones | sin firma del proveedor; quien conozca la URL completa (Talo) puede disparar la consulta saliente; hasta `HOOK_TOKEN_SINCE` + 7 días se aceptan intents viejos sin `t` | SEC-32 |
+| `ualabis_webhook` | Ualá Bis (sin firma), `?intent=&t=` / `?refund=&t=` | url_token + reconsulta (uuid de la orden = el del intent; PROCESSED / APPROVED + `external_reference` + monto en pesos) | sí | sí (60/min, sólo POST) | updates condicionales | intent, `ualabis_refunds`, `audit_logs` | sin firma del proveedor; quien conozca la URL completa puede disparar la consulta saliente; transición sin `t` para recursos viejos | SEC-32 |
+| `viumi_webhook` | Viumi (sin firma), `?intent=<uuid>&t=` | url_token + reconsulta (uuid de la orden = el del intent; aprobado + centavos exactos) | sí | sí (60/min, sólo POST) | corta si está `approved`; updates condicionales | estado del intent | sin firma del proveedor; quien conozca la URL completa puede disparar la consulta saliente; transición sin `t` para intents viejos | SEC-32 |
 
 ### Diferencias con lo que decía la tarjeta
 
@@ -122,6 +123,7 @@ La lógica de estas Edges vive sólo en su `index.ts` y no tiene parser en `_sha
 4. **Webhooks sin firma (Talo, Ualá Bis, Viumi, GO Cuotas, Getnet, Mobbex, Nave, Payway, Directo, Clover con token estático)** (media).
    - No pueden acreditar con un cuerpo falso (re-consulta), pero cada aviso dispara una consulta saliente con la credencial del negocio (y un token, en Talo). Sin límite por IP, se puede amplificar contra la API del proveedor y gastar su rate limit.
    - Remediación: SEC-29 (token HMAC en la URL de Ualá / Talo / Viumi) y SEC-32 (límite por IP).
+   - **SEC-29 resuelto (ADR-199)** para Ualá Bis, Talo y Viumi: `t` = HMAC del intent (o de la devolución en Ualá) en la URL de notificación; sin `t` válido → 200 vacío sin re-consultar (nota `bad_token` en `webhook_events`), y 60 POST/min por IP (por isolate) antes del registro. Los demás de la lista siguen pendientes (SEC-32).
 5. **MP `x-signature` en `report`** (media-baja). La firma inválida sólo se anota hasta pasar a `enforce` (SEC-60). Mientras tanto la defensa es la re-consulta. `mp_billing_webhook` exige firma sólo con el secreto cargado.
 6. **`catalog_purchase_webhook`** (baja).
    - Sin firma y con el `payment_id` del cuerpo directo en el path de `api.mercadopago.com/v1/payments/…` con el token de la plataforma. Un `../` puede apuntar a otro GET de MP. La respuesta no se devuelve y se exige `external_reference` = intent.

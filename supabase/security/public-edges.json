@@ -1,6 +1,6 @@
 {
-  "_doc": "Edge Functions públicas (verify_jwt = false) y cómo se defiende cada una (SEC-28). Tiene que coincidir con PUBLIC_FUNCTIONS de scripts/deploy-check.mjs y con supabase/config.toml: tests/unit/publicEdgesRegistry.test.ts falla si falta una o sobra otra. Detalle por Edge en docs/security-reviews/2026-11-edges-publicas.md. auth: hmac = firma verificada con un secreto; reconsulta = el cuerpo es sólo una pista y se re-lee el recurso en el proveedor con la credencial del negocio o de la plataforma; state = state de OAuth de un solo uso; api_key = clave propia (hash SHA-256); link_token = el uuid del cobro del link público es la credencial; static_token = header con un secreto fijo compartido; app_id = application_id de la app + cuenta conectada (sin firma); rate_limit_email = límite por email en la base. ipLimit = createIpLimiter en la Edge. bodyLimit = readJsonLimited / readTextLimited (en la Edge o en su handler de _shared). unitTest = test unitario con cuerpos maliciosos (null = la lógica vive sólo en index.ts).",
-  "authKinds": ["hmac", "reconsulta", "state", "api_key", "link_token", "static_token", "app_id", "rate_limit_email"],
+  "_doc": "Edge Functions públicas (verify_jwt = false) y cómo se defiende cada una (SEC-28). Tiene que coincidir con PUBLIC_FUNCTIONS de scripts/deploy-check.mjs y con supabase/config.toml: tests/unit/publicEdgesRegistry.test.ts falla si falta una o sobra otra. Detalle por Edge en docs/security-reviews/2026-11-edges-publicas.md. auth: hmac = firma verificada con un secreto; reconsulta = el cuerpo es sólo una pista y se re-lee el recurso en el proveedor con la credencial del negocio o de la plataforma; state = state de OAuth de un solo uso; api_key = clave propia (hash SHA-256); link_token = el uuid del cobro del link público es la credencial; static_token = header con un secreto fijo compartido; app_id = application_id de la app + cuenta conectada (sin firma); rate_limit_email = límite por email en la base; url_token = token HMAC por recurso en la query de la URL de notificación (SEC-29, _shared/hookToken.ts). ipLimit = createIpLimiter en la Edge. bodyLimit = readJsonLimited / readTextLimited (en la Edge o en su handler de _shared). unitTest = test unitario con cuerpos maliciosos (null = la lógica vive sólo en index.ts).",
+  "authKinds": ["hmac", "reconsulta", "state", "api_key", "link_token", "static_token", "app_id", "rate_limit_email", "url_token"],
   "functions": [
     {
       "name": "catalog_purchase_webhook",
@@ -193,30 +193,30 @@
     },
     {
       "name": "talo_webhook",
-      "auth": ["reconsulta"],
-      "ipLimit": false,
+      "auth": ["url_token", "reconsulta"],
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-29", "SEC-32"],
-      "notes": "Talo (sin firma; X-Talo-Signature está 'próximamente'). paymentId del cuerpo = el guardado en el intent; re-consulta GET /payments/{id}; SUCCESS u OVERPAID + external_id + precio del intent."
+      "tasks": ["SEC-32"],
+      "notes": "Talo (sin firma; X-Talo-Signature está 'próximamente'). SEC-29: ?intent=&t= (HMAC del intent); sin t válido → 200 vacío sin re-consultar (bad_token; intents previos a HOOK_TOKEN_SINCE sin t se aceptan). 60 POST/min por IP. paymentId del cuerpo = el guardado en el intent; re-consulta GET /payments/{id}; SUCCESS u OVERPAID + external_id + precio del intent."
     },
     {
       "name": "ualabis_webhook",
-      "auth": ["reconsulta"],
-      "ipLimit": false,
+      "auth": ["url_token", "reconsulta"],
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-29", "SEC-32"],
-      "notes": "Ualá Bis (sin firma), ?intent= o ?refund=. uuid de la orden = el del intent; re-consulta GET /orders/{uuid}; PROCESSED/APPROVED + external_reference + monto en pesos."
+      "tasks": ["SEC-32"],
+      "notes": "Ualá Bis (sin firma), ?intent= o ?refund= con &t= (SEC-29: HMAC del intent o de la devolución; sin t válido → 200 vacío sin re-consultar, bad_token; recursos previos a HOOK_TOKEN_SINCE sin t se aceptan). 60 POST/min por IP. uuid de la orden = el del intent; re-consulta GET /orders/{uuid}; PROCESSED/APPROVED + external_reference + monto en pesos."
     },
     {
       "name": "viumi_webhook",
-      "auth": ["reconsulta"],
-      "ipLimit": false,
+      "auth": ["url_token", "reconsulta"],
+      "ipLimit": true,
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
-      "tasks": ["SEC-29", "SEC-32"],
-      "notes": "Viumi (sin firma documentada), ?intent=<uuid>. uuid de la orden = el del intent; re-consulta GET /api/v2/orders/{uuid}; pago aprobado + monto exacto en centavos."
+      "tasks": ["SEC-32"],
+      "notes": "Viumi (sin firma documentada), ?intent=<uuid>&t= (SEC-29: HMAC del intent; sin t válido → 200 vacío sin re-consultar, bad_token; intents previos a HOOK_TOKEN_SINCE sin t se aceptan). 60 POST/min por IP. uuid de la orden = el del intent; re-consulta GET /api/v2/orders/{uuid}; pago aprobado + monto exacto en centavos."
     }
   ]
 }

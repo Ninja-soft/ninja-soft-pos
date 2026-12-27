@@ -54,6 +54,7 @@ export const SKIP_SCHEMAS = ["pg_catalog", "information_schema", "pg_toast", "cr
 export const EXPECTED_RESTORE_ERRORS = [
   /ERROR: {2}can only create extension in database postgres[\s\S]*pg_cron/,
   /ERROR: {2}schema "cron" does not exist/,
+  /ERROR: {2}extension "pg_cron" does not exist/,
 ];
 
 /** Separa los errores de pg_restore en esperados e inesperados. */

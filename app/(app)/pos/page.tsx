@@ -233,7 +233,7 @@ const PendingChargesPanel = dynamic(
 );
 
 function preloadPosModals() {
-  for (const load of [
+  const loads = [
     loadPosModals,
     loadCheckout,
     loadCheckoutItems,
@@ -251,9 +251,12 @@ function preloadPosModals() {
     loadPausedDialogs,
     loadPausedPanel,
     loadShortcutsHelp,
-  ]) {
-    void load().catch(() => {});
-  }
+  ];
+  // PRD-67: marca en <html> cuando terminó la precarga (data-pos-preload),
+  // así se puede saber que el POS ya está listo para cobrar sin conexión.
+  void Promise.allSettled(loads.map((load) => load())).then(() => {
+    document.documentElement.dataset.posPreload = "ready";
+  });
 }
 
 type PendingProduct = {

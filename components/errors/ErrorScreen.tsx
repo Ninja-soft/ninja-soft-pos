@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, RefreshCw, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { buildReport, humanError, isOfflineChunkError, reportClientError } from "@/lib/errors/clientError";
@@ -24,10 +24,27 @@ export function ErrorScreen({
   homeLabel?: string;
   className?: string;
 }) {
-  // PRD-67: sin conexión, un chunk que no carga no es un deploy nuevo.
-  const online = typeof navigator === "undefined" ? undefined : navigator.onLine;
-  const info = humanError(error, { online });
-  const offlineChunk = isOfflineChunkError(error, { online });
+  // PRD-67: sin conexión, un chunk que no carga no es un deploy nuevo. El
+  // estado de red se lee en un efecto (sin desfasar la hidratación) y sigue
+  // los eventos online/offline.
+  const [online, setOnline] = useState<boolean | undefined>(undefined);
+  useEffect(() => {
+    const sync = () => setOnline(navigator.onLine);
+    sync();
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
+  // Una vez detectado offline, el aviso se mantiene aunque vuelva la red: el
+  // chunk fallido sigue sin cargar hasta recargar.
+  const [offlineChunk, setOfflineChunk] = useState(false);
+  useEffect(() => {
+    if (isOfflineChunkError(error, { online })) setOfflineChunk(true);
+  }, [error, online]);
+  const info = humanError(error, { online: offlineChunk ? false : online });
 
   useEffect(() => {
     reportClientError(
@@ -58,10 +75,10 @@ export function ErrorScreen({
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
         {offlineChunk ? (
-          // El chunk fallido queda cacheado por React.lazy: con conexión de
-          // vuelta hace falta recargar; sin conexión, recargar dejaría sin pantalla.
-          <Button onClick={() => (navigator.onLine || !reset ? window.location.reload() : reset())}>
-            Probar de nuevo
+          // El chunk fallido queda cacheado por React.lazy: hace falta recargar,
+          // pero recién con conexión (sin red, recargar deja sin pantalla).
+          <Button onClick={() => window.location.reload()} disabled={online !== true}>
+            {online === true ? "Probar de nuevo" : "Esperando conexión"}
           </Button>
         ) : info.kind === "update" || !reset ? (
           <Button onClick={() => window.location.reload()}>Recargar</Button>

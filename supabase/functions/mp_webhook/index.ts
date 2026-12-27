@@ -27,9 +27,18 @@ import { intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { disputesEnabled, fetchChargeback, fetchClaim, fetchPayment, saveDisputes } from "../_shared/disputesSync.ts";
 import { handleMpWebhook, type WebhookDb } from "../_shared/mpWebhookHandlers.ts";
 import { withWebhookLog } from "../_shared/webhookLog.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE } from "../_shared/requestGuard.ts";
 
-Deno.serve(withWebhookLog("mercadopago", "mp_webhook", (req: Request, wh) =>
-  handleMpWebhook(req, wh, {
+// SEC-32 (ADR-200): límite por IP (en memoria por isolate). Al pasarse
+// responde 200 sin procesar (que el proveedor no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
+
+Deno.serve(withWebhookLog("mercadopago", "mp_webhook", (req: Request, wh) => {
+  if (!limiter.hit(clientIp(req))) {
+    wh.note(IP_RATE_LIMITED_NOTE);
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+  return handleMpWebhook(req, wh, {
     db: () => {
       const url = Deno.env.get("SUPABASE_URL")!;
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -46,4 +55,5 @@ Deno.serve(withWebhookLog("mercadopago", "mp_webhook", (req: Request, wh) =>
       save: saveDisputes,
     },
     log: { error: (message, data) => console.error(message, data) },
-  })));
+  });
+}));

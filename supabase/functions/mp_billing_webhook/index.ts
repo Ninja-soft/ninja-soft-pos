@@ -59,7 +59,7 @@
 // acreditar un cobro se recalcula el monto del próximo débito (vuelve al
 // normal si este cobró un ajuste, H2).
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
 import { withWebhookLog } from "../_shared/webhookLog.ts";
 import { verifyMpSignature } from "../_shared/mpSignature.ts";
 import { authorizedPaymentKey } from "../_shared/billing/mpAmount.ts";
@@ -120,12 +120,21 @@ type AuthorizedPayment = {
   payment?: { id?: string | number; status?: string; status_detail?: string } | null;
 };
 
+// SEC-32 (ADR-200): límite por IP (en memoria por isolate). Al pasarse
+// responde 200 sin procesar (que MP no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
+
 Deno.serve(withWebhookLog("mercadopago_billing", "mp_billing_webhook", async (req: Request, wh) => {
   const ok = () =>
     new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
+
+  if (!limiter.hit(clientIp(req))) {
+    wh.note(IP_RATE_LIMITED_NOTE);
+    return ok();
+  }
 
   try {
     const url = Deno.env.get("SUPABASE_URL")!;

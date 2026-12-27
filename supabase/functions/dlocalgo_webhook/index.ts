@@ -18,7 +18,7 @@
 //   * Siempre 200: dLocal Go reintenta cada 10 min hasta 30 días ante otro
 //     código; el POS y el cron de cobros en espera son el respaldo.
 // =============================================================================
-import { readTextLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readTextLimited } from "../_shared/requestGuard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { mapRefundStatus, parseNotification, UUID_RE, verifySignature } from "../_shared/dlocalgo.ts";
 import {
@@ -34,11 +34,19 @@ import { withWebhookLog } from "../_shared/webhookLog.ts";
 
 const ok = () => new Response("ok", { status: 200 });
 
+// SEC-32 (ADR-200): límite por IP (en memoria por isolate). Al pasarse
+// responde 200 sin procesar (que dLocal Go no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
+
 Deno.serve(withWebhookLog("dlocalgo", "dlocalgo_webhook", async (req: Request, wh) => {
   const reqUrl = new URL(req.url);
 
   if (req.method === "GET") return ok();
   if (req.method !== "POST") return new Response("method_not_allowed", { status: 405 });
+  if (!limiter.hit(clientIp(req))) {
+    wh.note(IP_RATE_LIMITED_NOTE);
+    return ok();
+  }
 
   try {
     const intentParam = reqUrl.searchParams.get("intent") ?? "";

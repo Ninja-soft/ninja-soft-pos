@@ -1,6 +1,6 @@
 # 39 · Sincronización del catálogo Tiendita con el scraper (Railway)
 
-> ADR-107 (sync con el feed), ADR-109 (catálogo maestro por EAN + ofertas por tienda y vendedor), ADR-113 (agenda editable, pausa y cancelación) y ADR-118 (productos sin EAN, cierre por lotes y conteos guardados). Reemplaza la carga por Excel (`scripts/import_catalog.cjs`), que queda como plan B en el panel interno ("Importar Excel manualmente").
+> ADR-107 (sync con el feed), ADR-109 (catálogo maestro por EAN + ofertas por tienda y vendedor), ADR-113 (agenda editable, pausa y cancelación), ADR-118 (productos sin EAN, cierre por lotes y conteos guardados) y ADR-201 (OPS-57: sin reescribir lo igual, freno por salud y ventana horaria). Reemplaza la carga por Excel (`scripts/import_catalog.cjs`), que queda como plan B en el panel interno ("Importar Excel manualmente").
 
 ## Modelo (ADR-109)
 
@@ -23,6 +23,26 @@
    - `catalog_sync_finalize`: aviso "+N productos nuevos" a los negocios que lo compraron, con el conteo guardado, y estado.
    El avance queda en la corrida (`stores.<TIENDA>.cursor`, `closing`): si se acaba la tanda, la siguiente sigue desde ahí. Un lote que falla se reintenta; a los 3 fallos seguidos esa tienda o catálogo queda con error y la corrida termina **"Con errores"** (`partial`), nunca "OK".
 6. La primera corrida (también la primera después de ADR-109) es completa. Las siguientes son **incrementales**: piden sólo los productos con alguna publicación cambiada desde el inicio de la última corrida OK (menos 1 h de margen por reloj).
+
+## Freno de escrituras (OPS-57 · ADR-201)
+
+Después del incidente del 2026-12-26 (una completa agotó el Disk IO budget de la base y dejó ~8 h de 503):
+
+- **No se escribe lo que no cambió.** Una oferta igual no genera escritura (antes cada oferta recibida se reescribía por `feed_seen_at`/`last_seen_at`). En una **completa** cada oferta se toca una sola vez por corrida para marcarla vista (`feed_seen_at`, lo usa el cierre para los faltantes). `last_seen_at` de una oferta igual se refresca en la próxima completa. La RPC devuelve `filas_escritas`.
+- **Lotes y ritmo** (fila única `catalog_sync_config`, se cambia por SQL, sin deploy):
+
+  | Columna | Defecto | Qué hace |
+  |---|---|---|
+  | `batch_rows` | 500 | filas por llamada al upsert (cada producto = 1 + sus ofertas; máx. 50 productos). El cierre usa `batch_rows × 10` ofertas por lote (1.000–20.000). |
+  | `batch_pause_ms` | 2000 | pausa entre lotes (lectura y cierre). |
+  | `max_rows_per_invocation` | 10000 | filas escritas de verdad por invocación (~1 por minuto); al llegar, la tanda termina y sigue el minuto siguiente. |
+  | `slow_batch_seconds` | 20 | un lote más lento, o con timeout / 503 / error de conexión, **auto-pausa** la corrida. |
+  | `full_window_enabled` | true | las completas **automáticas** sólo avanzan en la ventana. |
+  | `full_window_start` / `full_window_end` | 2 / 7 | ventana en hora Argentina (inicio inclusive, fin exclusivo; si fin < inicio cruza la medianoche; iguales = todo el día). |
+
+- **Auto-pausa por salud:** la corrida queda pausada con `pause_reason = 'health'`, el motivo en `last_error` (se ve en el panel) y `catalog_sync_auto_paused` en `audit_logs`. **No se reanuda sola**: el staff la reanuda desde el panel cuando la base esté bien.
+- **Ventana:** fuera de la ventana, una completa automática queda pausada con `pause_reason = 'window'` (no vence por el timeout de 12 h) y `catalog_sync_tick` la reanuda sola al abrir la ventana. Las corridas manuales, las incrementales y las que el staff reanudó a mano (`pause_reason = 'staff_resume'`) no esperan.
+- Nunca se arranca un lote con menos de 30 s de lease por delante: no hay dos invocaciones escribiendo a la vez.
 
 ## Panel interno (Catálogos)
 
@@ -91,6 +111,41 @@ Los logos de las tiendas se muestran siempre sobre una baldosa blanca (`componen
 - **El scraper está caído varios días**: usar "Importar Excel manualmente" en el panel (script `scripts/import_catalog.cjs`).
 - Una corrida abierta más de 12 h (desde que arrancó o se reanudó) se cierra sola como error al abrir la siguiente. Las pausadas no vencen solas: si una queda pausada, las automáticas se saltean (el panel lo avisa en la agenda) hasta reanudarla o cancelarla.
 - **No sale la automática**: revisá en el panel que la agenda esté activa y la próxima ejecución; en la base, `select * from cron.job where jobname = 'catalog-sync-continue'` tiene que llamar a `catalog_sync_tick()`, y `catalog_sync_config.last_check_at` tiene que moverse cada minuto.
+
+## Relanzar después del incidente de Disk IO (OPS-57)
+
+Estado de partida: la corrida del 2026-12-26 está **pausada** (`paused_at`) en `catalog_sync_runs` y el secret `CATALOG_FEED_URL` está quitado (la Edge responde `feed_not_configured`).
+
+1. **Aplicar la migración** `20270131200000_ops57_catalog_sync_throttle.sql` (unos segundos; sólo metadatos y funciones, con `lock_timeout` de 5 s: si falla por lock, reintentar). Mejor en horario de poco uso.
+2. **Deployar la Edge**: `supabase functions deploy catalog_sync` (después de la migración).
+3. **Revisar la configuración** (opcional, valores conservadores por defecto):
+
+   ```sql
+   select batch_rows, batch_pause_ms, max_rows_per_invocation, slow_batch_seconds,
+          full_window_enabled, full_window_start, full_window_end
+     from catalog_sync_config;
+   -- Para la primera vuelta, más suave todavía:
+   update catalog_sync_config set max_rows_per_invocation = 5000, batch_pause_ms = 3000 where id;
+   ```
+
+4. **Restaurar el secret** (desde tu PC, no lo pegues en chats ni commits): `supabase secrets set CATALOG_FEED_URL=https://<tu-app>.up.railway.app`. `CATALOG_FEED_TOKEN` no se tocó.
+5. **Retomar la corrida pausada** desde el panel interno (**Reanudar**) en un horario tranquilo (de noche): sigue desde su cursor y, como ya escribió lo de las primeras 225k fichas, al reprocesar no las reescribe. Alternativa: **Cancelar** y dejar que la próxima incremental pida sólo los cambios (la completa queda para la ventana nocturna con `run_kind`/`full_every` en la agenda).
+6. **Vigilar** las primeras horas (ver abajo). Si se auto-pausa por salud, esperar a que el Disk IO se normalice, bajar `max_rows_per_invocation` o subir `batch_pause_ms`, y reanudar.
+7. **Por partes:** cada invocación escribe como mucho `max_rows_per_invocation` filas; para ir de a una noche, dejar la agenda en completa automática (respeta la ventana 02–07 h) o pausar a mano a la mañana y reanudar a la noche. Una completa con el freno por defecto puede llevar varias noches: es esperado.
+
+### Cómo vigilar el disco
+
+- **Dashboard de Supabase > Reports > Database**: *Disk IO % consumed* (budget de ráfaga) y *Disk throughput / IOPS*. Si el consumo sube de forma sostenida, pausar desde el panel (o esperar la auto-pausa).
+- **Ritmo real de la corrida** (sólo lectura):
+
+  ```sql
+  select id, status, paused_at, pause_reason, last_error, invocations, heartbeat_at,
+         nuevos, actualizados, ofertas_nuevas, ofertas_actualizadas, feed->>'recibidos' as recibidos
+    from catalog_sync_runs order by started_at desc limit 3;
+  ```
+
+- **Escrituras en las tablas** (comparar dos lecturas separadas unos minutos): `select relname, n_tup_upd, n_tup_hot_upd, n_tup_ins, n_dead_tup from pg_stat_user_tables where relname in ('catalog_items','catalog_offers');`. Con OPS-57 una incremental casi no mueve `n_tup_upd`; en una completa sube ~1 por oferta, una sola vez.
+- **Logs de la Edge** `catalog_sync`: `paused: "health"` / `paused: "window"` cuando frena.
 
 ## Después de ADR-118 (una sola vez)
 

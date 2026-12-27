@@ -4552,6 +4552,20 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "audit_anchor_canonical(p_date date, p_heads jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "audit_anchors_guard()"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": false,
@@ -4577,6 +4591,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "audit_chain_verify(p_tenant uuid, p_from_seq bigint, p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "audit_chain_verify_anchor(p_date date)"
     },
     {
       "anon": false,
@@ -14362,6 +14383,15 @@
       "columns": {},
       "kind": "r",
       "name": "arca_tickets",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "audit_anchors",
       "policies": 0,
       "rls": true
     },

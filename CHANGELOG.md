@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Ancla diaria de la cabeza de la cadena de auditoría fuera de la base (SEC-40 · ADR-207).** Cron `audit-anchor` (03:00 ART) llama a la Edge `audit_anchor` (`X-Cron-Secret`, `verify_jwt = true`): arma el JSON canónico de las cabezas de `audit_chain_heads` y su sha256, lo manda por email a operaciones (`platform_secrets.audit_anchor.email` o `AUDIT_ANCHOR_EMAIL`, JSON adjunto) y lo guarda en el bucket privado `audit-anchors` como `AAAA/MM/DD.json` sin sobrescribir. Una fila por día en `audit_anchors` (inmutable salvo `destinations`; un destino que falla no frena al otro y se reintenta en otra corrida del día) y `audit_logs` con actor de sistema. `audit_chain_verify_anchor(fecha)` (service_role o staff en `internal_scope()`) controla que cada cabeza anclada siga en la cadena (fila o lápida) con el mismo hash, que la cabeza no retroceda y que el digest de la fila cierre. Migración `20270201200000_sec40_audit_anchors.sql`. Tests `tests/unit/auditAnchor.test.ts` y `tests/integration/rls-audit-anchor.test.ts`. Deploy: migración + Edge `audit_anchor` + destinatario.
+
 ---
 
 ## [0.2.3] - 2026-12-27

@@ -41,6 +41,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270130100000_sec64_card_attempts.sql",
     sql: "revoke all on table public.card_payment_attempts from anon, authenticated;",
   },
+  // SEC-40 (ADR-207): anclas diarias de la cadena de auditoría; sólo service_role.
+  audit_anchors: {
+    migration: "20270201200000_sec40_audit_anchors.sql",
+    sql: "revoke all on table public.audit_anchors from anon, authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

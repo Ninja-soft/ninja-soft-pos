@@ -153,6 +153,13 @@ select n.nspname || '.' || c.relname
  where c.relkind in ('r', 'p')
    and n.nspname not in (${skipList})
    and n.nspname not like 'pg_temp%' and n.nspname not like 'pg_toast_temp%'
+   -- Tablas propias de una extensión (p. ej. net._http_response de pg_net):
+   -- pg_dump no copia sus filas salvo que la extensión las marque con
+   -- pg_extension_config_dump; son colas / caché, no datos del negocio.
+   and not exists (
+     select 1 from pg_depend d join pg_extension e on e.oid = d.refobjid
+      where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e'
+        and not (c.oid = any (coalesce(e.extconfig, '{}'::oid[]))))
  order by 1;
 `;
 
@@ -167,33 +174,36 @@ export function tableDigestSql(tables) {
       .map((t) => {
         const [schema, ...rest] = t.split(".");
         const rel = `${quoteIdent(schema)}.${quoteIdent(rest.join("."))}`;
-        return `select '${t.replace(/'/g, "''")}|' || count(*) || '|' || md5(coalesce(string_agg(x::text, E'\\n' order by x::text), '')) from ${rel} x`;
+        return `select '${t.replace(/'/g, "''")}|' || count(*) || '|' || md5(coalesce(string_agg(x::text, E'\\n' order by x::text collate "C"), '')) from ${rel} x`;
       })
       .join("\nunion all ") + ";\n"
   );
 }
 
+// search_path fijo: regclass, pg_get_*def y las vistas se imprimen calificados
+// igual en las dos bases, aunque difiera el search_path por base.
 const SCHEMA_SQL = `
-select 'functions|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d), ''))
+set search_path = pg_catalog;
+select 'functions|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
   from (select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
                || '|' || p.prosecdef || '|' || coalesce(p.proacl::text, '') || '|' || md5(pg_get_functiondef(p.oid)) d
           from pg_proc p join pg_namespace n on n.oid = p.pronamespace
          where n.nspname not in (${skipList}) and p.prokind in ('f', 'p')) s
 union all
-select 'policies|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d), ''))
+select 'policies|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
   from (select schemaname || '.' || tablename || '.' || policyname || '|' || permissive || '|' || roles::text || '|' || cmd
                || '|' || coalesce(qual, '') || '|' || coalesce(with_check, '') d
           from pg_policies where schemaname not in (${skipList})) s
 union all
-select 'triggers|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d), ''))
+select 'triggers|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
   from (select t.tgrelid::regclass::text || '.' || t.tgname || '|' || t.tgenabled::text || '|' || pg_get_triggerdef(t.oid) d
           from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
          where not t.tgisinternal and n.nspname not in (${skipList})) s
 union all
-select 'indexes|' || count(*) || '|' || md5(coalesce(string_agg(indexdef, E'\\n' order by indexdef), ''))
+select 'indexes|' || count(*) || '|' || md5(coalesce(string_agg(indexdef, E'\\n' order by indexdef collate "C"), ''))
   from pg_indexes where schemaname not in (${skipList})
 union all
-select 'constraints|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d), ''))
+select 'constraints|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
   from (select c.conrelid::regclass::text || '.' || c.conname || '|' || pg_get_constraintdef(c.oid) d
           from pg_constraint c join pg_namespace n on n.oid = c.connamespace
          where n.nspname not in (${skipList}) and c.conrelid <> 0) s
@@ -206,24 +216,36 @@ select 'rls_off_public|' || coalesce(string_agg(c.relname, ',' order by c.relnam
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
  where c.relkind in ('r', 'p') and n.nspname = 'public' and not c.relrowsecurity
 union all
-select 'table_grants|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d), ''))
+select 'table_grants|' || count(*) || '|' || md5(coalesce(string_agg(d, E'\\n' order by d collate "C"), ''))
   from (select grantee || '|' || table_schema || '.' || table_name || '|' || privilege_type d
           from information_schema.role_table_grants
          where table_schema not in (${skipList})
            and grantee in ('anon', 'authenticated', 'service_role', 'public')) s
 union all
-select 'views|' || count(*) || '|' || md5(coalesce(string_agg(schemaname || '.' || viewname || '|' || definition, E'\\n' order by viewname), ''))
+select 'views|' || count(*) || '|' || md5(coalesce(string_agg(schemaname || '.' || viewname || '|' || definition, E'\\n' order by schemaname collate "C", viewname collate "C"), ''))
   from pg_views where schemaname not in (${skipList})
 union all
 select 'extensions|' || coalesce(string_agg(extname || '@' || extversion, ',' order by extname), '')
   from pg_extension where extname <> 'pg_cron';
 `;
 
+// ALTER DATABASE … SET (pg_dump no los copia: van con la base, no con el dump).
+// Sólo los nombres: los valores pueden ser secretos.
+const DB_SETTINGS_SQL = (db) => `
+select coalesce(r.rolname, '(todos)') || '|' ||
+       (select string_agg(split_part(c, '=', 1), ',' order by c) from unnest(s.setconfig) c)
+  from pg_db_role_setting s
+  join pg_database d on d.oid = s.setdatabase
+  left join pg_roles r on r.oid = s.setrole
+ where d.datname = '${db}'
+ order by 1;
+`;
+
 const MIGRATIONS_SQL = `select version || ' ' || coalesce(name, '') from supabase_migrations.schema_migrations order by version;`;
 
 const AUDIT_SQL = `
 begin;
-select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+set local request.jwt.claims to '{"role":"service_role"}';
 select t.id || '|' || (v ->> 'ok') || '|checked=' || coalesce(v ->> 'checked', '') || '|last_seq=' || coalesce(v ->> 'last_seq', '')
        || '|head_seq=' || coalesce(v ->> 'head_seq', '') || '|unsealed=' || coalesce(v ->> 'unsealed', '')
        || '|issues=' || jsonb_array_length(coalesce(v -> 'issues', '[]'::jsonb))
@@ -238,7 +260,7 @@ const RLS_TABLES = ["tenants", "sales", "payments", "products", "customers", "ca
 function rlsAsSql(label, role, claims) {
   const counts = RLS_TABLES.map((t) => `select '${label}.${t}|' || count(*) from public.${t}`).join("\nunion all ");
   return `begin;
-select set_config('request.jwt.claims', '${claims.replace(/'/g, "''")}', true);
+set local request.jwt.claims to '${claims.replace(/'/g, "''")}';
 set local role ${role};
 ${counts};
 rollback;
@@ -262,7 +284,7 @@ function rlsProbe(db) {
   for (const t of RLS_TABLES) {
     const r = psql(
       db,
-      `begin;\nselect set_config('request.jwt.claims', '{"role":"anon"}', true);\nset local role anon;\nselect 'anon.${t}|' || count(*) from public.${t};\nrollback;\n`,
+      `begin;\nset local request.jwt.claims to '{"role":"anon"}';\nset local role anon;\nselect 'anon.${t}|' || count(*) from public.${t};\nrollback;\n`,
       { stop: false },
     );
     const got = parseRows(r.stdout).get(`anon.${t}`);
@@ -313,6 +335,7 @@ export function renderMarkdown(res) {
   L.push("| Chequeo | Resultado | Detalle |");
   L.push("|---|---|---|");
   for (const c of res.checks) L.push(`| ${c.name} | ${c.ok ? "OK" : "FALLA"} | ${String(c.detail).replace(/\|/g, "\\|").replace(/\n/g, " ")} |`);
+  for (const i of res.infos ?? []) L.push(`| ${i.name} | INFO | ${String(i.detail).replace(/\|/g, "\\|")} |`);
   L.push("");
   L.push("### Conteos de la doc (origen = restaurada)");
   L.push("");
@@ -347,6 +370,7 @@ async function main() {
   assertLocalDocker();
   CONTAINER = `supabase_db_${projectId()}`;
   const checks = [];
+  const infos = [];
   const check = (name, ok, detail, diffs) => {
     checks.push({ name, ok, detail, diffs });
     console.log(`[restore-drill] ${ok ? "OK   " : "FALLA"} ${name}: ${detail}`);
@@ -362,7 +386,11 @@ async function main() {
 
   // 2) Restore en una base nueva del mismo cluster
   const restore = timed(() => {
-    psql(SRC_DB, `create database ${DST_DB};`);
+    // Misma codificación y collation que la base de origen (template0).
+    const [enc, coll, ctype] = q(SRC_DB, `select pg_encoding_to_char(encoding) || '|' || datcollate || '|' || datctype from pg_database where datname = '${SRC_DB}';`)
+      .trim()
+      .split("|");
+    psql(SRC_DB, `create database ${DST_DB} template template0 encoding '${enc}' lc_collate '${coll}' lc_ctype '${ctype}';`);
     return dockerExec(["pg_restore", "-h", "127.0.0.1", "-U", PGUSER, "-d", DST_DB, DUMP]);
   });
   const restoreErrors = classifyRestoreErrors(restore.value.stderr);
@@ -411,6 +439,17 @@ async function main() {
             `, rls ${srcSchema.get("rls_enabled")?.split("|")[0]} tablas`,
       sDiff,
     );
+
+    // 3c'. Configuración por base (informativo: un restore real la toma del
+    // proyecto nuevo, no del dump).
+    const srcSet = parseRows(q(SRC_DB, DB_SETTINGS_SQL(SRC_DB)));
+    const dstSet = parseRows(q(SRC_DB, DB_SETTINGS_SQL(DST_DB)));
+    const setDiff = diffMaps(srcSet, dstSet);
+    infos.push({
+      name: "ALTER DATABASE … SET (no viaja en el dump)",
+      detail: srcSet.size ? [...srcSet].map(([k, v]) => `${k}: ${v}`).join("; ") : "la base de origen no tiene",
+      diffs: setDiff,
+    });
 
     // 3d. Historial de migraciones + deploy-check --applied
     const srcM = q(SRC_DB, MIGRATIONS_SQL).trim();
@@ -469,6 +508,7 @@ async function main() {
     dumpBytes,
     times: { dump: dump.ms, restore: restore.ms, verify: verifyMs },
     checks,
+    infos,
     docCounts,
     restoreErrors,
   };

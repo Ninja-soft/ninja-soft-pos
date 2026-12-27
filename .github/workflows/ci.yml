@@ -264,7 +264,7 @@ jobs:
             echo "e2e-full se saltea: el PR no toca app, componentes, módulos, lib, supabase ni el suite."
           fi
 
-  # Suite E2E completa con sesión (OPS-18, ADR-222) contra un Supabase local:
+  # Suite E2E completa con sesión (OPS-18, ADR-226) contra un Supabase local:
   # tenant QA local (seed-e2e.sql) + sesión del owner QA (OPS-17). Las Edge
   # Functions no se sirven: los specs las mockean (tests/e2e/support/mocks.ts).
   # Se excluyen los specs que necesitan un servicio externo real (@external:

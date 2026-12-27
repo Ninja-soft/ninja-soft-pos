@@ -63,7 +63,13 @@ test.describe("compras", () => {
     await wizard.getByRole("button", { name: "Siguiente" }).click();
 
     await wizard.getByLabel("Buscar producto").fill(PRODUCT);
-    await wizard.getByRole("button", { name: new RegExp(PRODUCT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first().click();
+    // Buscador combobox (ProductSearchCombobox): resultados como opciones de
+    // un listbox, no botones (OPS-18).
+    await page
+      .getByRole("listbox", { name: "Productos" })
+      .getByRole("option", { name: new RegExp(PRODUCT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) })
+      .first()
+      .click();
     await expect(wizard.getByLabel("Cantidad").first()).toBeVisible();
     await wizard.getByLabel("Cantidad").first().fill("2");
     await wizard.getByLabel("Costo unitario").first().fill("500");

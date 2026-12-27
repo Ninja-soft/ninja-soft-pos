@@ -13,15 +13,19 @@
 // operator_user (colaborador en vez del administrador), ml_account_taken
 // (la cuenta ya está en otro negocio), feature_not_in_plan.
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, readJsonLimited } from "../_shared/requestGuard.ts";
 import { MlApiError, createMlClient } from "../_shared/mercadolibre/client.ts";
 import { exchangeCode, expiresAtFrom } from "../_shared/mercadolibre/oauth.ts";
 import type { MlUser } from "../_shared/mercadolibre/types.ts";
 import { adminClient, cors, fetcher, json, mlConfig } from "../_shared/mercadolibre/runtime.ts";
 
+// SEC-32 (ADR-200): límite por IP (en memoria por isolate) → 429.
+const limiter = createIpLimiter(IP_LIMITS.oauthCallback, IP_LIMIT_WINDOW_MS);
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+  if (!limiter.hit(clientIp(req))) return json({ error: "rate_limited" }, 429);
 
   let b: Record<string, unknown>;
   try {

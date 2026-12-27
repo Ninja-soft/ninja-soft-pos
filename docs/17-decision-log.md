@@ -7257,6 +7257,46 @@ La tarjeta pedía `script-src 'self'` + `sha256-` de los 3 scripts inline nuestr
 
 `pnpm vitest run tests/unit/hookToken.test.ts tests/unit/publicEdgesRegistry.test.ts tests/unit/publicEdgesMalicious.test.ts`, `pnpm lint`, `pnpm typecheck`. Tras desplegar: un cobro nuevo de cada proveedor tiene `&t=` en la URL de notificación y acredita por webhook; un POST manual sin `t` a un intent nuevo queda `ignored` con `bad_token` en `webhook_events`.
 
+## ADR-200: Límite por IP en las Edges públicas restantes de MP / OAuth y bloqueo de claves del broker (SEC-32)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta · migración `20270131100000_sec32_broker_lockout.sql` · **Hito:** seguridad
+
+### Contexto
+
+La matriz de Edges públicas (SEC-28, `docs/security-reviews/2026-11-edges-publicas.md`) mostró que `createIpLimiter` (ADR-098) estaba sólo en 5 de las 24. Sin límite, cada aviso falso de un webhook dispara una re-consulta saliente con la credencial del negocio o de la plataforma (amplificación contra la API del proveedor y su rate limit), los callbacks de OAuth aceptan ráfagas de canjes y `mp_token_broker` —que entrega el access token de producción de MP— no tenía ningún freno salvo `allowed_ips` opcional.
+
+### Decisión
+
+- `_shared/requestGuard.ts` suma la política por tipo (`IP_LIMITS`, `IP_LIMIT_WINDOW_MS` = 60 s, `ipLimitAction`):
+  - **webhook 120/min** → `mp_webhook`, `mp_orders_webhook`, `mp_billing_webhook`, `dlocalgo_webhook`, `catalog_purchase_webhook`. Al pasarse responde **200 sin procesar** (si respondiera 429/5xx el proveedor reintenta en loop). Queda anotado `ip_rate_limited` en `webhook_events` con `wh.note` (fila `ignored`); `catalog_purchase_webhook` no usa `withWebhookLog` y lo deja con `console.warn`.
+  - **oauthCallback 20/min** → `mp_oauth_callback`, `ml_oauth_callback`: **429** `rate_limited` (con CORS; no cuenta el preflight).
+  - **tokenBroker 30/min** → `mp_token_broker`: **429** `rate_limited`.
+- `mp_token_broker`: bloqueo por fila (`mp_token_broker_keys.failed_attempts` / `locked_until`).
+  - La Edge busca la clave por SHA-256. **Una clave inexistente no corresponde a ninguna fila**: no hay qué bloquear y el freno es el límite por IP + la entropía de la clave (40+ caracteres). Contar fallos por IP en la base no se hizo: el límite en memoria alcanza para claves imposibles de adivinar.
+  - El fallo que sí se cuenta es una clave **válida** usada desde una IP fuera de `allowed_ips` (clave filtrada). RPC `_mp_token_broker_register_failure(key, max, lock_seconds)` (SECURITY DEFINER, `search_path` fijo, EXECUTE sólo `service_role`, patrón SEC-15): `SELECT … FOR UPDATE`, suma 1 y al 10º fallo fija `locked_until = now() + 15 min` y audita `mp_token_broker_locked`.
+  - **Bloqueada**: responde `401 invalid_key`, idéntico a una clave inexistente (no se puede saber si una clave existe o está bloqueada) y no suma fallos (un atacante no puede extender el bloqueo indefinidamente). Bloquea todas las IPs, incluida la permitida: la clave está comprometida y hay que rotarla.
+  - Vencido el bloqueo el contador arranca de 0; **un éxito lo reinicia** (en el mismo update de `last_used_at`).
+  - Regla pura en `_shared/brokerLockout.ts` (`decideBrokerAccess`, `nextFailureState` como espejo de la RPC).
+  - Aditivo: si la Edge se despliega antes que la migración, el select cae al legado (42703) y sólo queda el límite por IP.
+- Tests: `tests/unit/sec32IpLimits.test.ts` (umbrales, reacción por tipo, que cada Edge use el suyo, regla del bloqueo) y `tests/integration/rls-broker-lockout.test.ts` (RPC contra Supabase local). Registro `supabase/security/public-edges.json` actualizado (`ipLimit: true`).
+
+### Alternativas descartadas
+
+- **429 en los webhooks:** MP, dLocal Go y compañía reintentan ante no-2xx; una ráfaga legítima (o un atacante desde la IP del proveedor) generaría más tráfico. El costo de ignorar un aviso real es bajo: el cobro se reconcilia por el siguiente aviso, la página de retorno o `platform_mp_reconcile`.
+- **Límite persistente en Postgres para todas:** una escritura por request en Edges de alto volumen; el en memoria por isolate es best-effort pero gratis, y la barrera real sigue siendo la re-consulta / firma de cada Edge.
+- **Responder 423/429 a una clave bloqueada:** confirmaría que la clave existe.
+
+### Riesgos
+
+- Por isolate y en frío (ADR-098): no frena un ataque distribuido. Los webhooks de MP salen de pocas IPs: 120/min por IP es holgado para un negocio, pero un pico grande de la plataforma entera desde una IP de MP podría ignorar avisos (se reconcilian después).
+- `clientIp` usa el primer `x-forwarded-for` (a confirmar si el proxy de Supabase lo reescribe, igual que `allowed_ips`).
+- Siguen sin límite por IP `clover_webhook`, `directo_webhook`, `getnet_webhook`, `gocuotas_webhook`, `mobbex_webhook`, `modo_webhook`, `nave_webhook`, `payway_webhook` (fuera del alcance de esta tarjeta) y `talo_webhook`, `ualabis_webhook`, `viumi_webhook` (SEC-29).
+- Orden de deploy: migración y después `mp_token_broker` (la inversa funciona igual, sin bloqueo por fila).
+
+### Verificación
+
+`pnpm vitest run tests/unit/sec32IpLimits.test.ts tests/unit/publicEdgesRegistry.test.ts`, `pnpm test:rls` (job `rls`), `deno check` de las 8 Edges, `node scripts/deploy-check.mjs`.
+
 ## ADR-201: Sincronización del catálogo sin reescribir lo igual, con freno por salud y ventana horaria (OPS-57)
 
 **Fecha:** 2026-12-27 · **Estado:** propuesta · migración `20270131200000_ops57_catalog_sync_throttle.sql` · Edge `catalog_sync` · **Hito:** operaciones

@@ -9,11 +9,15 @@
 //
 // verify_jwt = false (se setea al desplegar).
 // =============================================================================
-import { readJsonLimited } from "../_shared/requestGuard.ts";
+import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE, readJsonLimited } from "../_shared/requestGuard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 
 const APPROVED = new Set(["approved", "authorized"]);
 const REJECTED = new Set(["rejected", "cancelled", "refunded", "charged_back"]);
+
+// SEC-32 (ADR-200): límite por IP (en memoria por isolate). Al pasarse
+// responde 200 sin procesar (que MP no reintente en loop).
+const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
 
 Deno.serve(async (req: Request) => {
   const ok = () =>
@@ -21,6 +25,11 @@ Deno.serve(async (req: Request) => {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
+
+  if (!limiter.hit(clientIp(req))) {
+    console.warn(`[catalog_purchase_webhook] ${IP_RATE_LIMITED_NOTE}`);
+    return ok();
+  }
 
   try {
     const url = Deno.env.get("SUPABASE_URL")!;

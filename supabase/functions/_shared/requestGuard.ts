@@ -90,3 +90,34 @@ export function createIpLimiter(limit: number, windowMs: number, maxKeys = 5_000
     },
   };
 }
+
+// -----------------------------------------------------------------------------
+// SEC-32 (ADR-200): umbral y reacción por tipo de Edge pública.
+//
+//   webhook        120/min · al pasarse responde 200 SIN procesar: el
+//                  proveedor no reintenta en loop y no se dispara la
+//                  re-consulta saliente con la credencial del negocio.
+//   oauthCallback   20/min · 429 (lo llama el front tras el redirect).
+//   tokenBroker     30/min · 429 (servidor a servidor, con su clave).
+//
+// Ventana fija de 60 s, en memoria por isolate (best-effort, ver arriba).
+// -----------------------------------------------------------------------------
+export const IP_LIMIT_WINDOW_MS = 60_000;
+
+export const IP_LIMITS = {
+  webhook: 120,
+  oauthCallback: 20,
+  tokenBroker: 30,
+} as const;
+
+export type IpLimitKind = keyof typeof IP_LIMITS;
+
+/** "ignore" = 200 sin procesar (webhooks); "reject" = 429. */
+export type IpLimitAction = "ignore" | "reject";
+
+export function ipLimitAction(kind: IpLimitKind): IpLimitAction {
+  return kind === "webhook" ? "ignore" : "reject";
+}
+
+/** Código corto para el log / webhook_events cuando se corta por IP. */
+export const IP_RATE_LIMITED_NOTE = "ip_rate_limited";

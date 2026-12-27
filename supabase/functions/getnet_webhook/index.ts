@@ -14,7 +14,8 @@
 //   verificado. Idempotente: updates condicionales por estado; un intent ya
 //   approved no se toca. Un intent que el POS dio por rechazado puede pasar a
 //   approved si Getnet lo confirma (queda en la conciliación como cobro sin
-//   venta). Siempre responde 200 para que Getnet no reintente en loop.
+//   venta). 200 salvo falla transitoria de Getnet o de la base: 503 para
+//   que reintente (PAY-29, ADR-225); lo permanente nunca se reintenta.
 //   * SEC-30 (ADR-202): la webhookUrl por orden (?intent=) lleva `&t=` (HMAC
 //     del intent, _shared/hookToken.ts); sin token válido → 200 sin
 //     re-consultar (nota `bad_token`). El aviso de Web Checkout (URL única del
@@ -32,6 +33,11 @@ import { intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { handleGetnetWebhook } from "../_shared/getnetWebhookHandler.ts";
 import type { WebhookDbPort } from "../_shared/webhookDbPort.ts";
 import { withWebhookLog } from "../_shared/webhookLog.ts";
+import { WEBHOOK_PROVIDER_TIMEOUT_MS, withTimeout } from "../_shared/webhookRetry.ts";
+
+// PAY-29 (ADR-225): los pedidos de token también tienen tope (red colgada →
+// intento con http_status 0 → 503 para que Getnet reintente).
+const tokenFetch = withTimeout((input, init) => fetch(input, init), WEBHOOK_PROVIDER_TIMEOUT_MS);
 
 const ok = () => new Response("ok", { status: 200 });
 
@@ -53,7 +59,7 @@ Deno.serve(withWebhookLog("getnet", "getnet_webhook", (req: Request, wh) => {
     },
     secretScope: (db, intentId) => intentSecretScope(db, intentId),
     loadSlot: (db, tenantId, slot, opts) => loadGetnetSlot(db, tenantId, slot, opts),
-    auth: (db, tenantId, row, fn) => getnetAuth(db, tenantId, row, fn),
+    auth: (db, tenantId, row, fn) => getnetAuth(db, tenantId, row, fn, tokenFetch),
     fetch: (input, init) => fetch(input, init),
     log: { error: (...args: unknown[]) => console.error(...args) },
   });

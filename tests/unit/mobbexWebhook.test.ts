@@ -17,7 +17,19 @@ import operationApproved from "@/tests/fixtures/webhooks/mobbex/operation-approv
 import operationRejected from "@/tests/fixtures/webhooks/mobbex/operation-rejected.json";
 import operationAmountMismatch from "@/tests/fixtures/webhooks/mobbex/operation-amount-mismatch.json";
 import checkoutExpired from "@/tests/fixtures/webhooks/mobbex/checkout-expired.json";
-import { createFakeDb, createFakeFetch, createWh, forbidGlobalFetch, jsonResponse, post, type Row } from "./webhookTestKit";
+import {
+  createFakeDb,
+  createFakeFetch,
+  createWh,
+  type Fault,
+  forbidGlobalFetch,
+  hangUntilAbort,
+  jsonResponse,
+  post,
+  type Reply,
+  type Row,
+  sequence,
+} from "./webhookTestKit";
 
 const TENANT = "11111111-2222-4333-8444-555555555555";
 const HOOK = "https://proyecto.supabase.co/functions/v1/mobbex_webhook";
@@ -40,10 +52,15 @@ const intentRow = (over: Row = {}): Row => ({
   ...over,
 });
 
-function setup(opts: { rows: Row[]; mobbex?: [string, Response | Error][]; creds?: boolean; throwOnSelect?: boolean }) {
+function setup(opts: { rows: Row[]; mobbex?: [string, Reply][]; creds?: boolean; throwOnSelect?: boolean; faults?: Fault[] }) {
   const fake = createFakeDb(
     { mp_payment_intents: opts.rows },
-    { faults: opts.throwOnSelect ? [{ table: "mp_payment_intents", op: "select", message: "db caída" }] : [] },
+    {
+      faults: [
+        ...(opts.throwOnSelect ? [{ table: "mp_payment_intents", op: "select" as const, message: "db caída" }] : []),
+        ...(opts.faults ?? []),
+      ],
+    },
   );
   const api = createFakeFetch(opts.mobbex ?? []);
   const errors: unknown[][] = [];
@@ -55,6 +72,7 @@ function setup(opts: { rows: Row[]; mobbex?: [string, Response | Error][]; creds
       opts.creds === false ? null : { secrets: { api_key: "ak", access_token: "at" }, scopeStoreId: null, rowId: "r" },
     fetch: api.fetch,
     log: { error: (...args: unknown[]) => errors.push(args) },
+    timeoutMs: 50,
   };
   const { wh, log } = createWh();
   return { ...fake, api, wh, log, errors, run: (req: Request) => handleMobbexWebhook(req, wh, deps) };
@@ -163,13 +181,64 @@ describe("mobbex_webhook · acreditación", () => {
   });
 });
 
-describe("mobbex_webhook · errores (siempre 200)", () => {
-  it("Mobbex caído (500 / red) → no se puede verificar: 200 sin escribir", async () => {
+describe("mobbex_webhook · errores: 503 en lo transitorio, 200 en lo permanente (PAY-29)", () => {
+  const expectRetry = async (res: Response) => {
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("60");
+    expect(await res.json()).toEqual({ ok: false, retry: true });
+  };
+
+  it("Mobbex caído (500 / red) → no se puede verificar: 503 para que reintente, sin escribir", async () => {
     const s = setup({
       rows: [intentRow()],
       mobbex: [
         [OP_URL, jsonResponse({}, 500)],
         [LIST_URL, new Error("ECONNRESET")],
+      ],
+    });
+    await expectRetry(await s.run(post(await signedUrl(), operationApproved.request.body)));
+    expect(s.writes).toHaveLength(0);
+    expect(s.log.fails).toEqual(["Mobbex no respondió al consultar la operación"]);
+  });
+
+  it("Mobbex 502 en la operación y el listado vacío → 503 (no se sabe si existe)", async () => {
+    const s = setup({
+      rows: [intentRow()],
+      mobbex: [
+        [OP_URL, jsonResponse({}, 502)],
+        [LIST_URL, jsonResponse({ result: true, data: { docs: [] } })],
+      ],
+    });
+    await expectRetry(await s.run(post(await signedUrl(), operationApproved.request.body)));
+    expect(s.log.fails).toEqual(["Mobbex respondió 502 al consultar la operación"]);
+  });
+
+  it("Mobbex colgado: las re-consultas vencen por el tope → 503 sin escribir", async () => {
+    const s = setup({ rows: [intentRow()], mobbex: [[MOBBEX_API, hangUntilAbort]] });
+    await expectRetry(await s.run(post(await signedUrl(), operationApproved.request.body)));
+    expect(s.api.calls.every((c) => c.init.signal instanceof AbortSignal)).toBe(true);
+    expect(s.writes).toHaveLength(0);
+  });
+
+  it("la operación falla pero el listado la resuelve → acredita (200), sin reintento", async () => {
+    const s = setup({
+      rows: [intentRow()],
+      mobbex: [
+        [OP_URL, jsonResponse({}, 503)],
+        [LIST_URL, jsonResponse({ result: true, data: { docs: [operationApproved.mobbexResponse.data] } })],
+      ],
+    });
+    const res = await s.run(post(await signedUrl(), operationApproved.request.body));
+    expect(res.status).toBe(200);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("approved");
+  });
+
+  it("operación inexistente (Mobbex 200 con result:false / 404) es permanente → 200 sin escribir", async () => {
+    const s = setup({
+      rows: [intentRow()],
+      mobbex: [
+        [OP_URL, jsonResponse({ result: false, code: "NOT_FOUND" })],
+        [LIST_URL, jsonResponse({}, 404)],
       ],
     });
     const res = await s.run(post(await signedUrl(), operationApproved.request.body));
@@ -178,20 +247,70 @@ describe("mobbex_webhook · errores (siempre 200)", () => {
     expect(s.errors[0]![0]).toBe("[mobbex_webhook] operation_not_found, leaving as is");
   });
 
+  it("reintento después de un 503: acredita una vez y la reentrega posterior no re-aplica", async () => {
+    const s = setup({
+      rows: [intentRow()],
+      mobbex: [
+        [OP_URL, sequence(new Error("ECONNRESET"), jsonResponse(operationApproved.mobbexResponse))],
+        [LIST_URL, sequence(new Error("ECONNRESET"), jsonResponse({ result: true, data: { docs: [] } }))],
+      ],
+    });
+    const url = await signedUrl();
+    expect((await s.run(post(url, operationApproved.request.body))).status).toBe(503);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("pending");
+    expect((await s.run(post(url, operationApproved.request.body))).status).toBe(200);
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("approved");
+    const calls = s.api.calls.length;
+    const writes = s.writes.length;
+    expect((await s.run(post(url, operationApproved.request.body))).status).toBe(200);
+    expect(s.api.calls).toHaveLength(calls); // sale por "ya acreditado" sin re-consultar
+    expect(s.writes).toHaveLength(writes);
+  });
+
   it("sin credenciales → 200 registrado como error, sin consultar", async () => {
     const s = setup({ rows: [intentRow()], creds: false });
-    await s.run(post(await signedUrl(), operationApproved.request.body));
+    expect((await s.run(post(await signedUrl(), operationApproved.request.body))).status).toBe(200);
     expect(s.api.calls).toHaveLength(0);
     expect(s.log.fails).toEqual(["sin credenciales de Mobbex"]);
     expect(s.errors[0]).toEqual(["[mobbex_webhook] no_credentials, leaving pending", { intentId: INTENT }]);
   });
 
-  it("error inesperado (base caída) → 200 {ok:true} y queda como error", async () => {
+  it("error inesperado (base caída al leer) → 503 y queda como error", async () => {
     const s = setup({ rows: [intentRow()], throwOnSelect: true });
-    const res = await s.run(post(await signedUrl(), operationApproved.request.body));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    await expectRetry(await s.run(post(await signedUrl(), operationApproved.request.body)));
     expect(s.log.fails).toEqual(["db caída"]);
     expect(s.errors[0]).toEqual(["[mobbex_webhook] unexpected", "Error: db caída"]);
+  });
+
+  it("el cuerpo se corta después de los headers (red / tope) → 503, no se toma como inexistente", async () => {
+    const broken = () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.error(new Error("ECONNRESET"));
+          },
+        }),
+        { status: 200 },
+      );
+    const s = setup({ rows: [intentRow()], mobbex: [[OP_URL, broken], [LIST_URL, broken]] });
+    await expectRetry(await s.run(post(await signedUrl(), operationApproved.request.body)));
+    expect(s.writes).toHaveLength(0);
+  });
+
+  it("checkout:expired con Mobbex caído → 503, nunca rechaza el intent a ciegas", async () => {
+    const s = setup({ rows: [intentRow()], mobbex: [[LIST_URL, jsonResponse({}, 503)]] });
+    await expectRetry(await s.run(post(await signedUrl(), checkoutExpired.request.body)));
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("pending");
+    expect(s.writes).toHaveLength(0);
+  });
+
+  it("base caída al escribir el estado → 503 (Mobbex reintenta)", async () => {
+    const s = setup({
+      rows: [intentRow()],
+      mobbex: [[OP_URL, jsonResponse(operationApproved.mobbexResponse)]],
+      faults: [{ table: "mp_payment_intents", op: "update", message: "db caída" }],
+    });
+    await expectRetry(await s.run(post(await signedUrl(), operationApproved.request.body)));
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("pending");
   });
 });

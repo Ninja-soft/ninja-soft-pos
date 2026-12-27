@@ -18,7 +18,13 @@
 //   NUNCA confía en el cuerpo: re-consulta la orden con el token del tenant y
 //   acredita sólo con la confirmación de la API y el monto verificado.
 //   Idempotente: updates condicionales por estado; un intent ya approved no se
-//   toca. Siempre responde 200 para que Getnet no reintente en loop.
+//   toca (un reintento sale por "ya acreditado" sin re-consultar ni auditar).
+//   PAY-29 (ADR-225): 503 + Retry-After ante fallas TRANSITORIAS para que
+//   Getnet reintente: la re-consulta de la orden da 5xx / 429 / 408, la red
+//   falla o vence (WEBHOOK_PROVIDER_TIMEOUT_MS), la autenticación falla por
+//   red / 5xx, o la base falla. 200 en lo permanente: token `t` inválido,
+//   aviso ajeno, intent desconocido, sin credencial, credencial rechazada y
+//   4xx de Getnet al consultar la orden.
 // =============================================================================
 import { readJsonLimited } from "./requestGuard.ts";
 import { checkHookToken } from "./hookToken.ts";
@@ -31,6 +37,7 @@ import {
 } from "./getnet.ts";
 import type { LoadedSecret } from "./paymentSecrets.ts";
 import type { WebhookCtx } from "./webhookLog.ts";
+import { isTransientHttp, retryLater, WEBHOOK_PROVIDER_TIMEOUT_MS, withTimeout } from "./webhookRetry.ts";
 import {
   returnPage,
   type WebhookDbPort,
@@ -41,7 +48,13 @@ import {
 /** fetch inyectable de fetchGetnetOrderFor (_shared/getnet.ts). */
 export type GetnetFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-export type GetnetAuthResult = { ok: true; profile: GetnetProfile; token: string } | { ok: false };
+/**
+ * getnetAuth: en la falla, `attempts` trae el HTTP de cada intento de token
+ * (0 = red). Si alguno fue transitorio, el webhook responde 503 (PAY-29).
+ */
+export type GetnetAuthResult =
+  | { ok: true; profile: GetnetProfile; token: string }
+  | { ok: false; attempts?: { http_status: number }[] };
 
 export interface GetnetWebhookDeps {
   /** Crea el cliente service_role (se llama recién al procesar, como antes). */
@@ -64,6 +77,8 @@ export interface GetnetWebhookDeps {
   /** fetch para fetchGetnetOrderFor (en la Edge, el global: el default de antes). */
   fetch: GetnetFetch;
   log: WebhookErrorLog;
+  /** Tope de la re-consulta de la orden (default WEBHOOK_PROVIDER_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -111,12 +126,13 @@ export async function handleGetnetWebhook(req: Request, wh: WebhookCtx, deps: Ge
 
     let row: Row | null = null;
     if (UUID_RE.test(intentParam)) {
-      const { data } = await admin
+      const { data, error } = await admin
         .from("mp_payment_intents")
         .select(COLS)
         .eq("id", intentParam)
         .eq("provider_key", "getnet")
         .maybeSingle();
+      if (error) throw error;
       row = (data as Row | null) ?? null;
       if (row && hinted && hinted !== String(row.preference_id)) return ok(); // notificación ajena
       if (row) {
@@ -131,12 +147,13 @@ export async function handleGetnetWebhook(req: Request, wh: WebhookCtx, deps: Ge
       }
     } else if (hinted) {
       // Web Checkout: el id del cuerpo sólo elige QUÉ intent re-consultar.
-      const { data } = await admin
+      const { data, error } = await admin
         .from("mp_payment_intents")
         .select(COLS)
         .eq("provider_key", "getnet")
         .eq("preference_id", hinted)
         .limit(1);
+      if (error) throw error;
       row = ((data as Row[] | null) ?? [])[0] ?? null;
     }
     if (!row || !row.preference_id) return ok();
@@ -156,10 +173,19 @@ export async function handleGetnetWebhook(req: Request, wh: WebhookCtx, deps: Ge
 
     const auth = await deps.auth(admin, row.tenant_id, secretRow, "getnet_webhook");
     if (!auth.ok) {
+      if ((auth.attempts ?? []).some((a) => isTransientHttp(a.http_status))) {
+        wh.fail("Getnet no respondió al autenticar");
+        return retryLater();
+      }
       wh.fail("Getnet rechazó la autenticación");
       return ok();
     }
-    const res = await fetchGetnetOrderFor(auth.profile, auth.token, orderId, deps.fetch);
+    const res = await fetchGetnetOrderFor(
+      auth.profile,
+      auth.token,
+      orderId,
+      withTimeout(deps.fetch, deps.timeoutMs ?? WEBHOOK_PROVIDER_TIMEOUT_MS),
+    );
     if (!res.ok) {
       deps.log.error(JSON.stringify({
         fn: "getnet_webhook",
@@ -169,7 +195,9 @@ export async function handleGetnetWebhook(req: Request, wh: WebhookCtx, deps: Ge
         detail: res.detail.slice(0, 200),
       }));
       wh.fail(`Getnet respondió ${res.httpStatus} al consultar la orden`);
-      return ok();
+      // 5xx / 429 / red / vencida (502 interno) → que Getnet reintente; un
+      // 4xx (orden inexistente, token rechazado) no se arregla reintentando.
+      return isTransientHttp(res.httpStatus) ? retryLater() : ok();
     }
 
     const d = decideFor(auth.profile, res.order, Number(row.amount));
@@ -179,7 +207,7 @@ export async function handleGetnetWebhook(req: Request, wh: WebhookCtx, deps: Ge
     // approved puede venir después de que el POS lo dio por rechazado; el
     // resto de los estados sólo resuelve intents pendientes.
     const from = d.status === "approved" ? ["pending", "rejected"] : ["pending"];
-    const { data: changed } = await admin
+    const { data: changed, error: updErr } = await admin
       .from("mp_payment_intents")
       .update({
         status: d.status,
@@ -188,29 +216,48 @@ export async function handleGetnetWebhook(req: Request, wh: WebhookCtx, deps: Ge
       .eq("id", row.id)
       .in("status", from)
       .select("id");
+    if (updErr) throw updErr; // base caída: 503 y Getnet reintenta (idempotente)
 
     if (changed && (changed as unknown[]).length > 0) {
-      await admin.from("audit_logs").insert({
-        tenant_id: row.tenant_id,
-        actor_user_id: null,
-        entity_type: "mp_payment_intents",
-        entity_id: row.id,
-        action: `getnet_payment_${d.status}`,
-        after_data: {
-          order_id: orderId,
-          payment_id: d.paymentId,
-          state: d.state,
-          reason: d.reason ?? null,
-          amount: Number(row.amount),
-          previous_status: row.status,
-          api_profile: auth.profile.key,
-          via: "webhook",
-        },
-      });
+      // Después del update la auditoría sólo se loguea si falla: el reintento
+      // saldría por "ya acreditado" y no la escribiría igual (ADR-188 §6).
+      try {
+        await auditApplied(admin, row, orderId, d, auth.profile.key);
+      } catch (e) {
+        deps.log.error(JSON.stringify({ fn: "getnet_webhook", step: "audit", error: String(e).slice(0, 300) }));
+      }
     }
   } catch (e) {
     deps.log.error(JSON.stringify({ fn: "getnet_webhook", step: "unhandled", error: String(e).slice(0, 300) }));
     wh.fail(e);
+    return retryLater();
   }
   return ok();
+}
+
+async function auditApplied(
+  admin: WebhookDbPort,
+  row: Row,
+  orderId: string,
+  d: ReturnType<typeof decideFor>,
+  profileKey: string,
+): Promise<void> {
+  const { error } = await admin.from("audit_logs").insert({
+    tenant_id: row.tenant_id,
+    actor_user_id: null,
+    entity_type: "mp_payment_intents",
+    entity_id: row.id,
+    action: `getnet_payment_${d.status}`,
+    after_data: {
+      order_id: orderId,
+      payment_id: d.paymentId,
+      state: d.state,
+      reason: d.reason ?? null,
+      amount: Number(row.amount),
+      previous_status: row.status,
+      api_profile: profileKey,
+      via: "webhook",
+    },
+  });
+  if (error) throw error;
 }

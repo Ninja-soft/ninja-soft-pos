@@ -13,6 +13,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ### Changed
 
+- **Webhooks de Getnet, Payway y Mobbex responden 503 ante fallas transitorias (PAY-29 · ADR-225).** Si la re-consulta al proveedor da 5xx / 429 / 408, falla la red o vence el nuevo tope de 6 s, o falla la base, `getnet_webhook`, `payway_webhook` y `mobbex_webhook` responden 503 con `Retry-After: 60` para que el proveedor reintente (Mobbex documenta hasta 3 intentos), en vez de 200 y depender sólo del poll del POS; igual que Mercado Pago (ADR-188) y Nave. Lo permanente (token inválido, aviso forjado o ajeno, intent desconocido, sin credencial, 4xx del proveedor) sigue en 200. El reintento es idempotente: un intent ya aprobado no se re-aplica ni se re-audita. Helper `_shared/webhookRetry.ts`; tests en `tests/unit/{getnet,payway,mobbex}Webhook.test.ts`. Redesplegar las tres Edges.
 - **`catalog-stats-refresh` sólo recalcula si el catálogo cambió (OPS-34 · ADR-223).** El cron ahora llama a `catalog_dedupe_stats_refresh()`, que mira el contador de cambios de las tablas del catálogo en `pg_stat_user_tables` y si hay una `catalog_sync` en curso antes de contar: sin cambios no recuenta (antes ~55-65 s y ~4 GB de lecturas cada 30 min); durante una sync, a lo sumo cada 6 h. `catalog_dedupe_stats_compute()` cuenta en 3 recorridos en vez de 8 con el mismo resultado. La RPC del panel no cambia. Migración `20270203160000_ops34_catalog_stats_refresh_guard.sql`.
 
 ### Added

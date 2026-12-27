@@ -31,7 +31,13 @@ test.describe("venta offline", () => {
     await page.close();
   });
 
-  test("sin conexión cobra en efectivo, deja ticket provisorio y sincroniza al volver", async ({ page, context }) => {
+  test("sin conexión cobra en efectivo, deja ticket provisorio y sincroniza al volver", async ({
+    page,
+    context,
+    allowConsole,
+  }) => {
+    // Sin conexión, las imágenes que no estaban en caché fallan: es lo esperado.
+    allowConsole(/net::ERR_INTERNET_DISCONNECTED/);
     await gotoClean(page, "/pos");
     await ensureShiftOpen(page);
     await addToCart(page, PRODUCT);

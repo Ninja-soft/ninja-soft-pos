@@ -4,6 +4,7 @@ import {
   classifyRestoreErrors,
   diffMaps,
   firstDifference,
+  isLocalDockerEndpoint,
   normalizeDef,
   parseRows,
   rlsViolations,
@@ -61,11 +62,19 @@ describe("restore-drill (OPS-29)", () => {
     expect(normalizeDef("constraint", src)).toBe(normalizeDef("constraint", dst));
     expect(normalizeDef("constraint", src)).not.toBe(normalizeDef("constraint", dst.replace(">= 1)))", ">= 2)))")));
     expect(normalizeDef("function", "f(a)")).toBe("f(a)");
+    expect(normalizeDef("constraint", "CHECK ((x = 'a b'))")).not.toBe(normalizeDef("constraint", "CHECK ((x = 'ab'))"));
     const v1 = "id uuid, kind text\n SELECT s.id, 'sale'::text AS kind FROM s UNION ALL SELECT p.id, 'payment'::text FROM p";
     const v2 = "id uuid, kind text\n SELECT s.id, 'sale'::text AS kind FROM s UNION ALL SELECT p.id, 'payment'::text AS text FROM p";
     expect(normalizeDef("view", v1)).toBe(normalizeDef("view", v2));
     expect(normalizeDef("view", v1)).not.toBe(normalizeDef("view", v1.replace("kind text", "tipo text")));
     expect(firstDifference("abcdef", "abcXef", 2)).toEqual({ at: 3, src: "bcde", dst: "bcXe" });
+  });
+
+  it("isLocalDockerEndpoint sólo acepta el socket local", () => {
+    expect(isLocalDockerEndpoint("unix:///var/run/docker.sock")).toBe(true);
+    expect(isLocalDockerEndpoint("npipe:////./pipe/docker_engine")).toBe(true);
+    expect(isLocalDockerEndpoint("tcp://10.0.0.5:2376")).toBe(false);
+    expect(isLocalDockerEndpoint("")).toBe(false);
   });
 
   it("se niega a usar un daemon Docker remoto", () => {

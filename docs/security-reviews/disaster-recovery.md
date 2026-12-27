@@ -40,7 +40,7 @@ Plan base de recuperacion ante incidentes mayores. Se completa y prueba formalme
 
 ## Backup y restore (F1.5, ADR-098)
 
-Procedimiento escrito para el piloto. **Todavía no se ejecutó**: la primera prueba en un entorno descartable es requisito para cerrar F1.5 (roadmap). Registrar cada prueba en `docs/security-reviews/restore-AAAA-MM-DD.md` con tiempos, conteos y problemas.
+Procedimiento escrito para el piloto. **Simulacro automático desde el 2026-12-27** (OPS-29, ADR-227; §Simulacro mensual en CI): dump y restore de la base local con el seed demo, verificado. **Falta el restore real de un dump de producción** (OPS-30: plan, retención, PITR y tiempos con datos reales). Registrar cada prueba en `docs/security-reviews/restore-AAAA-MM-DD.md` con tiempos, conteos y problemas; la primera es [`restore-2026-12-27.md`](restore-2026-12-27.md).
 
 ### Qué backups hay
 
@@ -87,13 +87,24 @@ Procedimiento escrito para el piloto. **Todavía no se ejecutó**: la primera pr
 6. **Verificar operación:** levantar el front contra el restaurado (`NEXT_PUBLIC_SUPABASE_*` del restaurado) y correr `pnpm test:smoke` con una sesión del tenant QA de ese proyecto.
 7. Borrar el proyecto descartable y el dump de la máquina.
 
+### Simulacro mensual en CI (OPS-29)
+
+`.github/workflows/restore-drill.yml` corre el día 3 de cada mes, a mano (Actions → "Simulacro de restore" → Run workflow) y en los PR que tocan migraciones, el simulacro o el seed demo (~1,5 min). Usa **sólo** el Supabase local del runner con los datos de `supabase/seed-demo.sql`: nunca un dump ni credenciales de producción (el repo es público).
+
+1. `supabase start` → `scripts/db/unschedule-prod-crons.mjs` → `scripts/seed-demo.mjs`.
+2. `scripts/restore-drill.mjs` (por `docker exec` al contenedor local; no acepta URLs): `pg_dump -Fc` de `postgres`, `create database restore_drill` y `pg_restore` conservando dueños.
+3. Compara origen contra restaurada y falla ante cualquier diferencia: errores de `pg_restore` (sólo se aceptan los de `pg_cron`, que vive únicamente en la base `postgres`), los conteos de §Restore de prueba paso 4, conteo y md5 de **todas** las tablas, la huella del esquema por objeto (funciones, policies, triggers, índices, constraints, RLS, grants, vistas, extensiones), `schema_migrations` + `deploy-check --applied` (0 pendientes), `audit_chain_verify` de cada negocio y RLS en acción (dueña demo, usuario ajeno y anon con `set local role` y `request.jwt.claims`).
+4. Tiempos y resultado en el resumen del job y en el artefacto `restore-drill` (90 días). Localmente, con Docker: `pnpm db:start && pnpm db:seed:demo && node scripts/restore-drill.mjs` (`--keep` deja `restore_drill` para inspeccionarla).
+
+Lo que el simulacro **no** cubre y hay que hacer a mano en un restore real: PITR y retención del plan (OPS-30); archivos de Storage (sólo viaja `storage.objects`); `ALTER DATABASE … SET` y las funciones de extensiones que Supabase ajusta después de instalarlas (el simulacro las lista como INFO); la clave de Vault de otro proyecto; los secretos de las Edge Functions y los jobs de `pg_cron` (re-crear y desprogramar los que apunten al proyecto viejo).
+
 ### Restore real (incidente)
 
 Sólo con corrupción confirmada y decisión del responsable del incidente. Preferir PITR al minuto anterior al problema. Antes de restaurar: congelar deploys, sacar un dump del estado actual (para recuperar lo escrito después del punto de restore) y avisar a los negocios afectados. Después: §Runbook mínimo, pasos 5 a 7.
 
 ## Prueba semestral
 
-- [ ] Restaurar backup en entorno descartable.
+- [~] Restaurar backup en entorno descartable. *Simulacro mensual en CI con datos del seed (OPS-29); falta con un dump de prod (OPS-30).*
 - [ ] Ejecutar smoke test POS/caja/reportes.
 - [ ] Verificar RLS y aislamiento multi-tenant.
 - [ ] Verificar cola fiscal y ventas pendientes si aplica.

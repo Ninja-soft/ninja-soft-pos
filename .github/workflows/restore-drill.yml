@@ -7,14 +7,16 @@ name: Simulacro de restore
 # RLS en acción). Nunca usa un dump ni credenciales de producción (el repo es
 # público): sólo datos del seed (supabase/seed-demo.sql).
 #
-# Corre una vez por mes, a mano, y en los PR que tocan el simulacro, el seed
-# demo o las herramientas que usa (no en cada PR: suma ~5 min de stack).
+# Corre una vez por mes, a mano, y en los PR que tocan migraciones, el
+# simulacro, el seed demo o las herramientas que usa (~1,5 min: casi todo es
+# `supabase start`). No es check requerido.
 on:
   schedule:
     - cron: "0 10 3 * *" # día 3 de cada mes, 07:00 ART
   workflow_dispatch:
   pull_request:
     paths:
+      - supabase/migrations/**
       - .github/workflows/restore-drill.yml
       - scripts/restore-drill.mjs
       - scripts/seed-demo.mjs

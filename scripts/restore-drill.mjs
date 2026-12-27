@@ -49,9 +49,11 @@ export const SKIP_SCHEMAS = ["pg_catalog", "information_schema", "pg_toast", "cr
 
 // Errores de pg_restore esperables al restaurar en otra base del mismo cluster.
 // Todo lo demás hace fallar el simulacro.
+// Si una función o tabla propia no se restaura por esto, igual lo agarra la
+// comparación de tablas y de esquema.
 export const EXPECTED_RESTORE_ERRORS = [
-  /pg_cron/i,
-  /\bcron\b/i,
+  /ERROR: {2}can only create extension in database postgres[\s\S]*pg_cron/,
+  /ERROR: {2}schema "cron" does not exist/,
 ];
 
 /** Separa los errores de pg_restore en esperados e inesperados. */
@@ -112,6 +114,19 @@ export function assertLocalDocker(env = process.env) {
   }
 }
 
+/** El endpoint real del CLI (contexto actual, incluso desde ~/.docker/config.json). */
+export function isLocalDockerEndpoint(host) {
+  return Boolean(host) && isLocalDockerHost(host);
+}
+
+function assertLocalDockerEndpoint() {
+  const r = spawnSync("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], { encoding: "utf8" });
+  const host = (r.stdout ?? "").trim();
+  if (r.status !== 0 || !isLocalDockerEndpoint(host)) {
+    throw new Error(`restore-drill: el contexto de Docker no apunta al daemon local (${host || r.stderr?.trim() || "?"})`);
+  }
+}
+
 let CONTAINER = "";
 const PGUSER = "supabase_admin";
 
@@ -156,6 +171,7 @@ select n.nspname || '.' || c.relname
  where c.relkind in ('r', 'p')
    and n.nspname not in (${skipList})
    and n.nspname not like 'pg_temp%' and n.nspname not like 'pg_toast_temp%'
+   and not (n.nspname = 'public' and c.relname = '_restore_drill_paused_jobs')
    -- Tablas propias de una extensión (p. ej. net._http_response de pg_net):
    -- pg_dump no copia sus filas salvo que la extensión las marque con
    -- pg_extension_config_dump; son colas / caché, no datos del negocio.
@@ -242,6 +258,12 @@ export function schemaKinds(rows) {
  */
 export function normalizeDef(kind, def) {
   if (!["constraint", "trigger", "view", "policy"].includes(kind)) return def;
+  // Fuera de los literales '...': se sacan paréntesis y espacios; adentro, nada.
+  const squash = (txt) =>
+    txt
+      .split(/('(?:[^']|'')*')/)
+      .map((part, i) => (i % 2 ? part : part.replace(/[()\s]+/g, "")))
+      .join("");
   // En las vistas, Postgres también agrega o saca alias `AS x` en las ramas de
   // un UNION; los nombres y tipos de columna de la vista van en la primera
   // línea de la definición y se comparan tal cual.
@@ -249,9 +271,9 @@ export function normalizeDef(kind, def) {
     const nl = def.indexOf("\n");
     const cols = nl < 0 ? def : def.slice(0, nl);
     const body = nl < 0 ? "" : def.slice(nl + 1);
-    return `${cols}\n${body.replace(/\s+AS\s+"?[A-Za-z_][\w$]*"?/g, "").replace(/[()\s]+/g, "")}`;
+    return `${cols}\n${squash(body.replace(/\s+AS\s+"?[A-Za-z_][\w$]*"?/g, ""))}`;
   }
-  return def.replace(/[()\s]+/g, "");
+  return squash(def);
 }
 
 /** Primer tramo distinto entre dos textos (para el reporte). */
@@ -398,23 +420,49 @@ export function renderMarkdown(res) {
   return L.join("\n") + "\n";
 }
 
-async function main() {
+const PAUSE_CRON_SQL = `
+do $p$ begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    create table if not exists public._restore_drill_paused_jobs (jobid bigint primary key);
+    insert into public._restore_drill_paused_jobs select jobid from cron.job where active on conflict do nothing;
+    update cron.job set active = false where active;
+  end if;
+end $p$;
+`;
+const RESUME_CRON_SQL = `
+do $p$ begin
+  if to_regclass('public._restore_drill_paused_jobs') is not null then
+    update cron.job set active = true where jobid in (select jobid from public._restore_drill_paused_jobs);
+    drop table public._restore_drill_paused_jobs;
+  end if;
+end $p$;
+`;
+
+async function drill(st) {
   const keep = process.argv.includes("--keep");
   assertLocalDocker();
+  assertLocalDockerEndpoint();
   CONTAINER = `supabase_db_${projectId()}`;
-  const checks = [];
-  const infos = [];
+  const checks = st.checks;
+  const infos = st.infos;
   const check = (name, ok, detail, diffs) => {
     checks.push({ name, ok, detail, diffs });
     console.log(`[restore-drill] ${ok ? "OK   " : "FALLA"} ${name}: ${detail}`);
   };
 
   psql(SRC_DB, `drop database if exists ${DST_DB} with (force);`);
+  // Los jobs SQL de pg_cron (p. ej. audit-chain-seal cada 5 min) escriben en
+  // el origen: se pausan mientras dura el simulacro para que origen y dump no
+  // se separen. La tabla de pausa se crea antes del dump y se ignora abajo.
+  psql(SRC_DB, PAUSE_CRON_SQL);
+  st.cronPaused = true;
 
   // 1) Dump
   const dump = timed(() => dockerExec(["pg_dump", "-h", "127.0.0.1", "-U", PGUSER, "-d", SRC_DB, "-Fc", "-f", DUMP]));
   if (dump.value.status !== 0) throw new Error(`pg_dump falló:\n${dump.value.stderr}`);
   const dumpBytes = Number(dockerExec(["stat", "-c", "%s", DUMP]).stdout.trim()) || 0;
+  st.dumpBytes = dumpBytes;
+  st.times.dump = dump.ms;
   console.log(`[restore-drill] dump ${dumpBytes} bytes en ${fmt(dump.ms)}`);
 
   // 2) Restore en una base nueva del mismo cluster
@@ -427,7 +475,13 @@ async function main() {
     return dockerExec(["pg_restore", "-h", "127.0.0.1", "-U", PGUSER, "-d", DST_DB, DUMP]);
   });
   const restoreErrors = classifyRestoreErrors(restore.value.stderr);
+  st.restoreErrors = restoreErrors;
+  st.times.restore = restore.ms;
   console.log(`[restore-drill] restore en ${fmt(restore.ms)} (pg_restore exit ${restore.value.status})`);
+  // Salida distinta de 0 sin ningún error reconocido (proceso cortado, error
+  // del archivador): también es falla.
+  const exitUnexplained = restore.value.status !== 0 && restoreErrors.expected.length === 0 && restoreErrors.unexpected.length === 0;
+  if (exitUnexplained) restoreErrors.unexpected.push(`pg_restore salió con ${restore.value.status} sin errores reconocibles:\n${restore.value.stderr.slice(-2000)}`);
   check(
     "pg_restore sin errores inesperados",
     restoreErrors.unexpected.length === 0,
@@ -565,32 +619,53 @@ async function main() {
     `dueña ve ${dstR.get("owner.sales")} ventas y ${dstR.get("owner.audit_logs")} audit_logs; ajeno 0; anon ${dstR.get("anon.sales")}`,
     [...rDiff, ...rViol],
   );
-  const verifyMs = verify.ms + Number((process.hrtime.bigint() - t3) / 1_000_000n);
+  st.times.verify = verify.ms + Number((process.hrtime.bigint() - t3) / 1_000_000n);
+  st.docCounts = docCounts;
 
   if (!keep) {
     psql(SRC_DB, `drop database if exists ${DST_DB} with (force);`);
     dockerExec(["rm", "-f", DUMP]);
   }
+}
 
-  const res = {
-    ok: checks.every((c) => c.ok),
-    date: new Date().toISOString(),
-    dumpBytes,
-    times: { dump: dump.ms, restore: restore.ms, verify: verifyMs },
-    checks,
-    infos,
-    docCounts,
-    restoreErrors,
+/** Corre el simulacro y SIEMPRE deja el reporte (también si se cortó a mitad). */
+async function main() {
+  const st = {
+    checks: [],
+    infos: [],
+    times: { dump: 0, restore: 0, verify: 0 },
+    dumpBytes: 0,
+    docCounts: new Map(),
+    restoreErrors: { expected: [], unexpected: [] },
+    cronPaused: false,
+    error: null,
   };
+  try {
+    await drill(st);
+  } catch (e) {
+    st.error = e instanceof Error ? e.message : String(e);
+    console.error(st.error);
+  } finally {
+    if (st.cronPaused) {
+      try {
+        psql(SRC_DB, RESUME_CRON_SQL);
+      } catch (e) {
+        console.error(`no se pudieron reactivar los jobs de pg_cron: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+  }
+  if (st.error) st.checks.push({ name: "El simulacro terminó", ok: false, detail: st.error.split("\n")[0] });
+  const res = { ok: !st.error && st.checks.every((c) => c.ok), date: new Date().toISOString(), ...st };
   const md = renderMarkdown(res);
+  fs.mkdirSync(path.join(ROOT, "tmp"), { recursive: true });
   fs.writeFileSync(path.join(ROOT, "tmp", "restore-drill.md"), md);
   fs.writeFileSync(
     path.join(ROOT, "tmp", "restore-drill.json"),
-    JSON.stringify({ ...res, docCounts: Object.fromEntries(docCounts) }, null, 2),
+    JSON.stringify({ ...res, docCounts: Object.fromEntries(res.docCounts) }, null, 2),
   );
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
   console.log(md);
-  return res.ok ? 0 : 1;
+  return st.error ? 2 : res.ok ? 0 : 1;
 }
 
 function isMain() {

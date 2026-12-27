@@ -42,6 +42,7 @@ type Ctx = {
   shift: string;
   service: string;
   quoteId: string;
+  quoteId2: string;
   token: string;
   createdFlag?: string;
 };
@@ -182,6 +183,7 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
     expect(new Set([a.number, b.number]).size).toBe(2);
     expect(Number(a.total)).toBe(20000 * 2 + 5000 - 1000);
     ctx.quoteId = a.id;
+    ctx.quoteId2 = (r2.data as { id: string }).id;
 
     const qi = await ctx.ownerA.from("quote_items" as never).select("service_type_name, unit_label, line_note").eq("quote_id", a.id).order("sort");
     expect((qi.data as unknown as Record<string, unknown>[])[0]).toMatchObject({ service_type_name: "Informe", unit_label: "informe", line_note: "Planta Rosario" });
@@ -211,6 +213,33 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
     const again = await rpc(ctx.anon, "quote_public_respond", { p_token: ctx.token, p_accept: false, p_name: "x" });
     expect(again.error?.message).toMatch(/quote_already_answered/);
   });
+
+  // SEC-34 (ADR-205): 5 respuestas por minuto por token. Los intentos fallidos
+  // también suman (la RPC devuelve el error sin revertir el contador) y el 6.º,
+  // aunque sea válido, da rate_limited sin responder el presupuesto.
+  it("link público: el 6.º quote_public_respond seguido con el mismo token da rate_limited", async () => {
+    const sh = await rpc(ctx.ownerA, "quote_share", { p_id: ctx.quoteId2 });
+    expect(sh.error).toBeNull();
+    const token = (sh.data as { token: string }).token;
+    // Ventana fija de 1 minuto: no arrancar la ráfaga pegada al cambio de minuto.
+    const ms = Date.now() % 60_000;
+    if (ms > 50_000) await new Promise((r) => setTimeout(r, 60_000 - ms + 500));
+    for (let i = 0; i < 5; i++) {
+      const r = await rpc(ctx.anon, "quote_public_respond", { p_token: token, p_accept: true, p_name: "" });
+      expect(r.error?.message, `intento ${i + 1}`).toMatch(/quote_name_required/);
+    }
+    const sixth = await rpc(ctx.anon, "quote_public_respond", { p_token: token, p_accept: true, p_name: "María Pérez" });
+    expect(sixth.error?.message).toMatch(/rate_limited/);
+    const q = await ctx.admin.from("quotes" as never).select("status").eq("id", ctx.quoteId2).single();
+    expect((q.data as unknown as { status: string }).status).toBe("sent");
+    // La lectura sigue andando (otro bucket) y la tabla de ventanas y el helper no se ven desde anon.
+    const pub = await rpc(ctx.anon, "quote_public_get", { p_token: token });
+    expect(pub.error).toBeNull();
+    const win = await ctx.anon.from("public_rate_windows" as never).select("bucket");
+    expect(win.error).not.toBeNull();
+    const helper = await rpc(ctx.anon, "_public_rate_hit", { p_bucket: "x", p_key: "y", p_limit: 1, p_window: "1 minute" });
+    expect(helper.error).not.toBeNull();
+  }, 90_000);
 
   it("conversión: la venta normal + quote_link_sale; el tipo llega al renglón vendido", async () => {
     const sale = await rpc(ctx.cashierA, "create_sale", {

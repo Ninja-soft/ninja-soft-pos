@@ -2039,6 +2039,20 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_public_rate_hit(p_bucket text, p_key text, p_limit integer, p_window interval)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_public_request_ip()"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -4552,6 +4566,20 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "audit_anchor_canonical(p_date date, p_heads jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "audit_anchors_guard()"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": false,
@@ -4577,6 +4605,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "audit_chain_verify(p_tenant uuid, p_from_seq bigint, p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "audit_chain_verify_anchor(p_date date)"
     },
     {
       "anon": false,
@@ -10138,6 +10173,13 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "public_rate_windows_sweep(p_batch integer, p_max_batches integer)"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -14370,6 +14412,15 @@
       "authenticated": "",
       "columns": {},
       "kind": "r",
+      "name": "audit_anchors",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
       "name": "audit_chain_heads",
       "policies": 0,
       "rls": true
@@ -16647,6 +16698,15 @@
       "kind": "r",
       "name": "promotions",
       "policies": 4,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "public_rate_windows",
+      "policies": 0,
       "rls": true
     },
     {

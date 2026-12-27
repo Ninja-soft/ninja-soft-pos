@@ -7453,6 +7453,50 @@ Las RPC `internal_*` ya auditan (SEC-42, `internalRpcAudit.test.ts`), pero varia
 
 `pnpm vitest run tests/unit/edgeAudit.test.ts`, `deno check` de las 3 Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.
 
+## ADR-205: Rate limit en las RPC públicas que no lo tenían (SEC-34)
+
+**Fecha:** 2026-12-27 · **Estado:** propuesta (sin aplicar en prod) · migración `20270201100000_sec34_public_rpc_rate_limit.sql` · **Hito:** seguridad
+
+### Contexto
+
+De las RPC que anon ejecuta a propósito (`supabase/security/anon-allowlist.json`), tenían límite `public_catalog_order_create` (`catalog_order_attempts`) y `api_token_issue` / `api_v1_*` (`api_rate_windows`, por credencial). Sin límite: `quote_public_get`, `quote_public_respond`, `public_catalog_order_status`, `public_catalog` y `public_product_sheet` (además `ai_public_config` y `public_plans`, config estática de la landing, fuera de alcance). Restricción: el incidente de Disk IO del 2026-12-26 (ADR-201) obliga a no sumar escrituras en caminos de lectura de alto tráfico.
+
+### Decisión
+
+- **Tabla `public_rate_windows(bucket, rate_key, window_start, hits)`**: ventana fija, **una fila por (bucket, clave, ventana)**, nunca una por request. `rate_key` = sha256 de la IP o del token (no se guardan en claro). PK compuesta, sin otros índices, `fillfactor = 50` para que `hits = hits + 1` sea HOT. RLS activa sin policies y sin grants a anon/authenticated.
+- **`_public_rate_hit(p_bucket, p_key, p_limit, p_window) → boolean`** (true = entra): `insert … on conflict do update set hits = hits + 1`. Si la ventana ya está en el tope **sólo lee** (no escribe): una inundación no genera WAL. Clave null → true (sin cabecera de IP se limita sólo por token). SECURITY DEFINER, `search_path = public, pg_temp`, **sin EXECUTE para anon ni authenticated**: lo llaman las RPC públicas, que son SECURITY DEFINER del dueño.
+- **`_public_request_ip()`**: primer valor de `x-forwarded-for` de `request.headers`.
+- **Límites** (error `raise exception 'rate_limited'`, igual que `public_catalog_order_create`):
+  - `quote_public_respond`: 20/min por IP y 5/min por token.
+  - `quote_public_get`: 60/min por IP.
+  - `public_catalog_order_status`: **60/min por token y 300/min por IP** (se aparta del 60/min por IP del backlog: la página `/c/[slug]/pedido/[token]` la llama desde un Server Component, así que la IP que ve PostgREST es la de Vercel, compartida por todos los compradores, y la página se auto-refresca cada 30 s; 60/min por IP cortaría a ~30 pestañas abiertas en total).
+- **`quote_public_respond` devuelve sus errores de negocio sin `raise`**: un `raise` revierte la request completa de PostgREST, contador incluido, y los intentos fallidos (token inexistente, ya respondido) no sumarían nunca. Devuelve el mismo cuerpo que PostgREST arma para un `raise` (`{code: "P0001", message: "<código>"}`) con HTTP 400 vía `set_config('response.status', '400', true)`; supabase-js expone el mismo `error.message`. Sólo cambia que la transacción se confirma (no había escrituras antes de esos errores).
+- `quote_public_get` y `public_catalog_order_status` pasan de STABLE a VOLATILE (escriben la ventana; PostgREST corre las STABLE en transacción de sólo lectura). Firma, grants y el resto del cuerpo, iguales.
+- **Limpieza**: `public_rate_windows_sweep()` borra ventanas de más de 20 minutos en lotes de 5.000 (tope 20 lotes por corrida); pg_cron `public-rate-windows-sweep` cada 10 minutos, registrado de forma idempotente (unschedule + schedule, se omite sin pg_cron).
+- **`public_catalog` y `public_product_sheet` NO se limitan en SQL**: son las lecturas de las tiendas públicas (`/c/[slug]`, `/p/[slug]/[code]`), de tráfico alto, y cada llamada sumaría un upsert (WAL, lo que causó el incidente de Disk IO). Además se llaman desde Server Components, así que la IP en la base sería la de Vercel y el límite no distinguiría compradores. Su protección queda en el borde: Vercel (Firewall/WAF y la mitigación de DDoS de la plataforma) para las páginas, y los límites propios de Supabase para quien pegue directo a `/rest/v1/rpc`.
+
+### Alternativas descartadas
+
+- **Una fila por request (como `catalog_order_attempts`)**: WAL e índice por cada llamada; descartado por el incidente.
+- **Ventana deslizante**: necesita varias filas o un array por clave; la fija alcanza para un freno de abuso.
+- **Contar con `raise` + subtransacción**: el error final revierte igual la transacción de PostgREST; haría falta una transacción autónoma (dblink), desproporcionado.
+- **Límite por IP en `public_catalog` con muestreo**: sigue escribiendo y la IP es la de Vercel.
+
+### Riesgos y deuda
+
+- **Deuda (SEC-34b)**: limitar `public_catalog` y `public_product_sheet` en el borde de forma explícita (regla de rate limit de Vercel Firewall por IP en `/c/*` y `/p/*`, o un limiter en memoria en esas rutas como `lib/api/ipRateLimit.ts`), y evaluar cachear `public_catalog` unos segundos. Las llamadas directas a PostgREST con la anon key no pasan por Vercel.
+- **IP de Vercel en `public_catalog_order_status`**: 300/min es compartido entre todos los compradores que siguen un pedido desde la misma IP de salida; si crece el tráfico, pasar la consulta al navegador o a una ruta con limiter en memoria. Con `rate_limited` la página hoy muestra 404.
+- **`x-forwarded-for`**: se toma el primer valor tal como lo arma el gateway de Supabase; si el gateway respetara un valor enviado por el cliente, el límite por IP se podría esquivar rotando la cabecera (el límite por token de `quote_public_respond` sigue valiendo).
+- Una escritura chica (HOT) por llamada en `quote_public_get`, `quote_public_respond` y `public_catalog_order_status`: tráfico bajo (un cliente mirando su presupuesto o pedido).
+- Ventana fija: en el borde de minuto se pueden pasar hasta 2× el tope en 2 s.
+- La migración crea una tabla nueva y reemplaza 3 funciones: sin locks sobre tablas en uso, segura con la base en uso.
+
+### Verificación
+
+`tests/integration/rls-presupuestos.test.ts` (el 6.º `quote_public_respond` seguido con el mismo token da `rate_limited` y el presupuesto queda sin responder; el flujo público de siempre sigue igual; tabla y helper cerrados a anon), paridad de grants estricta (`grants.expected.json`), security-lint y CI.
+
+---
+
 ## ADR-206: Cifrado de secretos en reposo (SEC-35)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar; sin clave cargada no cambia nada) · helper `supabase/functions/_shared/secretBox.ts` · **Hito:** F2 (seguridad) · Siguen: SEC-36 (generar y cargar la clave, humano), SEC-37 (backfill), SEC-38 (secretos que lee SQL)
@@ -7531,3 +7575,45 @@ Ninguno de esos campos públicos coincide con el patrón sensible, así que qued
 ### Verificación
 
 `pnpm vitest run tests/unit/secretBox.test.ts` (vectores fijos calculados con `node:crypto` `createCipheriv('aes-256-gcm')`, ida y vuelta, texto plano heredado, clave errónea, dato alterado, prefijos inválidos, objetos jsonb, caja con y sin clave, `payment_secrets` de punta a punta y guard de lectores), los tests existentes de `paymentSecrets`, `mpWebhooks`, `mpSignature`, `deliveryChannels`, `emailAddon` y `edgeAudit`, `deno check` de las Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.
+
+## ADR-207: Ancla diaria de la cabeza de la cadena de auditoría fuera de la base (SEC-40)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar) · Migración `20270201200000_sec40_audit_anchors` · Edge `audit_anchor` · helper `_shared/auditAnchor.ts` · **Base:** ADR-083 §6 (cadena por negocio, `audit_chain_heads`, `audit_chain_seal`, `audit_chain_verify`), ADR-052 (`internal_scope`), ADR-204 (`writeEdgeAudit`)
+
+### Contexto
+
+ADR-083 dejó pendiente "anclar la cabeza de la cadena fuera de la base": `audit_chain_verify` detecta una fila editada con acceso directo a la base, pero quien tenga superusuario puede reescribir la cadena entera **y** `audit_chain_heads` a la vez, y la verificación da ok. Hace falta una copia de las cabezas que la base no controle, sin sumar trabajo pesado (la base tuvo un incidente de Disk IO).
+
+### Decisión
+
+1. **Documento del ancla.** `{ v: 1, anchor_date, heads: [{ tenant, seq, hash }] }` con una cabeza por `tenant_key` de `audit_chain_heads` (`last_seq > 0`; `0000…` = registros de sistema), ordenadas por tenant. **JSON canónico**: claves ordenadas por unidad de código, sin espacios, arrays en orden (`canonicalJson`); `digest` = sha256 hex del texto UTF-8. Determinístico (no lleva hora de generación): el mismo día y las mismas cabezas dan el mismo digest. La versión `v` cambia si cambia el formato.
+2. **Edge `audit_anchor`** (cron `audit-anchor`, `0 6 * * *` UTC = 03:00 ART; `pg_cron` + `pg_net`, `X-Cron-Secret` = `platform_secrets.internal_cron.token`, anon key como Bearer, `verify_jwt = true` como `alerts_email` y `catalog_sync`). Fecha del ancla = fecha ART de la corrida. Inserta **primero** la fila de `audit_anchors` (`anchor_date` unique: dos corridas el mismo día no duplican; si pierde la carrera sigue con la fila existente) y después manda a dos destinos en paralelo, cada uno en su try/catch:
+   - **Email a operaciones**: destinatarios en `platform_secrets.audit_anchor.secrets.email` (uno o varios separados por coma) o el secret de Edge `AUDIT_ANCHOR_EMAIL`; sale por la cadena de proveedores del sistema (`sendWithChain`, los de `/internal/emails`) con el digest en el asunto y el cuerpo y el JSON canónico adjunto. Sin destinatario queda `no_recipient`.
+   - **Storage**: bucket privado `audit-anchors` (sin policies en `storage.objects`: sólo `service_role`), objeto `AAAA/MM/DD.json` con `upsert: false`. Si ya existe **no se sobrescribe**: se descarga, se compara y se anota `exists_same` (ok) o `exists_different` (falla, queda en el log).
+   El resultado de cada destino (`ok`, `status`, `at`, `detail`) va a `audit_anchors.destinations`; el fallo de uno no frena al otro. Una corrida posterior del mismo día **reintenta sólo los destinos que fallaron**, con el documento re-armado de la fila (mismo digest). Deja `audit_logs` (`audit_anchor_created` / `audit_anchor_retry`, `actor_user_id` null, `after_data.actor = "system:audit_anchor"`) antes de responder; sin nada pendiente, no escribe.
+3. **`audit_anchors`**: `id`, `created_at`, `anchor_date` unique, `digest` (hex de 64), `heads` (array), `destinations` (objeto). RLS sin policies, `revoke all` a `anon` y `authenticated`. Trigger `audit_anchors_immutable`: no se borra y sólo se puede cambiar `destinations`.
+4. **`audit_chain_verify_anchor(p_date)`** (SECURITY DEFINER, `search_path = public, pg_temp`). **Guard igual al de `audit_chain_verify`**: `service_role` o staff en `internal_scope()` (nunca `is_internal()` suelto). Se eligió ese y no sólo `service_role` porque es la misma herramienta del panel interno que ya verifica cadenas con esa regla, y el futuro botón de verificación lo necesita sin pasar por una Edge. **Comparación**: lo sellado hasta la fecha del ancla no puede cambiar, entonces por cada cabeza anclada `(tenant, seq, hash)`:
+   - la fila de `audit_logs` con ese `chain_seq` del negocio (o su lápida en `audit_log_tombstones` si la retención la borró) tiene que existir (`anchor_missing`) y tener el mismo `hash` (`anchor_mismatch`). Como cada `hash` encadena todo lo anterior (`sha256(prev:seq:row_hash)`), que el eslabón anclado siga igual y `audit_chain_verify` dé ok prueba que no cambió nada hasta ahí;
+   - la cabeza actual no puede estar por detrás del ancla (`head_regressed`);
+   - además recalcula el digest de la fila con `audit_anchor_canonical` (mismo texto que la Edge, `order by … collate "C"`) y avisa `digest_mismatch` si se editó la fila.
+   Devuelve `digest`: el control de verdad es compararlo con el del email o el del objeto, que son la copia que no controla la base. Una consulta indexada por negocio (`audit_logs_chain_idx` / PK de lápidas), corta a los 100 problemas.
+5. **Plan (CLAUDE.md §6).** Sin key nueva: es integridad de la auditoría (BASE, principio 3) y herramienta de plataforma.
+
+### Alternativas descartadas
+
+- **Sólo Storage del mismo proyecto:** el superusuario de la base también puede tocar `storage.objects`; el email sale del proyecto y queda en un buzón ajeno. Storage suma una copia legible por máquina y `upsert: false` evita pisar un ancla vieja por error.
+- **Anclar en un servicio externo de sellos de tiempo (RFC 3161, blockchain):** mejor garantía pero suma proveedor, credenciales y costo; queda como mejora si un auditor lo pide.
+- **Ancla en cada sellado (cada 5 minutos):** 288 filas y emails por día sin necesidad; una por día alcanza para acotar la ventana.
+- **Guardar todas las filas o un Merkle de todo `audit_logs`:** recorre la tabla entera (Disk IO). Las cabezas ya resumen la cadena.
+
+### Riesgos y deuda
+
+- **Ventana de un día:** lo auditado después del último ancla se puede reescribir sin que el ancla lo note (lo cubre el ancla siguiente sólo si la reescritura no tocó lo ya anclado).
+- La protección depende de que el email llegue a un buzón fuera del alcance de quien opera la base y de que alguien lo conserve. Sin destinatario configurado sólo queda la copia en Storage del mismo proyecto.
+- El reintento del mismo día lo dispara una corrida manual (el cron corre una vez); un día sin corrida no tiene ancla.
+- El tamaño crece con los negocios (~120 bytes por cabeza; 10.000 negocios ≈ 1,2 MB, bucket con tope de 5 MB).
+- Falta el botón de verificación del ancla en el panel interno.
+
+### Verificación
+
+`tests/unit/auditAnchor.test.ts` (JSON canónico, vectores fijos de digest, fecha ART, ruta, destinos pendientes, base64 por tramos, plantilla del SQL), `tests/integration/rls-audit-anchor.test.ts` (canónico SQL = Edge, ancla sembrada ok también tras más actividad, alterada por hash / seq / digest, fecha sin ancla, guard de acceso, inmutabilidad y unique), `pnpm lint`, `pnpm typecheck`, CI.

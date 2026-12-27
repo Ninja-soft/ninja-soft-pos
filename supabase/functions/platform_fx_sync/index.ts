@@ -26,11 +26,16 @@
 //      internal; exige super_admin (internal_staff_access().is_owner). Body
 //      { mode: "manual" } o { mode: "backfill", days }.
 //
+// Auditoría (SEC-33 · ADR-204): las escrituras van por platform_fx_ingest
+// (service_role, no audita: es un cache de datos externos). La Edge deja UNA
+// fila de resumen por corrida en audit_logs antes de responder.
+//
 // Deploy: verify_jwt=true (el cron manda el anon key como Bearer para pasar el
 // gateway; la autenticación real es el X-Cron-Secret o el JWT del usuario).
 // =============================================================================
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { FX_API_BASE, FX_CASA, addDaysISO, parseFxResponse, rowsSince, type FxApiRow } from "../_shared/fx/rates.ts";
+import { edgeAuditRow, writeEdgeAudit } from "../_shared/edgeAudit.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -109,7 +114,29 @@ async function run(admin: SupabaseClient, trigger: Trigger, days: number | null,
       p_casa: FX_CASA,
     });
     if (error) throw new Error(error.message);
-    return (data ?? {}) as Raw;
+    const saved = (data ?? {}) as Raw;
+    await writeEdgeAudit(
+      admin,
+      edgeAuditRow({
+        edge: "platform_fx_sync",
+        actorUserId: actor,
+        entityType: "platform_fx_run",
+        entityId: typeof saved.run_id === "string" ? saved.run_id : null,
+        action: "platform_fx_sync",
+        after: {
+          trigger,
+          status,
+          casa: FX_CASA,
+          from,
+          attempts,
+          received: rows.length,
+          upserted: saved.upserted ?? 0,
+          latest_date: saved.latest_date ?? null,
+          message: message.slice(0, 300),
+        },
+      }),
+    );
+    return saved;
   };
 
   try {

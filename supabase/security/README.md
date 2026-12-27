@@ -9,3 +9,7 @@ Codificación de privilegios de tablas: `s` SELECT, `i` INSERT, `u` UPDATE, `d` 
 # Auditoría de RPC internas
 
 - `internal-audit-allowlist.json`: RPC `internal_*` VOLATILE que escriben sin auditar porque sólo tocan tablas temporales (son de lectura). `tests/unit/internalRpcAudit.test.ts` (SEC-42) lee la última definición de cada `internal_*` en `supabase/migrations/` y falla si una escribe (`insert`/`update`/`delete`/`merge`) sin referenciar `audit_logs`, `write_audit_log(` o un `*_audit(`. Corre en el job `quality`, sin base.
+
+# Auditoría de Edges de plataforma
+
+- `edge-audit-allowlist.json`: Edges con guard de staff o de cron (`is_internal`, `internal_level`, `X-Cron-Secret`, `rpc("internal_*")`) que escriben directo (`.from(t).insert/update/upsert/delete`) sin referenciar `audit_logs`, con motivo y la lista exacta de escrituras. `tests/unit/edgeAudit.test.ts` (SEC-33 · ADR-204) falla si una Edge nueva escribe sin auditar ni justificar, si cambia la lista de escrituras de una justificada o si queda una entrada vieja. Para auditar: `writeEdgeAudit(admin, edgeAuditRow({...}))` de `supabase/functions/_shared/edgeAudit.ts`. Corre en el job `quality`, sin base.

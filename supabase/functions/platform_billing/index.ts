@@ -25,6 +25,9 @@
 // { ok: false, error: "platform_not_configured", reason } SIN llamar a ARCA:
 // la UI ofrece la carga manual ("sin verificar").
 // Rate limit: 10 consultas por hora por negocio y 300 por hora en total.
+// Auditoría (SEC-33 · ADR-204): la consulta a ARCA queda en
+// platform_fiscal_lookups (quién, negocio, CUIT); si la hace el staff sobre un
+// negocio ajeno, además una fila en audit_logs antes de responder.
 // Secretos: ARCA_KEY_ENC descifra la clave de la plataforma; Token y Sign no
 // se loguean ni se guardan.
 // =============================================================================
@@ -43,6 +46,7 @@ import {
   rateLimited,
 } from "../_shared/arca/padron.ts";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
+import { edgeAuditRow, writeEdgeAudit } from "../_shared/edgeAudit.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -183,7 +187,21 @@ Deno.serve(async (req) => {
     tenant_id: tenantId,
     requested_by: user.id,
   };
-  const { data: saved } = await admin.from("platform_fiscal_lookups").insert(row).select("fetched_at").maybeSingle();
+  const { data: saved } = await admin.from("platform_fiscal_lookups").insert(row).select("id, fetched_at").maybeSingle();
+  if (isStaff) {
+    await writeEdgeAudit(
+      admin,
+      edgeAuditRow({
+        edge: "platform_billing",
+        actorUserId: user.id,
+        tenantId,
+        entityType: "platform_fiscal_lookup",
+        entityId: (saved as { id: string } | null)?.id ?? null,
+        action: "padron_lookup",
+        after: { cuit, environment: env, status: parsed.status, refresh, by: "staff" },
+      }),
+    );
+  }
 
   if (parsed.status === "ok") {
     return json({ ok: true, cached: false, status: "ok", persona: parsed.persona, fetched_at: (saved as { fetched_at: string } | null)?.fetched_at ?? null });

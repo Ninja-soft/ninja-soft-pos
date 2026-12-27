@@ -7376,3 +7376,43 @@ SEC-31 pedía validar `x-signature` de Mercado Pago en `mp_webhook` y `mp_orders
 ### Verificación
 
 `pnpm vitest run tests/unit/mpSignature.test.ts tests/unit/mpWebhooks.test.ts`, `pnpm lint`, CI.
+
+## ADR-204: Auditoría en las Edges de plataforma que escriben directo con service_role (SEC-33)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (sin desplegar) · Edges `staff_payouts`, `platform_billing`, `platform_fx_sync` · helper `_shared/edgeAudit.ts` · **Hito:** F2 (criterio "toda acción administrativa queda en `audit_logs`")
+
+### Contexto
+
+Las RPC `internal_*` ya auditan (SEC-42, `internalRpcAudit.test.ts`), pero varias Edges del panel interno y crons escriben con `service_role` sin pasar por ellas. Revisión de las cuatro señaladas en el backlog:
+
+- **`staff_payouts`:** la estimación de ~7 escrituras era alta. El cierre va por `internal_staff_close_run` (con el JWT del usuario; audita con `staff_audit`). La única escritura directa es `staff_mp_lookups.insert` en `mp_lookup` (3 caminos: MP no encontró, no se pudo leer, ok), **sin auditoría**.
+- **`platform_mp_reconcile`:** sin escrituras directas. `platform_recon_begin` abre la corrida (fila técnica) y `platform_recon_finish` graba resultado, diferencias, comisiones y `audit_logs` en la misma transacción; todos los caminos (ok, degradada, error) pasan por `finish`.
+- **`platform_fx_sync`:** sin escrituras directas; `platform_fx_ingest` hace el upsert de `platform_fx_rates` y la fila de `platform_fx_runs`, **sin auditoría**.
+- **`platform_billing`:** `platform_fiscal_lookups.insert` por cada consulta real a ARCA (padrón A5). La tabla ya guarda negocio, CUIT y `requested_by`, pero la consulta del staff sobre un negocio ajeno no quedaba en `audit_logs`.
+
+### Decisión
+
+- **Helper `_shared/edgeAudit.ts`:** `edgeAuditRow` (pura) arma la fila con el esquema real (`tenant_id`, `actor_user_id`, `entity_type`, `entity_id`, `action`, `before_data`, `after_data`, `reason`); `after_data.edge` siempre, y sin usuario `actor_user_id = null` con `after_data.actor = "system:<edge>"`. Los ids que no son uuid van a `null` (la columna es uuid). `writeEdgeAudit` inserta **antes de responder** y, si falla, lo deja en el log de la función sin romper la respuesta (son consultas, no cambios de datos de negocio).
+- **`staff_payouts` · `mp_lookup`:** una fila `staff_mp_lookup` por consulta con operación, monto esperado, ok/error, id del lookup, estado y monto de MP, resultado del control y nickname de la cuenta. **Sin datos del pagador ni del destinatario** (email, documento, CBU) ni el token. El armado vive en `_shared/staff/audit.ts` (`mpLookupAuditRow`, testeado).
+- **`platform_billing`:** fila `padron_lookup` (entity `platform_fiscal_lookup`) sólo cuando la consulta la hace el staff con `x-ninja-scope: internal`; la del propio dueño queda en `platform_fiscal_lookups`, que ya es su bitácora.
+- **`platform_fx_sync`:** decisión por defecto para crons que sólo cachean datos externos: **una fila de resumen por corrida** (`platform_fx_sync`, entity `platform_fx_run` con el `run_id`), con trigger, estado, recibidos, actualizados y última fecha. No por cotización.
+- **`platform_mp_reconcile`:** sólo un comentario en la Edge; no se toca.
+- **Guard estático `tests/unit/edgeAudit.test.ts`:** recorre cada Edge (sin `_shared`, sin comentarios); si tiene guard de staff o cron (`is_internal`, `internal_level`, `X-Cron-Secret`, `rpc("internal_*")`) y escribe con `.from(t).insert|update|upsert|delete`, tiene que referenciar `audit_logs` / `writeEdgeAudit(` o figurar en `supabase/security/edge-audit-allowlist.json` con motivo y la lista **exacta** de escrituras (una escritura nueva o una entrada vieja hacen fallar el test). Allowlist inicial: `ai_assistant` (historial del propio usuario y consumo; `is_internal` sólo habilita el modo de prueba), `alerts_email` (bandeja de salida), `arca_padron` (cache público y bitácora propia de consultas; la prueba del staff audita por `arca_padron_test_record`), `internal_create_tenant` (la RPC audita el alta; `users.full_name` del invitado y el mail de bienvenida).
+
+### Alternativas descartadas
+
+- **Auditar dentro de `platform_fx_ingest` / `platform_recon_begin`:** obliga a una migración y a desplegarla junto con la Edge; el resumen por corrida desde la Edge alcanza y `finish` ya cubre la conciliación.
+- **Auditar cada consulta del dueño al padrón:** duplica `platform_fiscal_lookups` sin agregar información.
+- **Guard por tabla escrita y por cliente (service_role vs JWT):** no se distingue con un análisis estático simple; el guard es por Edge y la allowlist fija la lista exacta de escrituras.
+
+### Riesgos y deuda
+
+- **Volumen de `audit_logs`:** `platform_fx_sync` corre lunes a viernes cada hora de 10 a 15 (~6 filas por día hábil, ~130 por mes); `mp_lookup` y el padrón del staff son acciones manuales. Despreciable.
+- Si el insert de auditoría falla, la consulta responde igual (queda en el log de la Edge); no hay reintento.
+- Una corrida de `platform_fx_sync` cuyo `platform_fx_ingest` falla no deja fila (tampoco queda en `platform_fx_runs`).
+- El guard sólo ve escrituras con la forma `.from("tabla").<op>(`; un builder guardado en variable o el nombre de tabla dinámico no se detecta. Tampoco revisa RPC de `service_role` que no son `internal_*` (p. ej. `platform_recon_begin`).
+- Falta desplegar `staff_payouts`, `platform_billing` y `platform_fx_sync`.
+
+### Verificación
+
+`pnpm vitest run tests/unit/edgeAudit.test.ts`, `deno check` de las 3 Edges cambiadas, `pnpm typecheck`, `pnpm lint`, CI.

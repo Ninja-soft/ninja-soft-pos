@@ -270,6 +270,19 @@ export function useOfflinePos(ctx: {
     return () => clearInterval(t);
   }, [online, pending, syncNow]);
 
+  // PRD-69: lo que queda en este dispositivo del turno (para el aviso del cierre).
+  const shiftCounts = useCallback(
+    async (shiftId: string): Promise<{ pending: number; hold: number }> => {
+      if (!queue || !scope) return { pending: 0, hold: 0 };
+      try {
+        return await queue.shiftCounts(scope, shiftId);
+      } catch {
+        return { pending: 0, hold: 0 };
+      }
+    },
+    [queue, scope],
+  );
+
   // ── Guardar una venta offline ────────────────────────────────────────────
   const saveSale = useCallback(
     async (input: OfflineSaleInput): Promise<OfflineSaveResult> => {
@@ -357,6 +370,7 @@ export function useOfflinePos(ctx: {
     saveSale,
     syncNow,
     releaseHeld,
+    shiftCounts,
   };
 }
 

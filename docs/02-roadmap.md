@@ -1256,7 +1256,7 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] `supervisor_authorize` acepta todos los modos según la política de la acción; bloqueo por supervisor y por quien pide, tope por minuto, auditoría con el modo.
   - [x] Política del dueño: modos del negocio, modo por defecto, período del rotativo, duración máxima y modos por acción.
   - [x] Aviso al supervisor cuando se usa su PIN o se bloquea por intentos: campana (por defecto) y mail opcional por la Edge `alerts_email`, preferencia por supervisor en Mis PINes (ADR-213). *(SEC-39, 2026-12-27; WhatsApp fuera de alcance)*
-  - [ ] Pendiente: cifrado en reposo de los secretos con Vault *(diseño en ADR-206 §6: clave en `vault.secrets` + `pgcrypto` en SECURITY DEFINER; implementación SEC-38. Los secretos que sólo lee una Edge ya tienen la caja `_shared/secretBox.ts`, SEC-35)*.
+  - [x] Cifrado en reposo de los secretos rotativo y TOTP con la clave de Vault `pin_secrets_kek` (`_pin_seal` / `_pin_open` con `pgcrypto`, backfill idempotente, lo heredado en claro se sigue leyendo; ADR-214). *(SEC-38, 2026-12-27, migración `20270202180000`)*
 
 - [~] **H117: Visor de auditoría del negocio.** *(2026-10-12, ADR-051: visor, diff, XLSX y lectura restringida hechos; 2026-10-13, ADR-083: inmutabilidad, retención y hash encadenado hechos; alertas pendientes)* · *Registrar: BASE (principio 3). Visor: OPTIONAL `auditoria` (existe, Business; deja de ser MARKETING-FUTURO).*
   - [x] RPC `audit_log_search` con filtros por usuario, sucursal, acción, entidad y fechas, paginada; detalle con diff antes / después; export XLSX.
@@ -1913,7 +1913,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
-| **F17** | 101/133 | 18 | 14 | 76% | 83% |
+| **F17** | 102/133 | 18 | 13 | 77% | 83% |
 | **F18** | 42/114 | 55 | 17 | 37% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 32/78 | 0 | 46 | 41% | 41% |
@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 720/1346 | 322 | 304 | 53% | 65% |
+| **Total** | 721/1346 | 322 | 303 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

@@ -2935,6 +2935,48 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_apply_refund(p_request uuid, p_method text, p_reference text, p_detail jsonb, p_actor uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_build_plan(p_tenant uuid, p_contracted timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_withdrawal_html(p text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, extensions, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_new_code()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_notify_received(p_req platform_withdrawal_requests)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_notify_resolved(p_req platform_withdrawal_requests)"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -7369,6 +7411,34 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "internal_withdrawal_mark_refunded(p_request uuid, p_method text, p_reference text, p_detail jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_withdrawal_refund_plan(p_request uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_withdrawal_requests(p_status text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_withdrawal_resolve(p_request uuid, p_action text, p_tenant uuid, p_note text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "inventory_movements(p_store_id uuid, p_product_id uuid, p_limit integer, p_before timestamp with time zone)"
     },
     {
@@ -8430,6 +8500,13 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "my_withdrawal_status()"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -8966,6 +9043,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "owner_set_billing_profile(p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "owner_withdraw_subscription(p_reason text)"
     },
     {
       "anon": false,
@@ -9882,6 +9966,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "platform_withdrawal_contract(p_tenant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "pos_order_config(p_tenant uuid)"
     },
     {
@@ -10282,6 +10373,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "public_rate_windows_sweep(p_batch integer, p_max_batches integer)"
+    },
+    {
+      "anon": true,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "public_withdrawal_request(p_email text, p_doc text, p_name text, p_reason text, p_website text)"
     },
     {
       "anon": false,
@@ -16563,6 +16661,15 @@
       "kind": "r",
       "name": "platform_transfer_reports",
       "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "platform_withdrawal_requests",
+      "policies": 1,
       "rls": true
     },
     {

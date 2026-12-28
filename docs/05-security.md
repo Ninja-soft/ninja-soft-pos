@@ -237,7 +237,7 @@ En caso de incidente confirmado:
 
 ## 14. Superficie anónima (SEC-13)
 
-Las únicas funciones SECURITY DEFINER que `anon` puede ejecutar son las de `supabase/security/anon-allowlist.json` (19). `tests/unit/anonAllowlist.test.ts` exige que coincidan con `grants.expected.json`, y la paridad estricta de CI exige que la base coincida con el esperado: una función nueva expuesta a anon sin pasar por la allowlist rompe CI. Relevamiento del 2026-11-17 leyendo cada cuerpo en producción.
+Las únicas funciones SECURITY DEFINER que `anon` puede ejecutar son las de `supabase/security/anon-allowlist.json` (20). `tests/unit/anonAllowlist.test.ts` exige que coincidan con `grants.expected.json`, y la paridad estricta de CI exige que la base coincida con el esperado: una función nueva expuesta a anon sin pasar por la allowlist rompe CI. Relevamiento del 2026-11-17 leyendo cada cuerpo en producción.
 
 **API pública (`_api_auth(token, scope)`)**: token `nsat_(test_)?` + 64 hex (`gen_random_bytes(32)`, 256 bits, 1 h de vida), buscado por `sha256` (equivalente a tiempo constante), cliente y token no revocados ni vencidos, rate limit por cliente (ventana deslizante, 600/min por defecto) **después** de resolver el token, negocio no suspendido ni dado de baja, feature `api_publica` y scope.
 
@@ -256,6 +256,7 @@ Las únicas funciones SECURITY DEFINER que `anon` puede ejecutar son las de `sup
 | `public_catalog_order_status(token)` | token, `sha256`, origen catálogo | hash | estado, líneas, **nombre y dirección del cliente**, seguimiento | no (SEC-34) | sin chequeo de estado del negocio (SEC-54) |
 | `public_plans()` | nada | — | planes activos con precio y límites | no | — |
 | `public_product_sheet(slug, product)` | negocio activo, feature `etiquetas_pro`, producto del negocio | uuid del producto | ficha con precio, medios y cuotas | no (SEC-34) | no excluye insumos ni exige `catalogo_publico` (SEC-57) |
+| `public_withdrawal_request(email, doc, name, reason, website)` | honeypot, email, documento de 7 a 11 dígitos, largos; vincula el negocio sólo si el email es del dueño de uno solo (no lo revela) | — (la Res. 424/2020 prohíbe pedir registro) | `{ok, code}`: el código del pedido; **manda email** a la dirección cargada; audita | 5 por IP (`cf-connecting-ip`), 3 por email y 300 global cada 10 min; dedupe 24 h por email + documento (FIS-055, ADR-237) | relay de emails acotado por el tope por email y global |
 | `quote_public_get(token)` | token 32–80 chars | **texto plano**, igualdad | cliente con **documento y dirección**, ítems, totales, datos del emisor | no (SEC-34) | token sin hash (SEC-53); sin estado del negocio ni vencimiento del link (SEC-54) |
 | `quote_public_respond` | mismo token, `FOR UPDATE`, borrador o enviado, no vencido | texto plano | `{status}`; audita | no (SEC-34) | acepta borradores (SEC-55); token sin hash (SEC-53) |
 

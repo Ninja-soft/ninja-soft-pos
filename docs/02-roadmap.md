@@ -1512,7 +1512,8 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] NC y ND con `CbtesAsoc` y tope de montos.
   - [ ] Refacturación, también por letra equivocada.
   - [ ] Bonificaciones: sobre el próximo cargo, crédito a cuenta, meses sin cargo y condonación. Todas con topes por nivel y aprobación.
-  - [ ] Baja con devolución y botón de arrepentimiento.
+  - [ ] Baja con devolución.
+  - [x] Botón de arrepentimiento (FIS-055 · [ADR-237](./17-decision-log.md), Res. 424/2020 SCI y Ley 24.240 art. 34): link en el pie de `/login` (página de inicio), página pública `/arrepentimiento` sin registro con código de identificación en pantalla y por email, botón del dueño durante los 10 días corridos, bandeja en Cobranzas › Arrepentimientos (aprobar cancela ya; reintegro por Mercado Pago con la Edge `platform_withdrawal_refund` o registrado por el staff; NC pendiente de H130). Migración `20270204160000_fis055_boton_arrepentimiento`. Tests `tests/unit/withdrawal.test.ts`, `tests/integration/rls-arrepentimiento.test.ts`, `tests/e2e/arrepentimiento.spec.ts`. Texto legal a validar con un abogado (FIS-056).
 - [ ] **H134 · F20-8: suscripción por cuenta corriente.** En producción desde el 14/10 ([ADR-120](./17-decision-log.md), #420): migración `20261116100000_cobranza_cuenta_corriente` aplicada y Edges `mp_billing_webhook` y `mp_subscription_checkout` desplegadas (webhook en `hooks.soft.ninja`).
   - [x] Avisos de cobro periódicos (`statement_frequency`): una vez por cuota, cada N días hasta que pague o resumen mensual, días antes del vencimiento y destinatarios por negocio; cron diario `platform-payment-notices` y envío manual.
   - [x] Cuentas bancarias con CBU validado, cargadas con el editor de Transferencia (logos de bancos), y email y WhatsApp para comprobantes.
@@ -1916,13 +1917,13 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F17** | 102/133 | 18 | 13 | 77% | 83% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
-| **F20** | 32/78 | 0 | 46 | 41% | 41% |
+| **F20** | 33/79 | 0 | 46 | 42% | 42% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 724/1346 | 320 | 302 | 54% | 66% |
+| **Total** | 725/1347 | 320 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

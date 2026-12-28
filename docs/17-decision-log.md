@@ -8388,3 +8388,48 @@ El roadmap F1.5 pide la primera corrida verde del smoke con sesión QA contra pr
 ### Rollback
 
 Borrar la variable `NIGHTLY_PROD_SMOKE` (apaga el smoke) o deshabilitar el workflow; para volver al drift propio, restaurar el `schedule` de `drift.yml`.
+
+---
+
+## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270204140000_fis046_platform_run_guard.sql` · **Base:** ADR-229 (OPS-35, recolector de incidentes), ADR-131 (H136, conciliación de MP), ADR-208 (no aplica: el job no hace http)
+
+### Contexto
+
+La tarjeta FIS-046 (cola autónoma, contexto de 2026-11) decía que `platform_mp_reconcile` no grababa corridas desde el 2026-11-04 aunque pg_cron marcaba "succeeded". **Verificado en prod el 2026-12-27: no era así.** `platform_mp_recon_runs` tiene 75 corridas, todas `ok`, una por día desde el 2026-10-15 sin huecos (incluidas las del 04/11 al 16/11). La última es del 2026-12-27 07:00 UTC, y `function_edge_logs` muestra `POST | 200` de la Edge a esa hora. No hubo un fallo que corregir: fue un error de lectura cuando se armó la tarjeta.
+
+El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encola el `net.http_post`. Si la Edge falla (401 por `verify_jwt`, secreto rotado, error antes de `platform_recon_begin`), el recolector de OPS-35 no lo ve, porque sólo mira `cron.job_run_details`.
+
+### Decisión
+
+1. **`ops_platform_run_signals(p_now)`**, SECURITY DEFINER, sólo `service_role`. Para cada cron de plataforma con tabla de corridas propia, si el job existe y está activo:
+   - `norun:<jobname>` (high): la última corrida **de cron** (no manual) es más vieja que la ventana. Ventanas:
+     - `platform-mp-reconcile` / `platform_mp_recon_runs`: 26 h (es diario).
+     - `platform-fx-sync` / `platform_fx_runs`: 26 h, o 74 h si la última corrida fue un viernes UTC. Corre lun-vie 13-18 UTC y graba una fila por corrida, feriados incluidos. De viernes 18 a lunes 13 son 67 h.
+   - `badrun:<jobname>` (medium): la última corrida de cron quedó `degraded` o `error`, o sigue `running` hace más de 1 h. Así una credencial de MP vencida, que la Edge ya graba como `degraded`, también avisa: la decisión por defecto de la tarjeta.
+   - Costo: una lectura de 1 fila por índice (`started_at desc` / `created_at desc`) por job.
+2. **`ops_collect_incidents()`** se recrea con el cuerpo de OPS-35 completo, más la sección 1b:
+   - Hace upsert de cada señal como incidente `cron`: count 1 al abrir y 0 mientras siga.
+   - Resuelve los `norun:` / `badrun:` cuya señal desapareció.
+   - Excluye esos prefijos de la resolución de fallos de cron por "24 h sin fallos".
+   - Suma `platform_runs` al resultado.
+3. Los incidentes salen por el mismo canal que el resto (OPS-36 avisará al staff). No se agrega UI.
+
+**Alternativas descartadas.**
+- (a) Una tabla registro de crons vigilados: más superficie para dos jobs. El día que haya un tercero, se suma una fila al `values` y una rama de lectura.
+- (b) Comparar contra `net._http_response`: se purga a las 6 h y no dice si la Edge grabó la corrida.
+- (c) Mirar sólo el código HTTP de la Edge en los logs: no es accesible desde SQL.
+
+### Riesgos y seguimiento
+
+- `nubceo_runs`, `catalog_sync_runs` y `staff_payout_runs` son por negocio y no entran.
+- Si cambia el horario de un job, revisar su ventana.
+- Todas las corridas de conciliación dieron "0 pagos de Mercado Pago en 72 h": que eso sea real lo revisa FIS-047, con Lucas.
+- El cron `platform-mp-reconcile` en prod todavía tiene la URL del proyecto escrita en el comando (job 40). No hace daño en prod, pero no sigue ADR-208. Queda fuera de alcance.
+- Un job desactivado a propósito (`cron.job.active = false`) no da señal y resuelve sus `norun:` / `badrun:` abiertos. Si hace falta avisar también de eso, sumar una señal aparte.
+- `sample` pasa por `ops_redact`, que no reconoce tokens de MP (`APP_USR-…`). Hoy la Edge sólo graba en `message` textos fijos (`mpErrorMessage`, `NO_CREDENTIALS`) y conteos, nunca la respuesta cruda de MP.
+
+### Rollback
+
+Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.

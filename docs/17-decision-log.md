@@ -7652,6 +7652,10 @@ Aparte, en un incidente de sobrecarga de la base, las Edge que leen `platform_se
 
 `tests/unit/cronAuth.test.ts` (ok / 403 / 503, excepción del cliente, `console.error` sólo en el 503), `tests/unit/cronMigrationsLint.test.ts`, la línea `ops58:` y `ops58_remaining_prod_jobs=0` en el log del job `rls` de CI, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
 
+### Addendum OPS-58b (2026-12-27)
+
+Las 11 Edge de cron que quedaban con la lectura inline (`account_reminders`, `alerts_email`, `audit_anchor`, `ml_full`, `ml_worker`, `mp_update_subscription_amount`, `nubceo_sync`, `platform_fx_sync`, `platform_mp_reconcile`, `settlements`, `shipping`) pasan a `verifyCronSecret`. Las seis que comparaban con `!==` ahora usan `safeEqual`. Se borran las copias locales de `safeEqual` (`nubceo_sync`, `settlements`, `shipping`); `ml_full` y `ml_worker` dejan de importar la de `_shared/mercadolibre/runtime.ts`, que queda (exportada, sin uso) para no sumar al deploy las otras Edge `ml_*` que importan ese archivo. Donde el cron es una rama entre varias (JWT de usuario, dueño o staff) sólo cambia esa rama; la elección de rama sigue igual (por header `X-Cron-Secret` presente, por `body.mode === "cron"` en `ml_full` y `settlements`). En `ml_full` y `ml_worker` se agrega un `if (!cronSecret) return 403` antes de la consulta para que una llamada sin header siga siendo 403 aunque la base falle (antes leían el secreto igual). Único cambio de comportamiento: error al leer `platform_secrets` → 503 `secret_lookup_failed` en vez de 403 (o 500 si el cliente lanzaba). Ya no queda ninguna Edge con `internal_cron` inline: `tests/unit/cronAuth.test.ts` lo verifica para las 16 y para el resto. Redeploy de esas 11 Edges (ningún `_shared` cambia).
+
 ## ADR-209: Barrido automático de la superficie anon y cross-tenant del Data API (SEC-49)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada · Script `scripts/security/surface-sweep.mjs` (`pnpm security:sweep`) · Paso informativo del job `rls` de CI · **Base:** ADR-052 (`internal_scope`), SEC-07 (grants explícitos), SEC-13 (`anon-allowlist.json`), SEC-15 (lint de seguridad, `tenant-param-allowlist.json`)
@@ -7687,3 +7691,135 @@ Los tests de RLS prueban casos escritos a mano y el lint de SEC-15 mira el catá
 ### Verificación
 
 `tests/unit/surfaceSweep.test.ts` (guard de destino, PRNG y args por tipo, parámetros de negocio, clasificación, severidades, diff de conteos, SQL del catálogo, markdown), corrida en el job `rls` de CI, `pnpm lint`, `pnpm typecheck`.
+
+## ADR-210: Guards cross-tenant en PIN de supervisor, rol por local y panel del dueño (SEC-49a / SEC-49b)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202140000_sec49ab_cross_tenant_guards.sql` · **Base:** ADR-209 (barrido de superficie), ADR-060 (PIN autenticador), ADR-051 (PIN de supervisor)
+
+### Contexto
+
+La fase 3 del barrido (ownerA con IDs del negocio B) marcó seis RPC que responden 2xx:
+
+- **SEC-49a.** `supervisor_unlock(p_user_id)`, `supervisor_methods_reset(p_user_id)`, `supervisor_clear_pin(p_user_id)` y `account_clear_supervisor_pin(p_user_id)` devolvían `{ ok: true }` con un usuario de B. Todas sus escrituras filtran por `current_tenant_id()`, así que B no se tocaba, pero `supervisor_unlock` y `supervisor_methods_reset` insertaban siempre una fila de `audit_logs` en A sobre un `user_id` ajeno (las dos de borrar PIN sólo auditan `if found`, que con un usuario ajeno nunca pasa).
+- **SEC-49b.** `user_store_role(<local de B>)` devolvía `"owner"` y `owner_dashboard_stats(<local de B>)` devolvía datos.
+
+### Veredicto SEC-49b: no es fuga, es una respuesta engañosa
+
+- `user_store_role` (última definición `20261013110000`) lee `tenant_users` con `tenant_id = current_tenant_id()` y `user_id = auth.uid()`: el dueño devuelve su propio rol antes de mirar el local. Para el resto, `p_store_id` sólo filtra `staff_branch_assignments` del mismo negocio y del mismo usuario. Nunca lee una fila de B: `"owner"` es el rol de ownerA en A.
+- `owner_dashboard_stats` (última definición `20261017130000`) filtra `stores`, `sales` y `cash_shifts` por `tenant_id = v_tenant` **y** `= any (user_allowed_store_ids())` (sucursales de A). Con un local de B devuelve `by_store: []`, `by_hour` con 24 ceros, `open_shifts: 0` y `staff` con los conteos del personal **de A** (ese bloque no filtra por sucursal). La marca de B del barrido nunca aparece. Es lo que ve el barrido como `data` → `review`.
+
+### Decisión
+
+1. **SEC-49a.** Las cuatro funciones, copia exacta de su última definición (`20261023100000` para las tres `supervisor_*`, `20261011200300` para `account_clear_supervisor_pin`), suman tras los chequeos de rol y antes de escribir: si el usuario objetivo no tiene fila en `tenant_users` del negocio (cualquier `status`: una persona dada de baja sigue siendo del negocio y el dueño puede limpiar su PIN; `tenant_users` nunca se borra físicamente), `raise 'forbidden'` con `42501`. Es el código que el front ya maneja (`modules/customers/account.ts` lo traduce; `modules/security/api.ts` muestra el mensaje) y no distingue "no existe" de "es de otro negocio". El propio usuario siempre es miembro: el caso `p_user_id` null no cambia.
+2. **SEC-49b.** Sin fuga, pero se corrige la respuesta: `user_store_role(p)` devuelve null si `p` no es un local del negocio (con `p` null sigue igual). Es seguro para todos los llamadores SQL (`create_sale` y familia, `void_sale`, ventas en espera, cobros en espera): usan `coalesce(user_store_role(..), v_role)` o le pasan el `store_id` de una fila del propio negocio. `owner_dashboard_stats(p)` devuelve null si `p` no está entre las sucursales permitidas del usuario; la UI (`OwnerLive`) sólo ofrece esas, y con null `fetchOwnerStats` tira error y el panel muestra su aviso neutro.
+3. Grants, `SECURITY DEFINER` y `search_path` sin cambios (`grants.expected.json` no cambia). Sin key de plan nueva: es endurecimiento, no función del producto.
+
+### Alternativas descartadas
+
+- **Código `user_not_in_tenant` / `member_not_found`:** el front no lo traduce en estos flujos y la UI nunca manda un usuario ajeno; `forbidden` es lo que ya maneja.
+- **Dejar `owner_dashboard_stats` con la forma vacía:** sigue mostrando el personal de todo el negocio con una sucursal que no se puede ver, y el barrido lo sigue viendo como `data`.
+
+### Verificación
+
+`tests/integration/rls-sec49ab-cross-tenant.test.ts` (dos negocios: forbidden y sin audit con un usuario de B, el PIN de B sigue, el flujo normal audita; `user_store_role` y `owner_dashboard_stats` null con un local de B y correctos con el propio), job `rls` de CI y barrido, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-211: Catálogos públicos por diseño, catálogos cerrados a anon y `gen_voucher_code` fuera del Data API (SEC-49c)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202150000_sec49c_anon_catalog_tables.sql` · Allowlist `supabase/security/anon-public-tables.json` · **Base:** ADR-209 (barrido de superficie), ADR-184 (SEC-07, grants explícitos), SEC-13 (`anon-allowlist.json`)
+
+### Contexto
+
+El barrido de SEC-49 (ADR-209) dejó 7 hallazgos `medium`: anon lee seis catálogos por el Data API (`feature_flags`, `features`, `payment_providers`, `plan_addons`, `plans`, `shipping_providers`) y ejecuta `gen_voucher_code()`, una INVOKER VOLATILE que devuelve un código de vale. SEC-07 le dejó a anon el SELECT de casi todas las tablas y que RLS decida; estas seis tienen policies `using (true)` (o `tenant_id is null` en `plans`), así que anon ve filas.
+
+### Decisión
+
+1. **Públicos por diseño: `plans` y `features`.** Los leen sin sesión el panel de login y alta (`components/auth/ValuePanel.tsx`, layout de `(auth)`), el alta (`useSignupPlans` en `app/(auth)/signup/page.tsx` y `SignupStepPlan`) y la comparación de planes del paso Plan (`components/saas/PlanCards.tsx`, que lee `features` para la matriz de `lib/saas/planComparison.ts`). En el alta por email el usuario todavía no tiene sesión en el paso 3. Columnas: todas son de catálogo comercial (nombre, precio, límites, módulos, imagen, `trial_days`; `features`: key, label, grupo, `is_basic`, sort). La policy `plans_select` ya le muestra a anon sólo los planes globales (`tenant_id is null`): los custom de un negocio siguen cerrados. Sin grants por columna ni vista: los selects del front piden columnas puntuales, pero restringir columnas arriesga romper el alta sin ganar nada (no hay columnas sensibles).
+2. **Cerrados a anon: `feature_flags`, `payment_providers`, `plan_addons`, `shipping_providers`.** `revoke select … from anon`; authenticated no cambia. Lectores:
+   - `feature_flags`: sólo el panel interno (`modules/internal/api.ts`); `tenant_has_feature`, `tenant_has_feature_for`, `ai_available` e `internal_set_flag` son SECURITY DEFINER. Exponía el catálogo de rollout interno (keys y descripciones con `[per_tenant]`).
+   - `payment_providers`: panel del dueño (`PaymentMethodsCard`) y reportes (`modules/payments/fees.ts`), autenticados.
+   - `plan_addons`: panel interno y la Edge `ai_assistant` (service_role). El alta muestra el precio del addon IA con `ai_public_config()` (allowlisted), no con esta tabla.
+   - `shipping_providers`: envíos del panel (`modules/shipping/api.ts`), autenticado.
+   Todas las funciones SQL que leen estas cuatro tablas son SECURITY DEFINER (corren como owner) y ninguna policy de otra tabla las consulta: anon no pasa a recibir errores en lecturas que hoy le devuelven vacío. Las páginas públicas (`/c`, `/p`, `/pagar`, `/presupuesto`, `/developers`) usan RPC DEFINER o Edges.
+3. **`gen_voucher_code()`: `revoke execute … from public, anon, authenticated`.** Sólo la llaman `return_sale_v2` y `mp_refund_fallback`, SECURITY DEFINER; no hay llamadas desde el front ni desde Edges. service_role conserva su grant. Es INVOKER, así que no entra en `anon-allowlist.json` (sólo DEFINER).
+4. **Allowlist de tablas públicas** `supabase/security/anon-public-tables.json` (tabla, `ops`, grupo, motivo). Sólo admite `select`: un insert aceptado por anon sigue siendo `high`. El barrido (`publicTablesMap` + `anonTableSeverity(op, cls, publicOps)`) reporta esas lecturas como `allowlisted` en una sección aparte del markdown y las saca de la tabla de hallazgos de la fase 2. `tests/unit/anonAllowlist.test.ts` exige que cada tabla de la allowlist tenga RLS y SELECT de anon en `grants.expected.json`, y que las cuatro cerradas y `gen_voucher_code` sigan sin anon.
+5. `grants.expected.json` actualizado (anon `""` en las cuatro tablas; `gen_voucher_code` sin anon ni authenticated) y `tests/unit/grantsMigration.test.ts` registra los cuatro cambios de grants posteriores a SEC-07. Sin key de plan nueva: es endurecimiento, no función del producto.
+
+### Ítems `review` del barrido (no se tocan)
+
+Corrida del job `rls` de #634 (base de esta tanda), fase 3 (ownerA con IDs de B), 14 `review`; ninguno trae la marca de B:
+
+- **Helpers puros que formatean sus args** (INVOKER inmutables, también en `info` de la fase 1): `_delivery_order_label`, `_dunning_email_html`, `audit_log_row_hash`, `nubceo_venta_id`. Devuelven texto armado con lo que se les pasa.
+- **`acc_tenant_gone(p_tenant)`**: INVOKER, `not exists (select 1 from tenants …)` con los permisos del que llama; con B (o sin sesión) siempre `true` porque RLS no deja ver el negocio ajeno. No es oráculo de existencia.
+- **Reportes con un local de B que devuelven la forma vacía**: `gastro_delivery_report`, `gastro_kitchen_report`, `gastro_tables_report`, `gastro_top_items_report`, `gastro_turnover_report`, `sales_report`. Filtran por el negocio actual: ceros y listas vacías.
+- **Escrituras con un ID aleatorio que no tocan nada**: `mark_comanda_printed`, `mark_delivery_comanda_printed` (`{"marked":0}`), `delivery_channel_bill_pending` (`no_open_shift`; resuelve el turno del negocio actual).
+
+Mejora posible (deuda, no bug): que los reportes devuelvan null con un local ajeno como `owner_dashboard_stats` (ADR-210), para que el barrido no los vea como `data`.
+
+### Alternativas descartadas
+
+- **Revocar también `plans` y `features` y pasar el alta a `public_plans()`:** cambia el front del alta y de PlanCards (que también usa el panel del dueño) sin cerrar nada sensible (`public_plans()`, allowlisted, ya expone planes, módulos y límites).
+- **Vista o grants por columna para `plans`:** ninguna columna es sensible y la policy ya oculta los planes custom.
+- **Allowlist por tabla sin `ops`:** dejaría pasar un insert de anon como "esperado".
+
+### Verificación
+
+`tests/unit/surfaceSweep.test.ts` (severidad allowlisted sólo para select, `publicTablesMap` rechaza ops que no sean select, markdown separa tablas públicas), `tests/unit/anonAllowlist.test.ts`, `tests/unit/grantsMigration.test.ts`, paridad de grants y barrido en el job `rls` de CI (esperado: 0 `medium`, `plans` y `features` como `allowlisted`, `gen_voucher_code` fuera de la fase 1), `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-212: Reportes con un local ajeno dan `forbidden` siempre y helpers puros como `info` en el barrido (SEC-49d)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202160000_sec49d_reports_foreign_store.sql` · Lista `supabase/security/sweep-info-functions.json` · **Base:** ADR-209 (barrido de superficie), ADR-210 (null en `owner_dashboard_stats`), ADR-211 (ítems `review`), ADR-049 (reportes por sucursal)
+
+### Contexto
+
+El barrido de SEC-49 (fase 3, ownerA con IDs del negocio B) dejaba 14 ítems `review`, ninguno con la marca de B (detalle en ADR-211). Seis son reportes: `sales_report` y `gastro_delivery_report`, `gastro_kitchen_report`, `gastro_tables_report`, `gastro_top_items_report`, `gastro_turnover_report` devolvían ceros y listas vacías con un local de B.
+
+Causa: todos leen `report_store_filter(p_store_id)` (20261015200000), que ya levanta `forbidden` (42501) con una sucursal ajena o no permitida, pero en un CTE `f` que sólo se cruza con las filas del negocio (`sales cross join f`, `table_orders cross join f`…). Sin filas que filtrar el planner nunca evalúa `f` y el reporte sale vacío; con ventas sale `forbidden` (lo que prueba `rls-reportes-sucursal.test.ts`). La respuesta dependía de los datos. No era fuga: todo filtra por `current_tenant_id()`.
+
+### Decisión
+
+1. **Reportes: `forbidden` determinístico.** Cada función, copia exacta de su última definición (`20261109900000` para `sales_report`, `20261109600000` para `gastro_turnover_report`, `20261015200000` para las otras cuatro), lee `f` también en el select final (`… from f`): `report_store_filter` corre siempre antes de armar el resultado. `f` tiene una sola fila, así que con un local propio o sin local el resultado no cambia. Se eligió `forbidden` y no null (ADR-210) porque es el contrato que ya tenía `report_store_filter`, y porque los llamadores (`modules/reports/api.ts` → `modules/reports/hooks.ts` → `app/(app)/reportes/page.tsx`, `components/sales/SalesSummary.tsx`) tiran el error a TanStack Query, que deja `data` undefined (estados de carga / `isError`); con null, `data as SalesReport` llegaría a la UI y rompería los accesos a `total`/`by_day`. La UI sólo ofrece sucursales permitidas: no hay cambio de front.
+2. **Efecto lateral asumido:** sin negocio en el JWT los reportes levantan `no_tenant` (el contrato de `report_store_filter`) en vez de ceros. El único llamador sin sucursal que no usa TanStack Query es la tarjeta "Ventas de hoy" de `app/(app)/dashboard/page.tsx`, que ignora el error y muestra 0.
+3. **`mark_comanda_printed` y `mark_delivery_comanda_printed`: sin cambios.** Su UPDATE filtra por `tenant_id = _dining_assert_member()` y con IDs ajenos marca 0 filas (`{"marked":0}`): no hay escritura ni lectura de B. Un guard extra no cambia nada salvo el código de respuesta y la cocina las llama en lote; quedan como `review` en el barrido. `delivery_channel_bill_pending` tampoco cambia (resuelve el turno del negocio actual y responde `no_open_shift`).
+4. **Barrido: helpers `info` en la fase 3.** `supabase/security/sweep-info-functions.json` lista, con clase y motivo, las INVOKER que responden con datos sin leer B: `pure_formatter` (`_delivery_order_label`, `_dunning_email_html`, `audit_log_row_hash`, `nubceo_venta_id`: arman el resultado sólo con sus args) e `invoker_rls_check` (`acc_tenant_gone`: con un negocio ajeno RLS lo oculta y da `true`). `infoFunctionsSet` valida el archivo y `crossTenantSeverity(cls, leak, info)` las baja a `info` sólo si además no son SECURITY DEFINER; la marca de B sigue siendo `high`. Salen de la tabla de hallazgos de la fase 3 y van a una sección `Info` aparte del markdown.
+5. Grants, `language sql`, `STABLE`, `SECURITY DEFINER` y `search_path` sin cambios (`grants.expected.json` no cambia). Sin key de plan nueva: es endurecimiento, no función del producto.
+
+### Alternativas descartadas
+
+- **Devolver null como `owner_dashboard_stats`:** obliga a un guard en cada consumidor del front y contradice el `forbidden` que ya documentaba `report_store_filter`.
+- **Pasar los reportes a plpgsql con un `if … raise` al principio:** reescribe seis cuerpos SQL para lograr lo mismo que una línea.
+- **Allowlist por nombre o sin clase:** una DEFINER con el mismo nombre o una entrada sin motivo pasaría como `info`; por eso es por firma, con clase cerrada y chequeo de `secdef`.
+
+### Verificación
+
+`tests/integration/rls-sec49d-reports-foreign-store.test.ts` (dos negocios, A sin ventas: los seis reportes dan `forbidden` con el local de B y con un UUID suelto; con el local propio y sin local, la forma normal), `tests/integration/rls-reportes-sucursal.test.ts` sigue verde, `tests/unit/surfaceSweep.test.ts` (`infoFunctionsSet`, severidad `info`, cada entrada existe en `grants.expected.json` y es INVOKER, markdown), job `rls` de CI y barrido (esperado: 3 `review`: `mark_comanda_printed`, `mark_delivery_comanda_printed`, `delivery_channel_bill_pending`), `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-213: Aviso al supervisor cuando se usa su PIN (SEC-39)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202173900_sec39_pin_use_notify.sql` · **Base:** ADR-051 (PIN de supervisor), ADR-060 (PIN autenticador), ADR-176 (alertas H162 y Edge `alerts_email`), ADR-210 (últimos guards del PIN)
+
+### Contexto
+
+H116b dejaba pendiente avisarle al supervisor cuando alguien usa su PIN. Hoy sólo lo ve si entra a Mis PINes (historial de `audit_logs`). Un PIN filtrado o dictado de más se usa sin que el dueño o el encargado se entere. WhatsApp queda fuera (no hay infraestructura).
+
+### Decisión
+
+1. **Campana.** `supervisor_authorize` (copia exacta de `20261023100000`, la última definición) llama a la interna `_pin_notify` después de auditar la autorización, y también cuando el supervisor queda bloqueado por intentos (`supervisor_pin_locked`). El aviso va a `notifications` con `target_user_id` = supervisor, `target_tenant_id` = negocio y `type = 'security'`: la policy `notifications_select` ya lo muestra sólo a ese usuario con membresía activa. Texto: "Se usó tu PIN para un retiro de caja por $ 1.500, cajero Ana, sucursal Centro." (acción con el espejo de `ACTION_INFO`, monto en $ o % según la unidad de la acción, nombre de quien pide, sucursal del turno o venta de la referencia o, si no, del turno abierto de quien pide). Si el supervisor es quien pide, no hay aviso. `_pin_notify` corre en su propio bloque con `exception`: un error del aviso nunca corta la autorización.
+2. **Preferencia por supervisor:** tabla nueva `supervisor_notify_prefs (tenant_id, user_id, bell, email)`, sin fila = campana prendida y mail apagado. RPC `supervisor_notify_prefs_get` / `supervisor_notify_prefs_save` (sólo un supervisor del negocio, auditada como `supervisor_notify_prefs_saved`), con la tarjeta "Avisos de uso" en Mis PINes. No va en `security_settings` (una fila por negocio con la política del dueño, que la guarda entera con `security_settings_save`) ni en `supervisor_pin_methods` (`supervisor_methods_reset` borra la fila y se perdería la preferencia). No había una tabla de preferencias de usuario.
+3. **Mail por el motor de alertas, sin cambio de Edge.** Cada aviso queda en `supervisor_pin_notices` (texto, acción, monto, `notification_id` y `email_status`: `pending` si el supervisor pidió mail). `alert_email_pending` y `alert_email_mark` (copias exactas de `20270114100000`) suman esas filas a la cola que ya consume la Edge `alerts_email`: un evento `pin_supervisor` de un caso, con label "PIN de supervisor" y como destinatario el email del supervisor si sigue activo; el mark actualiza las dos tablas con la misma lista de ids. Sale con el email del negocio (sin email configurado queda `skipped`, igual que las alertas) y vence a los 2 días. Ninguna Edge se redeploya.
+4. **Sin key de plan nueva.** Es parte de `pin_supervisor` (BASE, H116): `supervisor_authorize` ya la gatea con `tenant_has_feature_for` y `supervisor_notify_prefs_save` también. El mail no depende de `alertas_programadas` (no es una regla del motor; reusa sólo la cola y el envío).
+5. Tablas con RLS sin policies y sin grants para anon/authenticated (todo por SECURITY DEFINER), registradas en `grants.expected.json` y en `POST_SEC07_NEW_TABLES`. `_pin_notify` no es ejecutable por authenticated.
+
+### Alternativas descartadas
+
+- **Reglas ocultas de `alert_rules` como portadoras del mail:** necesitan una regla por supervisor, chocan con el índice único por tipo y sucursal y aparecerían en la UI de alertas.
+- **Cola propia con cambio en la Edge:** mismo resultado con un redeploy; la Edge ya agrupa por negocio y destinatarios.
+- **Avisar también cuando se bloquea quien pide (`supervisor_requester_locked`):** el pedido es del supervisor; ese bloqueo ya queda auditado.
+
+### Deuda
+
+- El mail usa el resumen genérico de `alerts_email` ("Resumen de alertas", link a `/alertas?evento=`); un asunto y un link propios del PIN requieren cambiar la Edge.
+- WhatsApp y push quedan fuera.
+
+### Verificación
+
+`tests/integration/rls-pin-notify.test.ts` (dos negocios: el cajero autoriza con el PIN de la dueña y aparece exactamente una notificación, para ella, con acción, monto, cajero y sucursal; RLS la oculta al encargado, al cajero y al otro negocio; autorizarse a sí misma no avisa; tres fallos contra el encargado dejan un aviso de bloqueo; campana apagada no avisa y mail prendido deja el aviso en `alert_email_pending` con el email de la dueña; el cajero no guarda preferencias; nadie lee las tablas nuevas ni ejecuta `_pin_notify`), job `rls` de CI con `GRANTS_PARITY_STRICT=1`, `tests/unit/grantsMigration.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.

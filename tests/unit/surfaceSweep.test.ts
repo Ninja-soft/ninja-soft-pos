@@ -3,6 +3,7 @@
 // args, clasificación de respuestas y reporte. El barrido en sí corre en el
 // job `rls` de CI contra el stack local.
 import { describe, it, expect, beforeAll } from "vitest";
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -43,8 +44,10 @@ type Mod = {
     c: string,
     a: boolean,
   ) => string;
-  anonTableSeverity: (op: string, c: string) => string;
-  crossTenantSeverity: (c: string, leak: boolean) => string;
+  anonTableSeverity: (op: string, c: string, publicOps?: string[]) => string;
+  publicTablesMap: (doc: unknown) => Map<string, string[]>;
+  crossTenantSeverity: (c: string, leak: boolean, info?: boolean) => string;
+  infoFunctionsSet: (doc: unknown) => Set<string>;
   worst: (l: string[]) => string;
   diffCounts: (
     a: Record<string, number>,
@@ -267,9 +270,16 @@ describe("clasificación y severidad", () => {
     expect(m.anonTableSeverity("select", "data")).toBe("medium");
     expect(m.anonTableSeverity("insert", "empty")).toBe("high");
     expect(m.anonTableSeverity("insert", "denied")).toBe("ok");
+    expect(m.anonTableSeverity("select", "data", ["select"])).toBe("allowlisted");
+    expect(m.anonTableSeverity("select", "empty", ["select"])).toBe("ok");
+    expect(m.anonTableSeverity("insert", "data", ["select"])).toBe("high");
+    expect(m.anonTableSeverity("insert", "empty", ["select"])).toBe("high");
     expect(m.crossTenantSeverity("data", true)).toBe("high");
     expect(m.crossTenantSeverity("data", false)).toBe("review");
     expect(m.crossTenantSeverity("empty", false)).toBe("ok");
+    expect(m.crossTenantSeverity("data", false, true)).toBe("info");
+    expect(m.crossTenantSeverity("data", true, true)).toBe("high");
+    expect(m.crossTenantSeverity("denied", false, true)).toBe("ok");
     expect(m.worst(["ok", "info", "high", "review"])).toBe("high");
     expect(m.worst(["ok", "allowlisted"])).toBe("allowlisted");
     expect(m.worst([])).toBe("ok");
@@ -280,6 +290,55 @@ describe("clasificación y severidad", () => {
       { table: "b", before: 2, after: 3 },
       { table: "c", before: 0, after: 1 },
     ]);
+  });
+});
+
+describe("tablas públicas por diseño", () => {
+  it("lee anon-public-tables.json y rechaza ops que no sean select", () => {
+    const doc = JSON.parse(
+      fs.readFileSync(
+        path.join(ROOT, "supabase", "security", "anon-public-tables.json"),
+        "utf8",
+      ),
+    );
+    const map = m.publicTablesMap(doc);
+    expect(map.get("plans")).toEqual(["select"]);
+    expect(map.has("feature_flags")).toBe(false);
+    const ok = { name: "t", ops: ["select"], reason: "motivo suficiente" };
+    expect(() =>
+      m.publicTablesMap({ tables: [{ ...ok, ops: ["insert"] }] }),
+    ).toThrow();
+    expect(() => m.publicTablesMap({ tables: [{ ...ok, ops: [] }] })).toThrow();
+    expect(() => m.publicTablesMap({ tables: [{ ...ok, reason: "" }] })).toThrow();
+    expect(() => m.publicTablesMap({ tables: [ok, ok] })).toThrow();
+  });
+});
+
+describe("helpers info de la fase 3 (SEC-49d)", () => {
+  const read = (f: string) =>
+    JSON.parse(
+      fs.readFileSync(path.join(ROOT, "supabase", "security", f), "utf8"),
+    );
+
+  it("lee sweep-info-functions.json y rechaza entradas inválidas", () => {
+    const set = m.infoFunctionsSet(read("sweep-info-functions.json"));
+    expect(set.has("acc_tenant_gone(p_tenant uuid)")).toBe(true);
+    expect(set.has("nubceo_venta_id(p_mapping jsonb, p_sale_id uuid, p_number bigint)")).toBe(true);
+    const ok = { sig: "f(p uuid)", kind: "pure_formatter", reason: "motivo suficiente" };
+    expect(() => m.infoFunctionsSet({ functions: [{ ...ok, kind: "definer" }] })).toThrow();
+    expect(() => m.infoFunctionsSet({ functions: [{ ...ok, reason: "" }] })).toThrow();
+    expect(() => m.infoFunctionsSet({ functions: [ok, ok] })).toThrow();
+  });
+
+  it("cada entrada existe en grants.expected.json y es SECURITY INVOKER", () => {
+    const fns = read("grants.expected.json").functions as { sig: string; secdef: boolean }[];
+    const list = read("sweep-info-functions.json").functions as { sig: string }[];
+    expect(list.length).toBeGreaterThan(0);
+    for (const f of list) {
+      const g = fns.find((x) => x.sig === f.sig);
+      expect(g, f.sig).toBeDefined();
+      expect(g!.secdef, f.sig).toBe(false);
+    }
   });
 });
 
@@ -332,11 +391,41 @@ describe("SQL y reporte", () => {
           op: "select",
           status: 200,
           class: "data",
+          severity: "allowlisted",
+          sample: "[{}]",
+        },
+        {
+          name: "feature_flags",
+          kind: "r",
+          op: "select",
+          status: 200,
+          class: "data",
           severity: "medium",
           sample: "[{}]",
         },
       ],
-      crossTenant: [],
+      crossTenant: [
+        {
+          name: "acc_tenant_gone",
+          sig: "acc_tenant_gone(p_tenant uuid)",
+          targetArgs: ["p_tenant"],
+          status: 200,
+          class: "data",
+          leak: false,
+          severity: "info",
+          sample: "true",
+        },
+        {
+          name: "odd_report",
+          sig: "odd_report(p_store_id uuid)",
+          targetArgs: ["p_store_id"],
+          status: 200,
+          class: "data",
+          leak: false,
+          severity: "review",
+          sample: "{}",
+        },
+      ],
       sideEffects: [
         {
           phase: "anon (1-2)",
@@ -350,6 +439,12 @@ describe("SQL y reporte", () => {
     expect(md).toContain("`leaky(p uuid)`");
     expect(md).toMatch(/Allowlisted[\s\S]*`public_plans\(\)`/);
     expect(md).toContain("`_pc_money`");
+    expect(md).toMatch(/no allowlisted\)[\s\S]*`feature_flags`[\s\S]*Tablas públicas por diseño[\s\S]*`plans`/);
+    expect(md).toContain("| medium | 1 |");
+    expect(md).toContain("| allowlisted | 2 |");
     expect(md).toContain("`public_rate_windows`");
+    expect(md).toMatch(/negocio B que devuelven datos[\s\S]*`odd_report\(p_store_id uuid\)`[\s\S]*Efectos colaterales/);
+    expect(md).not.toMatch(/negocio B que devuelven datos[\s\S]*`acc_tenant_gone\(p_tenant uuid\)`[\s\S]*Efectos colaterales/);
+    expect(md).toMatch(/Info · fase 3[\s\S]*`acc_tenant_gone`/);
   });
 });

@@ -1,6 +1,8 @@
 // @vitest-environment node
 // _shared/cronAuth.ts (OPS-58): el X-Cron-Secret de las Edge de cron. Un error
 // al leer platform_secrets es 503 secret_lookup_failed, no 403 forbidden.
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   cronAuthDecision,
@@ -91,5 +93,51 @@ describe("verifyCronSecret", () => {
     const { c } = client(ok("tok"));
     await expect(verifyCronSecret(c, "nope", "fn_x")).resolves.toMatchObject({ status: 403 });
     expect(err).not.toHaveBeenCalled();
+  });
+});
+
+// OPS-58 + OPS-58b: todas las Edge de cron validan con verifyCronSecret; ninguna
+// vuelve a leer platform_secrets('internal_cron') inline ni compara con !==.
+const CRON_EDGES = [
+  "arca_wsfe",
+  "pending_charges_sync",
+  "delivery_channel_worker",
+  "process_pending_emails",
+  "catalog_sync",
+  "account_reminders",
+  "alerts_email",
+  "audit_anchor",
+  "ml_full",
+  "ml_worker",
+  "mp_update_subscription_amount",
+  "nubceo_sync",
+  "platform_fx_sync",
+  "platform_mp_reconcile",
+  "settlements",
+  "shipping",
+];
+const FUNCTIONS = path.join(process.cwd(), "supabase", "functions");
+const code = (fn: string) =>
+  fs
+    .readFileSync(path.join(FUNCTIONS, fn, "index.ts"), "utf8")
+    .replace(/^\s*\/\*[\s\S]*?\*\//gm, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+describe("Edges de cron usan verifyCronSecret (OPS-58b)", () => {
+  it.each(CRON_EDGES)("%s", (fn) => {
+    const src = code(fn);
+    expect(src).toContain('from "../_shared/cronAuth.ts"');
+    expect(src).toContain(`verifyCronSecret(`);
+    expect(src).toMatch(new RegExp(`verifyCronSecret\\(\\w+, \\w+, "${fn}"\\)`));
+    expect(src, "lectura inline del secreto").not.toMatch(/["']internal_cron["']/);
+    expect(src, "copia local de safeEqual").not.toMatch(/function safeEqual\(/);
+  });
+
+  it("ninguna otra Edge lee internal_cron inline", () => {
+    const inline = fs
+      .readdirSync(FUNCTIONS)
+      .filter((d) => !d.startsWith("_") && fs.existsSync(path.join(FUNCTIONS, d, "index.ts")))
+      .filter((d) => /["']internal_cron["']/.test(code(d)));
+    expect(inline).toEqual([]);
   });
 });

@@ -58,6 +58,7 @@ import {
   type SaleSnapshot,
 } from "../_shared/nubceo.ts";
 import { openSecret } from "../_shared/secretBox.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -71,13 +72,6 @@ const json = (b: unknown, s = 200) =>
 const CRON_BUDGET_MS = 40_000;
 const LEDGER_MAX_PAGES = 20;
 const LEDGER_PAGE_SIZE = 200;
-
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let r = 0;
-  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return r === 0;
-}
 
 interface Settings {
   tenant_id: string;
@@ -593,9 +587,8 @@ Deno.serve(async (req: Request) => {
   // --- Cron -------------------------------------------------------------------
   const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
   if (cronSecret) {
-    const { data: row } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = String((row?.secrets as { token?: string } | null)?.token ?? "");
-    if (!token || !safeEqual(cronSecret, token)) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "nubceo_sync");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     const t0 = Date.now();
     const { data: due, error } = await admin.rpc("nubceo_due_tenants", { p_limit: 20 });
     if (error) return json({ error: "query_failed", detail: error.message }, 500);

@@ -43,6 +43,14 @@ export type AuthorizeResult =
   | { ok: true; token: string; expires_at: string; mode?: PinMode }
   | { ok: false; error: string; attempts_left?: number; locked_until?: string; modes?: PinMode[] };
 
+/** Cómo se entera el supervisor de que se usó su PIN (SEC-39, ADR-213). */
+export interface NotifyPrefs {
+  bell: boolean;
+  email: boolean;
+  /** El usuario tiene email cargado (sin email el mail no sale). */
+  has_email: boolean;
+}
+
 // PIN autenticador (ADR-060). Los secretos nunca llegan: sólo el código vigente
 // del propio supervisor y, al enrolar la app, el secreto en base32 una vez.
 export interface MyPins {
@@ -212,6 +220,14 @@ export const securityApi = {
     const r = await loose().rpc<OneTimeRow[]>("supervisor_one_time_list", { p_limit: 30 });
     return r.error ? [] : (r.data ?? []);
   },
+  // Aviso al supervisor cuando se usa su PIN (SEC-39, ADR-213).
+  notifyPrefs: async (): Promise<NotifyPrefs | null> => {
+    const r = await loose().rpc<NotifyPrefs>("supervisor_notify_prefs_get");
+    // Base sin la migración: la tarjeta no se muestra.
+    return r.error ? null : r.data;
+  },
+  saveNotifyPrefs: async (p: { bell: boolean; email: boolean }): Promise<NotifyPrefs> =>
+    check(await loose().rpc<NotifyPrefs>("supervisor_notify_prefs_save", { p_bell: p.bell, p_email: p.email })),
   myHistory: async (): Promise<AuthHistoryRow[]> => {
     const r = await loose().rpc<AuthHistoryRow[]>("supervisor_my_history", { p_limit: 30 });
     return r.error ? [] : (r.data ?? []);

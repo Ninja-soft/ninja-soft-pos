@@ -1,0 +1,30 @@
+{
+  "_doc": "Funciones SECURITY INVOKER que el barrido de superficie (scripts/security/surface-sweep.mjs, fase 3: ownerA con IDs del negocio B) reporta como `info` y no como `review` cuando responden con datos (SEC-49d · ADR-212). Sólo dos clases: `pure_formatter` (arma su resultado sólo con sus args, sin leer tablas) y `invoker_rls_check` (lee con los permisos del que llama, así que RLS no le deja ver el negocio ajeno). Una SECURITY DEFINER nunca entra: el barrido la sigue viendo como `review` y tests/unit/surfaceSweep.test.ts exige secdef false en grants.expected.json. Una respuesta con la marca de B sigue siendo `high`.",
+  "functions": [
+    {
+      "sig": "_delivery_order_label(p_order_id uuid, p_order_type text)",
+      "kind": "pure_formatter",
+      "reason": "SQL IMMUTABLE: arma 'TIPO #ABCD' con el tipo y los últimos 4 caracteres del id que recibe. No lee tablas."
+    },
+    {
+      "sig": "_dunning_email_html(p_tenant text, p_title text, p_body text)",
+      "kind": "pure_formatter",
+      "reason": "SQL IMMUTABLE: plantilla HTML del email de cobranza con el nombre, título y cuerpo que recibe (escapados). No lee tablas."
+    },
+    {
+      "sig": "audit_log_row_hash(p_id uuid, p_tenant uuid, p_actor uuid, p_store uuid, p_entity_type text, p_entity_id uuid, p_action text, p_before jsonb, p_after jsonb, p_reason text, p_ip inet, p_ua text, p_created timestamp with time zone)",
+      "kind": "pure_formatter",
+      "reason": "SQL STABLE con search_path vacío: sha256 de sus propios args (hash de la cadena de auditoría, ADR-207). No lee tablas."
+    },
+    {
+      "sig": "nubceo_venta_id(p_mapping jsonb, p_sale_id uuid, p_number bigint)",
+      "kind": "pure_formatter",
+      "reason": "SQL IMMUTABLE: prefijo del mapping más el id o el número de venta que recibe (integración Nubceo). No lee tablas."
+    },
+    {
+      "sig": "acc_tenant_gone(p_tenant uuid)",
+      "kind": "invoker_rls_check",
+      "reason": "SQL STABLE INVOKER: not exists en tenants con los permisos del que llama. Con un negocio ajeno RLS lo oculta y siempre da true: no es oráculo de existencia. La usa el trigger acc_entries_guard."
+    }
+  ]
+}

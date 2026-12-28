@@ -18,6 +18,7 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { sendTenantEmail, tenantProviderReady, type TenantEmailCfg } from "../_shared/tenantMailer.ts";
 import { openSecrets } from "../_shared/secretBox.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -259,9 +260,8 @@ Deno.serve(async (req: Request) => {
 
     const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
     if (!cronSecret) return json({ error: "forbidden" }, 403);
-    const { data: sec } = await admin.from("platform_secrets").select("secrets").eq("key", "internal_cron").maybeSingle();
-    const token = (sec?.secrets as { token?: string } | null)?.token ?? "";
-    if (!token || cronSecret !== token) return json({ error: "forbidden" }, 403);
+    const auth = await verifyCronSecret(admin, cronSecret, "alerts_email");
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
     return await runCron(admin);
   } catch (e) {
     return json({ error: "internal", detail: String(e) }, 500);

@@ -29,6 +29,31 @@ const POST_SEC07_TABLE_GRANTS: Record<
     sec07: { anon: "s", authenticated: "siud" },
     now: { anon: "s", authenticated: "s" },
   },
+  // SEC-49c (ADR-211): catálogos sin lector anon; authenticated no cambia.
+  feature_flags: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.feature_flags from anon;",
+    sec07: { anon: "s", authenticated: "siud" },
+    now: { anon: "", authenticated: "siud" },
+  },
+  payment_providers: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.payment_providers from anon;",
+    sec07: { anon: "s", authenticated: "siud" },
+    now: { anon: "", authenticated: "siud" },
+  },
+  plan_addons: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.plan_addons from anon;",
+    sec07: { anon: "s", authenticated: "siud" },
+    now: { anon: "", authenticated: "siud" },
+  },
+  shipping_providers: {
+    migration: "20270202150000_sec49c_anon_catalog_tables.sql",
+    sql: "revoke select on table public.shipping_providers from anon;",
+    sec07: { anon: "s", authenticated: "s" },
+    now: { anon: "", authenticated: "s" },
+  },
 };
 
 /**
@@ -50,6 +75,15 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
   audit_anchors: {
     migration: "20270201200000_sec40_audit_anchors.sql",
     sql: "revoke all on table public.audit_anchors from anon, authenticated;",
+  },
+  // SEC-39 (ADR-213): preferencia de aviso del supervisor y avisos de uso de su PIN; sólo por RPC.
+  supervisor_notify_prefs: {
+    migration: "20270202173900_sec39_pin_use_notify.sql",
+    sql: "revoke all on table public.supervisor_notify_prefs from anon, authenticated;",
+  },
+  supervisor_pin_notices: {
+    migration: "20270202173900_sec39_pin_use_notify.sql",
+    sql: "revoke all on table public.supervisor_pin_notices from anon, authenticated;",
   },
 };
 

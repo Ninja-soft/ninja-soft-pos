@@ -27,6 +27,7 @@ import nodemailer from "npm:nodemailer@6.9.16";
 import { sendViaNinja } from "../_shared/ninjaEmail.ts";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
 import { openSecrets } from "../_shared/secretBox.ts";
+import { verifyCronSecret } from "../_shared/cronAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -480,13 +481,8 @@ Deno.serve(async (req: Request) => {
 
     const cronSecret = req.headers.get("X-Cron-Secret") ?? "";
     if (cronSecret) {
-      const { data: sec } = await admin
-        .from("platform_secrets")
-        .select("secrets")
-        .eq("key", "internal_cron")
-        .maybeSingle();
-      const token = (sec?.secrets as { token?: string } | null)?.token ?? "";
-      if (!token || cronSecret !== token) return json({ error: "forbidden" }, 403);
+      const auth = await verifyCronSecret(admin, cronSecret, "account_reminders");
+      if (!auth.ok) return json({ error: auth.error }, auth.status);
       return await runCron(admin);
     }
     return await runManual(admin, req, url, anonKey);

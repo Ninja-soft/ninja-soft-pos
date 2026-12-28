@@ -13,6 +13,20 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ---
 
+## [0.2.6] - 2026-12-28
+
+### Security
+
+- **Aviso al supervisor cuando se usa su PIN (SEC-39 · ADR-213).** Cada autorización exitosa de `supervisor_authorize` deja una notificación en la campana del supervisor ("Se usó tu PIN para un retiro de caja por $ 1.500, cajero Ana, sucursal Centro."), y otra cuando su PIN queda bloqueado por intentos fallidos; nada si el supervisor se autoriza a sí mismo. En Mis PINes cada supervisor elige campana (prendida por defecto) y mail (apagado por defecto); la preferencia vive en `supervisor_notify_prefs`. El mail sale por la Edge `alerts_email` (H162) con el email del negocio: `alert_email_pending` / `alert_email_mark` suman los avisos de `supervisor_pin_notices`, sin cambio de Edge. Migración `20270202173900_sec39_pin_use_notify.sql`, test `tests/integration/rls-pin-notify.test.ts`.
+- **Reportes con un local de otro negocio dan `forbidden` siempre (SEC-49d · ADR-212).** `sales_report` y los cinco `gastro_*_report` evalúan `report_store_filter` aunque no haya filas (antes, sin ventas, devolvían ceros); con un local propio o sin local no cambian. El barrido de superficie reporta como `info` los helpers INVOKER de `supabase/security/sweep-info-functions.json` (`_delivery_order_label`, `_dunning_email_html`, `audit_log_row_hash`, `nubceo_venta_id`, `acc_tenant_gone`).
+- **Catálogos cerrados a anon y allowlist de tablas públicas (SEC-49c · ADR-211).** anon ya no lee `feature_flags`, `payment_providers`, `plan_addons` ni `shipping_providers` por el Data API (sólo los usan el panel interno, el panel del dueño y funciones SECURITY DEFINER) y `gen_voucher_code()` deja de ser ejecutable por anon y authenticated (sólo la llaman `return_sale_v2` y `mp_refund_fallback`, DEFINER). `plans` y `features` siguen públicos para el alta sin sesión y quedan registrados en `supabase/security/anon-public-tables.json`; el barrido de superficie los reporta como `allowlisted` en vez de `medium`.
+- **Guards cross-tenant en PIN de supervisor, rol por local y panel del dueño (SEC-49a/b · ADR-210).** `supervisor_unlock`, `supervisor_methods_reset`, `supervisor_clear_pin` y `account_clear_supervisor_pin` responden `forbidden` (42501) si el usuario no es miembro del negocio y ya no dejan un `audit_logs` sobre un usuario ajeno. `user_store_role` devuelve null para un local de otro negocio y `owner_dashboard_stats` devuelve null para una sucursal no permitida (no había fuga de datos de B: devolvían el contexto del propio negocio). Migración `20270202140000_sec49ab_cross_tenant_guards.sql`, test `tests/integration/rls-sec49ab-cross-tenant.test.ts`.
+### Fixed
+
+- **Las 11 Edge de cron restantes validan el secreto con `verifyCronSecret` (OPS-58b · ADR-208).** `account_reminders`, `alerts_email`, `audit_anchor`, `ml_full`, `ml_worker`, `mp_update_subscription_amount`, `nubceo_sync`, `platform_fx_sync`, `platform_mp_reconcile`, `settlements` y `shipping`: un error al leer `platform_secrets` responde 503 `secret_lookup_failed` en vez de 403, y todas comparan en tiempo constante (seis usaban `!==`). El resto de los modos (usuario, dueño, staff) no cambia. Se borran las copias locales de `safeEqual`. Test estático en `tests/unit/cronAuth.test.ts`: ninguna Edge lee `internal_cron` inline. Sin migración. Redeploy de esas 11 Edges.
+
+---
+
 ## [0.2.5] - 2026-12-27
 
 ### Security

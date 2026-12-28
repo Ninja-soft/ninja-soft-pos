@@ -71,7 +71,6 @@ const setUrl = (url: string | null) =>
 
 /** Programa los dos jobs de prueba (uno inactivo) y saca los demás con https. */
 const seedJobs = `
-lock table cron.job in exclusive mode;
 select cron.unschedule(jobid) from cron.job where command ilike '%https://%';
 select cron.schedule('ops61-a', '0 0 1 1 *', ${q(legacyCommand("platform_mp_reconcile"))});
 select cron.schedule('ops61-b', '5 4 * * 1-5', ${q(legacyCommand("platform_fx_sync"))});

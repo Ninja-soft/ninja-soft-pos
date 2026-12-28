@@ -11,10 +11,15 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.7] - 2026-12-28
+
 ### Added
 
 - **Seed demo reproducible (OPS-16 · ADR-218).** `pnpm db:seed:demo` aplica `supabase/seed-demo.sql` contra el Supabase local (se niega con una URL que no sea `127.0.0.1` / `localhost`): negocio "Demo Kiosco" con owner, encargado, cajero y solo lectura (`@demo.ninjasoft.local`, password fija sólo local), 2 sucursales con una caja cada una, 6 categorías, 30 productos con stock, 10 clientes (uno con cuenta corriente) y un turno cerrado con 20 ventas, una anulación y una devolución, todo con las RPC reales como el cajero. Idempotente (UUIDs fijos). `tests/integration/seed-demo.test.ts` lo corre dos veces en el job `rls` (conteos iguales, Z que cuadra, `audit_chain_verify` ok); guardarraíl en `tests/unit/seedDemoGuard.test.ts`. Sin migración.
 - **Healthcheck profundo con crons y colas (OPS-32 · ADR-220).** `GET /api/health?deep=1&ops=1` con el header `x-health-token` (env server-only `HEALTH_OPS_TOKEN`) suma el bloque `ops`: conteos de crons fallidos en la última hora, jobs de cada minuto sin correr hace más de 10 minutos, dead-letter de ARCA, errores de webhooks en la última hora y ventas offline pendientes de más de 24 h; con un umbral superado responde 503 `degraded`. Sin token válido, o sin la env, la respuesta pública no cambia. La RPC `ops_health_summary()` (SECURITY DEFINER, sólo `service_role`, `statement_timeout` 3 s) mira las últimas 5000 corridas por `runid` en vez de escanear `cron.job_run_details`. Migración `20270203140000_ops32_ops_health_summary.sql`, tests `tests/unit/health.test.ts` y `tests/integration/rls-ops-health-summary.test.ts`.
+
 ---
 
 ## [0.2.6] - 2026-12-28

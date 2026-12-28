@@ -1741,6 +1741,34 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_platform_auto_doc_cancel(p_source text, p_ref uuid, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_platform_auto_doc_payload(p_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_platform_auto_doc_schedule(p_tenant uuid, p_source text, p_payment uuid, p_charge uuid, p_amount bigint, p_trigger text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_platform_auto_invoice_checklist()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_platform_padron_status()"
     },
     {
@@ -6501,6 +6529,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "internal_billing_auto_invoice_config(p_tenant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "internal_billing_bonus(p_tenant uuid, p_amount_cents bigint, p_reason text, p_request_id uuid)"
     },
     {
@@ -6635,6 +6670,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "internal_billing_send_notice(p_tenant uuid, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_billing_set_auto_invoice_settings(p_data jsonb, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_billing_set_auto_invoice_terms(p_tenant uuid, p_data jsonb, p_reason text)"
     },
     {
       "anon": false,
@@ -9428,6 +9477,34 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "platform_auto_allocate(p_tenant uuid, p_actor uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_auto_invoice_claim(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_auto_invoice_complete(p_id uuid, p_attachment jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_auto_invoice_fail(p_id uuid, p_error text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_auto_invoice_terms(p_tenant uuid)"
     },
     {
       "anon": false,
@@ -13494,6 +13571,34 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_platform_auto_doc_allocation()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_platform_auto_doc_charge()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_platform_auto_doc_ledger()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_platform_auto_doc_payment()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_platform_payments_mode_switch()"
     },
     {
@@ -16364,6 +16469,15 @@
       "columns": {},
       "kind": "r",
       "name": "platform_allocations",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "platform_auto_documents",
       "policies": 1,
       "rls": true
     },

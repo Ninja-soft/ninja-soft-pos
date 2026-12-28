@@ -526,6 +526,33 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
     }),
     migration: "supabase/migrations/20270204160000_fis055_boton_arrepentimiento.sql",
   },
+  // FIS-053 (ADR-245): facturación automática de la plataforma. Lo encola
+  // platform_auto_invoice_complete con el PDF adjunto (system_emails.attachments).
+  {
+    key: "platform_document_issued",
+    label: "Comprobante de NinjaPos (PDF adjunto)",
+    description:
+      "Le manda al negocio el comprobante de su pago o de su cargo con el PDF adjunto, cuando la facturación automática está prendida.",
+    variables: [...BASE_VARS, "documento", "numero", "monto", "fecha", "detalle", "link"],
+    defaultSubject: "{{documento}} {{numero}} de NinjaPos",
+    defaultHtml: emailLayout({
+      preheader: "Tu comprobante va adjunto en PDF.",
+      icon: "🧾",
+      eyebrow: "{{documento}}",
+      title: "Tu comprobante de {{monto}}",
+      intro: "Te mandamos el comprobante de <b>{{negocio}}</b>. Va adjunto en PDF a este email.",
+      rows: [
+        ["Comprobante", "{{numero}}"],
+        ["Importe", "{{monto}}"],
+        ["Fecha", "{{fecha}}"],
+        ["Detalle", "{{detalle}}"],
+      ],
+      cta: { href: "{{link}}", label: "Ver mi estado de cuenta" },
+      note: "Guardalo para tu contabilidad. Si algo no coincide, respondé este email.",
+      reason: "Recibiste este email porque es la dirección de facturación de tu negocio en NinjaPos.",
+    }),
+    migration: "supabase/migrations/20270205150000_fis053_platform_auto_invoice.sql",
+  },
 ];
 
 /** Reemplaza {{variable}} por su valor; si falta, deja el placeholder. */
@@ -565,5 +592,8 @@ export function sampleVars(negocio: string): Record<string, string> {
     codigo: "ARR-261227-4F9C2A",
     plazo: "Hasta el 06/01/2027 (10 días corridos)",
     estado: "Reintegrado",
+    documento: "Comprobante de pago",
+    numero: "NS-4F9C2A1B7D",
+    detalle: "Plan Pro del 01/12/2026 al 31/12/2026",
   };
 }

@@ -8855,3 +8855,40 @@ Si el cajero manda el comprobante por email (`send_receipt_email`) antes de que 
 ### Rollback
 
 `drop function public.arca_cae_email_enqueue(uuid); drop index if exists public.fiscal_document_events_cae_email_uq;` recrear `arca_settings_save` desde `20261101100100_arca_facturacion.sql` y `alter table public.arca_settings drop column email_on_cae;`. La Edge anterior no usa nada de esto.
+
+---
+
+## ADR-245: Facturación automática de la plataforma con documentos programados y PDF por la cola de emails (FIS-053)
+
+**Fecha:** 2026-12-28 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205150000_fis053_platform_auto_invoice.sql` · Edge `platform_auto_invoice` · **Base:** H131, ADR-236 (adjuntos de la cola, FIS-052), ADR-128 (`platform_fiscal_pending`), ADR-208/242 (URL del cron desde `platform_secrets`)
+
+### Contexto
+
+La tarjeta pide interruptor, demora y disparo (al imputar un pago o al generar el cargo) y que el email salga con la factura y el recibo en PDF. Verificado en prod el 2026-12-27: no existen `platform_documents` ni el worker de emisión con CAE (FIS-048 y FIS-049 siguen pendientes); `system_emails.attachments` está en la tanda (FIS-052) pero no aplicado. `platform_issuer_profile` no tiene CUIT.
+
+### Decisión
+
+1. **Configuración.** `platform_billing_settings.auto_invoice_enabled` (false), `invoice_trigger` (`on_payment` | `on_charge`, default `on_payment`) e `invoice_delay_days` (0 a 60, default 0 = inmediata). Override por negocio en `tenant_billing_terms` (las mismas tres columnas, null = hereda; `false` lo excluye; nunca prende lo que el global tiene apagado). Los negocios exentos (`platform_effective_billing_mode = 'exempt'`) nunca se facturan. Se edita con `internal_billing_set_auto_invoice_settings` (super_admin) e `internal_billing_set_auto_invoice_terms` (admin o super_admin), con motivo y `audit_logs`; se lee con `internal_billing_auto_invoice_config(p_tenant)`.
+2. **Checklist para prender** (`_platform_auto_invoice_checklist()`): emisor activo en **producción**, CUIT de 11 dígitos, razón social + IVA + domicilio y `arca_platform_ready('production')`. Sin eso, prender responde `checklist_incomplete`. Hoy no se puede prender, que es la decisión por defecto ("apagado; se prende con el checklist de producción completo"). FIS-048 puede reemplazarlo por `_platform_issuer_checklist`.
+3. **Documentos programados** en una tabla propia `platform_auto_documents` (no `platform_documents`, que es de FIS-048): `source` payment/charge, `scheduled_at = now() + demora`, `idempotency_key` única `auto:pay:{payment}` / `auto:chg:{charge}`, estados `scheduled → processing → sent` o `cancelled` / `failed`, `document_id` (sin FK) para enlazar el documento fiscal cuando exista. RLS: sólo staff con `internal_scope()`; escribe `service_role` y las funciones definer.
+4. **Disparos** (triggers AFTER, envueltos en `exception when others` → `audit_logs` `platform_auto_document_hook_failed`; nunca frenan el pago ni el cargo y no hacen nada con el interruptor apagado):
+   - `on_payment`: alta en `platform_allocations` de un movimiento `payment` (pago `approved`) contra una deuda (`charge`, `interest`, `adjustment_debit`, `opening_balance`). La imputación contra su propia reversa no cuenta. Un documento por pago aunque se impute a varias deudas.
+   - `on_charge`: alta en `platform_charges` (salvo `interest`, que va por ND en `platform_fiscal_pending`).
+   - **Cancelación** de lo programado (scheduled / processing / failed, nunca lo enviado: eso es NC, FIS-054): movimiento `payment_reversal` o `refund` del pago, pago que pasa a `charged_back` / `refunded` / `partially_refunded`, o cargo anulado. Un pago `in_dispute` no se cancela: el claim lo **retiene** un día por vez (sin gastar intentos) hasta que vuelva a `approved` o pase a contracargo. En `on_charge` un contracargo del pago no cancela el comprobante del cargo (la deuda vuelve a deberse; el cargo sigue existiendo).
+   - **Apagar** el interruptor cancela lo programado (`disabled`): al prender de nuevo no sale el atraso.
+5. **Worker.** Cron `platform-auto-invoice` (`3-53/10 * * * *`, URL de `platform_secrets.internal_cron`, ADR-242; no llama si el interruptor está apagado o no hay nada vencido) → Edge `platform_auto_invoice` (`verify_jwt = true` + `X-Cron-Secret`). `platform_auto_invoice_claim` (sólo `service_role`, `for update skip locked`, reclama colgados de más de 15 min) devuelve los datos del PDF y los destinatarios (`platform_notice_recipients` + `email_facturacion` del perfil de facturación). La Edge arma el PDF con `_shared/pdf/documentPdf.ts` (pdf-lib **inyectado**, reutilizable), lo sube a `system-email-attachments/<tenant>/platform-billing/<id>.pdf` (upsert) y llama a `platform_auto_invoice_complete`, que valida el adjunto (bucket de la cola y carpeta del negocio), encola un `system_emails` por destinatario con la plantilla nueva `platform_document_issued` y la referencia en `attachments`, y deja `audit_logs`. Si se canceló mientras se armaba el PDF, no manda nada. Un error → `platform_auto_invoice_fail` (reintento cada 15 min × intento; al 5º, `failed`); un `processing` colgado con 5 intentos pasa a `failed` en el claim siguiente.
+6. **PDF no fiscal hasta FIS-049.** Mientras `document_id` sea null el PDF es "Comprobante de pago" / "Comprobante de cargo" con letra X y la leyenda "Documento no válido como factura." Cuando FIS-049 emita con CAE, enlaza `document_id` y pasa `fiscal` (CAE, vencimiento, QR) al mismo `renderDocumentPdf`.
+
+**Alternativas descartadas.** (a) Crear `platform_documents` acá: es el modelo de FIS-048 (letra, PV, número, CAE, eventos) y adelantarlo a medias obligaría a migrarlo. (b) Generar el PDF en la base o mandar el binario en la fila: ADR-236 ya fijó referencias a Storage. (c) Una Edge que mande directo sin la cola: perdería los reintentos, el failover de proveedores y la auditoría de `process_pending_emails`.
+
+### Riesgos y seguimiento
+
+- **Orden de deploy:** la migración de FIS-052 (`20270204150000`) antes que esta (usa `system_emails.attachments`); después la Edge `platform_auto_invoice` (nueva) y `process_pending_emails` (FIS-052). Sin la Edge desplegada el cron no hace nada mientras el interruptor siga apagado.
+- Con `on_payment`, un pago que se imputa en dos tandas (parte ahora, el saldo a favor después) tiene un solo comprobante con lo imputado en el primer momento; el resto lo ve en el estado de cuenta.
+- La demora máxima es 60 días (la tarjeta dice "demora libre"; el roadmap decía 0 a 10).
+- FIS-003 (reenvío con CAE del comprobante del negocio) puede reusar `renderDocumentPdf(lib, model)` con `fiscal` y mandar el resultado en base64 a la lógica de `send_receipt_email` (que ya acepta `pdfBase64`) o subirlo al bucket de la cola y encolar con `attachments`.
+- Criterio de H131 ("un pago de MP en sandbox termina en un email con la factura adjunta") queda pendiente de FIS-049 / FIS-051.
+
+### Rollback
+
+`select cron.unschedule('platform-auto-invoice');` y dejar `auto_invoice_enabled = false`. Para sacar todo: `drop trigger platform_allocations_auto_doc on platform_allocations; drop trigger platform_charges_auto_doc on platform_charges; drop trigger platform_ledger_auto_doc on platform_ledger; drop trigger platform_payments_auto_doc on platform_payments;` y las funciones nuevas. Las columnas y la tabla pueden quedar.

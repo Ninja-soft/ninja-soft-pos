@@ -124,6 +124,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270205130000_fis009_arca_series_checks.sql",
     sql: "grant select on table public.arca_series_checks to authenticated;",
   },
+  // FIS-053 (ADR-245): documentos programados de la facturación automática; staff lee por RLS (internal_scope), escribe service_role.
+  platform_auto_documents: {
+    migration: "20270205150000_fis053_platform_auto_invoice.sql",
+    sql: "grant select on table public.platform_auto_documents to authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

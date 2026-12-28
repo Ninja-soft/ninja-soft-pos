@@ -8357,3 +8357,34 @@ No había ninguna tabla de errores ni de incidentes: los fallos de crons quedaba
 ### Rollback
 
 `select cron.unschedule('ops-collector');` (la tabla y las funciones pueden quedar: sin el job nadie escribe salvo el server de Next).
+
+---
+
+## ADR-231: Workflow nocturno contra producción: healthcheck, smoke QA opt-in y drift (OPS-19)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-098 (smoke de piloto y healthcheck), SEC-04 (`drift.yml`), ADR-220 (OPS-32, `ops=1` + `x-health-token`), ADR-226 (OPS-18, Playwright en CI)
+
+### Contexto
+
+El roadmap F1.5 pide la primera corrida verde del smoke con sesión QA contra producción (`docs/13-deployment.md` §11.2) y no había nada automático que la repitiera. `drift.yml` ya corría `deploy-check --remote --advisors` cada noche a la misma hora. El repo es público: los artefactos y los logs los ve cualquiera, y las trazas de Playwright llevan las cookies de sesión.
+
+### Decisión
+
+1. **`.github/workflows/nightly.yml`** (`0 9 * * *` UTC + `workflow_dispatch`) con `prod-health`, `prod-smoke`, `prod-drift` y `nightly-report`.
+2. **`prod-drift` reusa `drift.yml`** por `workflow_call` (con sus dos secrets explícitos, nunca `secrets: inherit`) y `drift.yml` pierde su `schedule`: una sola corrida por noche, el mismo issue `drift`.
+3. **`prod-health`** pega a `/api/health?deep=1` (público, sólo lectura) con 3 intentos; con el secret `HEALTH_OPS_TOKEN` suma `ops=1` y `x-health-token` (OPS-32: si el endpoint todavía no lo soporta, lo ignora). No necesita secrets, así que corre siempre.
+4. **`prod-smoke` es opt-in doble:** los 5 secrets del environment `prod-smoke` **y** la variable `NIGHTLY_PROD_SMOKE=1`. El smoke escribe en el tenant QA (producto, turno, venta anulada); la variable permite apagarlo sin tocar secrets y deja el resto del nightly estrictamente de sólo lectura. Sin reintentos (`--retries=0`): un smoke a medias no se repite en prod. Al final cierra la sesión QA (`/auth/v1/logout`).
+5. **Secretos:** el service role sólo entra al paso "Sesión QA" (`e2e-session.mjs`); los tokens se enmascaran antes de pasar a `$GITHUB_ENV`; nunca se suben artefactos ni trazas (`--trace=off`); al resumen del healthcheck sólo va el `ok` de cada chequeo. `tests/unit/nightlyWorkflow.test.ts` lo vigila.
+6. **Falla → issue "Nightly rojo"** (label `nightly`), abierto o comentado, con el resultado de cada job.
+
+**Alternativas descartadas.** (0) Confiar sólo en el chequeo de `github.ref` del workflow: una rama puede cambiarlo; la barrera real es *deployment branches = main* del environment. (a) Copiar el job de drift dentro de `nightly.yml`: dos lógicas de issue y dos corridas por noche contra la Management API. (b) Environment con *required reviewers*: la corrida nocturna quedaría esperando una aprobación; se usa *deployment branches = main*. (c) Smoke prendido con sólo cargar los secrets: escribiría en prod sin una decisión explícita.
+
+### Riesgos y seguimiento
+
+- Los `schedule` corren desde `main`: el nightly arranca cuando la tanda llega a `main`. La primera corrida verde y los secrets son OPS-20 (Lucas).
+- Si el tenant QA de prod pierde el owner, la caja o la feature que usa el smoke, el nightly queda rojo: es lo esperado.
+- El job `prod-smoke` usa el environment aunque se saltee: GitHub lo crea si no existe y registra un deployment por noche.
+
+### Rollback
+
+Borrar la variable `NIGHTLY_PROD_SMOKE` (apaga el smoke) o deshabilitar el workflow; para volver al drift propio, restaurar el `schedule` de `drift.yml`.

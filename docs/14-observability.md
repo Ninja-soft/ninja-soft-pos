@@ -210,6 +210,8 @@ Para investigar un incidente:
 - [ ] Panel interno → Onboarding / ficha 360 del negocio piloto: errores recientes y salud.
 - [ ] Ventas offline trabadas (Ventas sin conexión) y cobros en espera vencidos del negocio piloto.
 
+**Automático cada noche (OPS-19, ADR-231):** `.github/workflows/nightly.yml` a las 09:00 UTC corre el healthcheck profundo, el smoke de piloto en el tenant QA (con `NIGHTLY_PROD_SMOKE=1` y los secrets cargados) y el drift prod/repo. Si algo falla abre el issue **"Nightly rojo"** (label `nightly`): revisarlo primero en el chequeo diario. Detalle en [`13-deployment.md`](./13-deployment.md) §6.2.
+
 **Después de cada deploy:** [`13-deployment.md`](./13-deployment.md) §11.2.
 
 ### 9.3 Historial de pg_cron (`cron.job_run_details`, OPS-33, ADR-228)

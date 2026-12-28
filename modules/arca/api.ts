@@ -146,6 +146,14 @@ export interface ArcaConfig {
   dead_letter: number;
 }
 
+/** FIS-002: estado mínimo del comprobante de una venta (para listas). */
+export interface SaleCaeStatus {
+  sale_id: string;
+  status: string;
+  cae: string | null;
+  cbte_nro: number | null;
+}
+
 export interface FiscalDocument {
   id: string;
   sale_id: string;
@@ -298,6 +306,26 @@ export const arcaApi = {
         .neq("status", "cancelado")
         .order("created_at", { ascending: false }),
     ) ?? [],
+  /**
+   * FIS-002: ¿qué ventas de la lista ya tienen CAE? Sólo el comprobante de la
+   * venta (origin sale), columnas mínimas, en lotes de 100 ventas (RLS).
+   */
+  salesCaeStatus: async (saleIds: string[]): Promise<SaleCaeStatus[]> => {
+    const ids = [...new Set(saleIds)];
+    const out: SaleCaeStatus[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const rows = check(
+        await loose()
+          .from<SaleCaeStatus[]>("fiscal_documents")
+          .select("sale_id, status, cae, cbte_nro")
+          .in("sale_id", ids.slice(i, i + 100))
+          .eq("origin", "sale")
+          .neq("status", "cancelado"),
+      );
+      out.push(...(rows ?? []));
+    }
+    return out;
+  },
   events: async (limit = 30): Promise<FiscalEvent[]> =>
     check(
       await loose()

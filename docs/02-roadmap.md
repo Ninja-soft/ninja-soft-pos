@@ -164,8 +164,8 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [x] ARCA caído no bloquea la venta. *(ARCA caído: cola y contingencia CAEA; sin internet en el POS depende de la venta offline del POS)*
   - [x] Se emite ticket provisorio (`OFF-XXXXXXXX`, no válido como factura) y la venta queda en una cola local (IndexedDB) con `client_sale_id` idempotente, asociada a usuario y turno.
   - [x] Se emite comprobante interno/provisorio y la factura queda en cola fiscal. *(ticket "Comprobante pendiente de autorización ARCA")*
-  - [x] Al reconectar, el POS sincroniza solo (`sync_offline_sale`, wrapper de `create_sale`, idempotente): precio cambiado se respeta y se audita, stock negativo se permite y se marca, lo inválido queda en **Ventas offline** para el dueño. *La venta sincronizada entra a la cola fiscal por el trigger `arca_sales_enqueue` (ADR-072) y el comprobante lleva la fecha real de la venta (`sales.offline_sold_at`, acotada a la ventana de ARCA con evento `fecha_ajustada`; FIS-001, migración `20270128100000_fis001_offline_cbte_date`, `tests/unit/arcaWorker.test.ts`). Reimprimir el ticket con CAE sigue en el ítem de abajo.*
-  - [~] Al reconectar, el sistema sincroniza ventas pendientes, pide CAE y actualiza el comprobante. *Sincronización (`sync_offline_sale`, ADR-077) y CAE por la cola fiscal (`arca_sales_enqueue`, ADR-072) integrados; fecha real del comprobante (`offline_sold_at`) hecha en FIS-001; falta actualizar el ticket ya impreso.*
+  - [x] Al reconectar, el POS sincroniza solo (`sync_offline_sale`, wrapper de `create_sale`, idempotente): precio cambiado se respeta y se audita, stock negativo se permite y se marca, lo inválido queda en **Ventas offline** para el dueño. *La venta sincronizada entra a la cola fiscal por el trigger `arca_sales_enqueue` (ADR-072) y el comprobante lleva la fecha real de la venta (`sales.offline_sold_at`, acotada a la ventana de ARCA con evento `fecha_ajustada`; FIS-001, migración `20270128100000_fis001_offline_cbte_date`, `tests/unit/arcaWorker.test.ts`). Reimprimir el ticket con CAE: FIS-002 (ítem de abajo).*
+  - [x] Al reconectar, el sistema sincroniza ventas pendientes, pide CAE y actualiza el comprobante. *Sincronización (`sync_offline_sale`, ADR-077) y CAE por la cola fiscal (`arca_sales_enqueue`, ADR-072) integrados; fecha real del comprobante (`offline_sold_at`) hecha en FIS-001; el ticket se actualiza solo con el CAE y se ofrece "Reimprimir con CAE" en el detalle, Ventas offline y la ficha del cliente (FIS-002 · ADR-232, `tests/components/TicketModal.test.tsx`, `tests/components/OfflineSalesCaeReprint.test.tsx`).*
   - [x] El POS muestra estado fiscal claro: `pendiente`, `enviando`, `aprobado`, `rechazado`, `requiere acción`. *(detalle de la venta, ticket e indicador de contingencia)*
 - [x] Numeración de comprobantes por punto de venta. *(caja o sucursal; serie CAEA propia)*
 - [x] **Contingencia CAEA** (pedido del dueño): CAEA por quincena, emisión al instante si ARCA falla de forma cierta, informe posterior y sin movimiento. *(ADR-072, `feat/arca-wsfe`)*
@@ -1899,7 +1899,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F0** | 8/10 | 2 | 0 | 80% | 90% |
 | **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
-| **F3** | 23/29 | 5 | 1 | 79% | 88% |
+| **F3** | 24/29 | 4 | 1 | 83% | 90% |
 | **F4** | 13/29 | 10 | 6 | 45% | 62% |
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 722/1346 | 322 | 302 | 54% | 66% |
+| **Total** | 723/1346 | 321 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

@@ -8391,6 +8391,36 @@ Borrar la variable `NIGHTLY_PROD_SMOKE` (apaga el smoke) o deshabilitar el workf
 
 ---
 
+## ADR-232: Ticket que se actualiza con el CAE y "Reimprimir con CAE" sugerido, nunca automático (FIS-002)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Base:** ADR-072, ADR-077, ADR-111, ADR-169
+
+### Contexto
+
+Una venta fiscal puede salir del mostrador con un ticket sin CAE: el "Imprimir provisorio" de la ventana del ticket (ADR-111) cuando ARCA tarda o falla, o el ticket `OFF-…` de una venta hecha sin conexión (ADR-077). Cuando el comprobante queda aprobado, nadie avisaba que había que reimprimirlo, y la pantalla Ventas offline no ofrecía la reimpresión. `docs/33` §9 pide "reimpresión y reenvío automático del ticket con CAE" (el reenvío por email es FIS-003).
+
+### Decisión
+
+1. **Hook `useFiscalDocStatus(saleId)`** (`modules/arca/hooks.ts`): lee `fiscal_documents` por RLS (nunca `service_role`), comparte la caché con `useSaleFiscalDocuments`. Consulta sólo mientras hay un comprobante `pendiente` / `enviando`: cada 5 s hasta 2 min y después se detiene, con un botón **"Actualizar estado"** manual. La ventana del ticket recién cobrado mantiene los 2 s de ADR-111 durante los primeros 20 s (`fastMs` / `fastForMs`); antes consultaba cada 2 s sin tope mientras estuviera abierta. Lógica pura en `fiscalPollDelay` (`lib/tickets/caeReprint.ts`).
+2. **El ticket se actualiza solo**: al pasar a `aprobado`, la ventana reemplaza el aviso de provisorio por la factura (tipo y número, CAE, vencimiento y QR) sin recargar — el comprobante se arma desde el mismo documento fiscal.
+3. **Marca local "último ticket impreso sin CAE"** en `localStorage` del equipo (`ninja:fis002:provisional-prints`, sale_id → `provisionalAt` / `offline` / `caeAt`; máximo 300 ventas y 45 días). Se marca al imprimir sin CAE; el ticket `OFF-…` impreso sin conexión se recuerda por `client_sale_id` (`ninja:fis002:offline-printed`) y al sincronizar (`onSynced` del POS) pasa a la marca de la venta; se limpia al imprimir con CAE. "Impreso" = se mandó a imprimir (el navegador no avisa si se cancela el diálogo). No es dato de negocio: si se pierde, sólo se pierde la sugerencia. Sin migración ni cambio de esquema.
+4. **"Reimprimir con CAE"** visible sólo si el último ticket impreso en este equipo era provisorio u `OFF-…` (marca local) **y** el comprobante ya tiene CAE: en la ventana del ticket / detalle de la venta (aviso "Llegó el CAE"), en **Ventas offline** (filas registradas con marca, consulta mínima `fiscal_documents` por `sale_id in (…)` en lotes de 100, índice `fiscal_documents_sale_idx`) y en la **ficha del cliente** (sólo ventas con marca local; el botón Reimprimir pasa a "Reimprimir con CAE").
+5. **Nunca se reimprime solo** (default de la tarjeta): se avisa y se ofrece el botón, para no gastar papel ni duplicar tickets en el mostrador.
+
+**Alternativas descartadas.** (a) Columna `sales.last_printed_without_cae` en la base: compartiría la marca entre equipos, pero exige migración, RPC y una escritura por impresión para una sugerencia; la tarjeta pide local. (b) IndexedDB: la cola offline ya lo usa, pero para un mapa chico `localStorage` es síncrono y alcanza.
+
+### Riesgos y seguimiento
+
+- La marca es por equipo: un provisorio u `OFF-…` impreso en otra caja no se sugiere en esta.
+- Consulta del comprobante: el polling sólo mira el de la venta (`origin = 'sale'`); una NC en camino no lo mantiene.
+- FIS-003 suma el reenvío automático por email al aprobar.
+
+### Rollback
+
+Revertir el PR (sin migración ni Edges). Las marcas en `localStorage` quedan huérfanas y no molestan.
+
+---
+
 ## ADR-233: Grabador de fixtures SOAP reales de ARCA, saneados (FIS-004)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-072 (cliente ARCA y fixtures sintéticos), ADR-110 / ADR-117 (padrón A5)
@@ -8418,6 +8448,7 @@ Los tests de ARCA usan sobres armados a mano (`tests/fixtures/arcaSoap.ts`, `pad
 ### Rollback
 
 Borrar `scripts/arca-record-fixtures.mjs`, `scripts/arca/`, `tests/fixtures/arca/` y los tres tests. No toca la base ni las Edges.
+
 ---
 
 ## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)

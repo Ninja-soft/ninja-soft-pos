@@ -157,9 +157,13 @@ A partir de Fase 2, dashboard con:
 - Bundle size aumentó > 10%.
 
 ### 6.4 Canales
-- Críticas: Slack `#alerts-critical` + email + (Fase 3) PagerDuty.
-- Altas: Slack `#alerts`.
-- Medias: ticket en GitHub.
+
+El canal es **email al staff interno** (OPS-36, ADR-230), sobre los incidentes de `ops_incidents` (§9.4). Sin Slack ni PagerDuty por ahora (ADR-070).
+
+- **Críticas:** email apenas el recolector las ve (job `ops-alerts`, cada 5 min), una por clave como mucho cada hora; con más de 3 a la vez, un solo resumen.
+- **Altas:** resumen diario por email a las 9:00 (Argentina) de las abiertas sin reconocer.
+- **Medias / bajas:** sólo en `/internal/ops`.
+- Las de §6.1–6.3 que todavía no tienen señal en `ops_incidents` (latencia, error rate, rechazos de AFIP) siguen siendo objetivo.
 
 ## 7. Trazabilidad de un request
 
@@ -241,7 +245,18 @@ Una fila por incidente **abierto** por `(source, key)`: el primer evento lo abre
 - **Escribir desde otro lado** (Edges, server): `select public.ops_incident_upsert(source, key, severity, sample, tenant, count, seen_at)` con service role. La severidad sólo sube; si sube, se borra el reconocimiento.
 - **Leer:** staff desde el panel interno (`internal_scope()`); en SQL, `select source, key, severity, count, first_seen, last_seen, sample from ops_incidents where resolved_at is null and deleted_at is null order by last_seen desc;`.
 - **Front:** `/api/client-error` llama al upsert con `SUPABASE_SERVICE_ROLE_KEY` (server-only; sin la env queda dormido), con un tope de 20 upserts por instancia cada 10 min. La clave usa el digest (si es alfanumérico) o el nombre + path sin ids (`:id`); la muestra no lleva el mensaje.
-- Alertas por email al staff sobre estos incidentes: OPS-36.
+- **Panel:** `/internal/ops` lista los incidentes (filtros por fuente, severidad y estado: abiertos, sin reconocer, todos de los últimos 7 días). "Reconocer" llama a `ops_incident_ack(id)` (staff no support desde el panel, `internal_scope()`; escribe `audit_logs` con `ops_incident_acknowledged`, tenant NULL) y deja de avisar. Si después escala de severidad, el reconocimiento se borra y vuelve a avisar.
+
+#### 9.4.1 Alertas por email (OPS-36, ADR-230)
+
+- **Job `ops-alerts`** (`2-57/5 * * * *`, un minuto después del recolector) → `public.ops_alerts_run()`. SQL puro: encola en `system_emails` (kind `system`) con `enqueue_system_email`; los manda `process_pending_emails` (job `dispatch-system-emails`, cada 5 min) con la cadena de proveedores de siempre. Advisory lock y `statement_timeout` 5 s.
+- **Qué avisa:** incidentes `critical` abiertos y sin reconocer de los que todavía no se avisó (`ops_incident_alerts` por `incident_id`): uno nuevo, uno reabierto (fila nueva) o uno que escaló de high a critical.
+- **Throttle:** como mucho un aviso por `(source, key)` cada **60 min** (un incidente que se resuelve y reabre en loop queda pendiente y avisa cuando pasa la hora). **Más de 3** en la misma pasada: un solo email `ops_incident_digest` con la lista (hasta 20 filas).
+- **Resumen diario:** entre las 9:00 y las 9:59 de Argentina, una vez por día, los `high` abiertos sin reconocer en un `ops_incident_digest`.
+- **Destinatarios:** los elegidos en `/internal/ops` → "Alertas por email" (`ops_alert_settings.recipient_user_ids`, hasta 20, sólo usuarios `is_internal`; guarda `ops_alert_settings_save` con auditoría `ops_alert_recipients_saved`). Si no queda ningún elegido vigente (dejó de ser staff o tiene ban), van a los `super_admin`. Nunca a un negocio. Sin destinatarios, el job sale con `skipped: no_recipients`.
+- **Plantillas:** `ops_incident_alert` y `ops_incident_digest` en `system_email_templates`, editables en `/internal/emails`. Las variables llegan escapadas (`_ops_html`); la muestra ya viene sin PII (`ops_redact`).
+- **Qué se avisó:** `select kind, source, key, recipients, created_at from ops_incident_alerts order by created_at desc limit 50;` (se purga a los 30 días), y en `system_emails` los asuntos `Incidente crítico: …` / `… incidentes críticos …` / `Resumen diario: …`.
+- **Prueba en prod:** `select public.ops_incident_upsert('edge', 'ops-test', 'critical', 'prueba OPS-36');` y esperar la pasada de `ops-alerts` (o `select public.ops_alerts_run();`): 1 email por destinatario en `system_emails`; otra pasada a los 10 min no encola otro. Después, reconocerlo en `/internal/ops`.
 
 ## 10. Performance budgets
 

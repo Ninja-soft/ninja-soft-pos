@@ -478,6 +478,60 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
     }),
     migration: "supabase/migrations/20261116300000_staff_participacion.sql",
   },
+  // === Staff: incidentes de operación (OPS-36 · ADR-230) ====================
+  // Sólo al staff interno (nunca a negocios). Las variables llegan ya escapadas
+  // desde ops_alerts_run(); `lista` es HTML armado ahí.
+  {
+    key: "ops_incident_alert",
+    label: "Incidente crítico (staff)",
+    description:
+      "Avisa al staff de NinjaSoft que hay un incidente de operación crítico nuevo o reabierto sin reconocer.",
+    variables: ["fuente", "clave", "clave_texto", "severidad", "conteo", "primer_visto", "ultimo_visto", "muestra"],
+    defaultSubject: "Incidente crítico: {{fuente}} {{clave_texto}}",
+    defaultHtml: emailLayout({
+      preheader: "{{fuente}} {{clave}}: {{conteo}} ocurrencias desde {{primer_visto}}.",
+      icon: "🚨",
+      tone: "danger",
+      eyebrow: "Incidente crítico",
+      title: "{{fuente}}: {{clave}}",
+      intro:
+        "El recolector de operación detectó un incidente crítico sin reconocer. Revisalo y reconocelo en el panel interno.",
+      rows: [
+        ["Fuente", "{{fuente}}"],
+        ["Clave", "{{clave}}"],
+        ["Severidad", "{{severidad}}"],
+        ["Ocurrencias", "{{conteo}}"],
+        ["Primera vez", "{{primer_visto}}"],
+        ["Última vez", "{{ultimo_visto}}"],
+      ],
+      extra:
+        '<p style="margin:0;font-size:13px;line-height:1.6;color:#6b7280;word-break:break-word"><b>Muestra:</b> {{muestra}}</p>',
+      cta: { href: `${APP_URL}/internal/ops`, label: "Ver incidentes" },
+      note: "Mientras siga abierto y sin reconocer no se repite: como mucho un aviso por clave cada hora.",
+      reason: "Recibiste este email porque sos staff de NinjaSoft y estás en los destinatarios de alertas de operación.",
+    }),
+    migration: "supabase/migrations/20270203210000_ops36_incident_alerts.sql",
+  },
+  {
+    key: "ops_incident_digest",
+    label: "Resumen de incidentes (staff)",
+    description:
+      "Resumen para el staff: varios incidentes críticos a la vez, o el resumen diario de las 9:00 con los de severidad alta.",
+    variables: ["titulo", "resumen", "lista"],
+    defaultSubject: "{{titulo}}",
+    defaultHtml: emailLayout({
+      preheader: "{{resumen}}",
+      icon: "📋",
+      tone: "danger",
+      eyebrow: "Incidentes de operación",
+      title: "{{titulo}}",
+      intro: "{{resumen}}",
+      extra: "{{lista}}",
+      cta: { href: `${APP_URL}/internal/ops`, label: "Ver incidentes" },
+      reason: "Recibiste este email porque sos staff de NinjaSoft y estás en los destinatarios de alertas de operación.",
+    }),
+    migration: "supabase/migrations/20270203210000_ops36_incident_alerts.sql",
+  },
 ];
 
 /** Reemplaza {{variable}} por su valor; si falta, deja el placeholder. */
@@ -514,5 +568,17 @@ export function sampleVars(negocio: string): Record<string, string> {
     motivo: "El importe no coincide con la transferencia.",
     medio: "Transferencia bancaria",
     cuenta: "Banco Galicia · juan.perez.ns",
+    fuente: "cron",
+    clave: "dispatch-system-emails",
+    clave_texto: "dispatch-system-emails",
+    severidad: "critical",
+    conteo: "3",
+    primer_visto: "27/12/2026 10:05",
+    ultimo_visto: "27/12/2026 10:15",
+    muestra: "ERROR: canceling statement due to statement timeout",
+    titulo: "3 incidentes críticos sin reconocer",
+    resumen: "Hay varios incidentes críticos a la vez: van juntos en un solo email.",
+    lista:
+      '<p style="margin:0;font-size:14px;color:#6b7280">cron dispatch-system-emails · 3 ocurrencias · desde 27/12/2026 10:05</p>',
   };
 }

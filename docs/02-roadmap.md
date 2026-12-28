@@ -211,7 +211,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [~] **Observabilidad avanzada:** *Webhooks de cobro con log propio (ADR-070); sin Sentry por decisión de ADR-070.*
   - [ ] Sentry para errores frontend.
   - [~] Logs estructurados centralizados. *`webhook_events` y log JSON en las Edge de cobro (ADR-070). Incidentes de operación en `ops_incidents` con recolector cada 5 min (crons, webhooks, dead-letter de ARCA) y errores repetidos del front (OPS-35, ADR-229; `tests/integration/ops35-ops-incidents.test.ts`); faltan las corridas de las Edges de cron (OPS-38).*
-  - [ ] Alertas en Slack/email para errores críticos.
+  - [x] Alertas en Slack/email para errores críticos. *Por email al staff interno: job `ops-alerts` cada 5 min sobre `ops_incidents` (críticos nuevos/reabiertos, 1 por clave por hora, digest con más de 3, resumen diario de los high a las 9:00) y `/internal/ops` con "Reconocer" (OPS-36, ADR-230; `tests/integration/ops36-incident-alerts.test.ts`). Slack queda fuera (ADR-070).*
 
 ### Criterios de cierre
 - [ ] Un cliente con 3 sucursales puede operar simultáneamente sin latencia perceptible.

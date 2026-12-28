@@ -187,8 +187,12 @@ begin
     return jsonb_build_object('skipped', 'locked');
   end if;
 
-  -- Retención del registro (índice por kind, created_at).
-  delete from public.ops_incident_alerts a where a.created_at < v_now - interval '30 days';
+  -- Retención del registro: 30 días, salvo los de incidentes que siguen
+  -- abiertos (si no, un critical viejo sin reconocer volvería a avisar).
+  delete from public.ops_incident_alerts a
+   where a.created_at < v_now - interval '30 days'
+     and not exists (select 1 from public.ops_incidents i
+                      where i.id = a.incident_id and i.resolved_at is null and i.deleted_at is null);
 
   select pg_catalog.array_agg(distinct x.email) into v_rcpt from public._ops_alert_recipients() x;
   if v_rcpt is null or pg_catalog.array_length(v_rcpt, 1) is null then

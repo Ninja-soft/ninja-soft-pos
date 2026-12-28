@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { Route } from "next";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AlertTriangle, BellRing, Siren } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
@@ -24,7 +25,7 @@ export const dynamic = "force-dynamic";
 function Chip({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
   return (
     <Link
-      href={href}
+      href={href as Route}
       aria-current={active ? "page" : undefined}
       className={cn(
         "inline-flex min-h-9 items-center rounded-md border px-3 text-xs font-medium transition-colors",

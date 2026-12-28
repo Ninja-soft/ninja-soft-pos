@@ -98,6 +98,11 @@ export interface Snapshot {
   assoc: { cbte_tipo: number; pto_vta: number; cbte_nro: number; cbte_fch: string | null; imp_total: number | string | null } | null;
   emitter: { cuit: string | null; iva_condition: string | null };
   last_fch: string | null;
+  /**
+   * FIS-008: el número que guarda el comprobante (intento incierto) ya está
+   * aprobado en otro de la serie. undefined = base sin la clave (como false).
+   */
+  nro_taken?: boolean;
   settings: {
     max_attempts?: number;
     auth_mode?: string;
@@ -273,7 +278,10 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   const set = snap.settings ?? {};
   const pv = doc.pto_vta as number;
   const tipo = doc.cbte_tipo as number;
-  const uncertain = recovering || doc.cbte_nro != null;
+  // FIS-008: si el número que guarda ya lo aprobó otro de la serie, no es suyo:
+  // el CAE de este comprobante no salió (cierto), no se guarda ese número y
+  // vuelve a poder salir por CAEA.
+  const uncertain = (recovering || doc.cbte_nro != null) && !snap.nro_taken;
 
   const result = async (outcome: "reintentar" | "requiere_accion" | "rechazado", code: string, msg: string, extra: Record<string, unknown> = {}) => {
     await deps.db.applyResult(id, {
@@ -364,8 +372,10 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   const auth = a.auth;
   const ws = deps.wsfe(env, set.caea_enabled ? { queryTimeoutMs: (set.caea_timeout_seconds ?? 10) * 1000 } : undefined);
 
-  // 3. Recuperación de un intento incierto
-  if (doc.cbte_nro != null) {
+  // 3. Recuperación de un intento incierto. FIS-008: si otro comprobante de la
+  // serie ya quedó aprobado con ese número, ARCA no se lo autorizó a éste (no
+  // da un número dos veces): no se adopta el CAE ajeno, se pide uno nuevo.
+  if (doc.cbte_nro != null && !snap.nro_taken) {
     const u = await ws.ultimo(auth, pv, tipo);
     if (u.transport || !u.parsed) {
       return await result("reintentar", "sin_respuesta", `ARCA no respondió (${u.error ?? "sin datos"})`, { keep_number: true });

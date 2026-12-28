@@ -8055,6 +8055,34 @@ Borrar `supabase/seed-demo.sql`, `scripts/seed-demo.mjs`, el script `db:seed:dem
 
 Job `rls` de CI (sin Docker local, OPS-42) con la matriz completa; demostración en el PR con una función temporal `ops27_probe_unclassified()` que hizo fallar sólo "toda RPC VOLATILE de authenticated está clasificada" (run 52140736189) y se revirtió. El arreglo se prueba con una fila real: viewer recibe `forbidden_read_only` y el dueño marca la anulación. `pnpm lint`, `pnpm typecheck`, `pnpm test`.
 
+## ADR-220: Healthcheck profundo con crons y colas detrás de un token (OPS-32)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203140000_ops32_ops_health_summary.sql` · **Base:** ADR-098 (healthcheck), ADR-070 (`webhook_events`), ADR-208 (crons)
+
+### Contexto
+
+`GET /api/health?deep=1` prueba Supabase Auth y una lectura anónima por PostgREST, pero no sabe si los crons corren ni si las colas están trabadas. Prod tiene 50 jobs activos (6 de cada minuto) y `cron.job_run_details` con ~960.000 filas y sólo el índice por `runid`. El 2026-12-26 hubo un incidente de Disk IO, así que lo que llamen los probes tiene que ser barato.
+
+### Decisión
+
+1. **RPC `ops_health_summary()`** (SECURITY DEFINER, `search_path=''`, `statement_timeout=3s`, EXECUTE sólo para `service_role`). Devuelve sólo conteos, sin tenants, nombres de jobs ni mensajes: `crons_failed_1h`, `crons_stale` (jobs `* * * * *` activos sin corrida que haya arrancado en 10 minutos), `crons_runs_1h`, `arca_dead_letter` (`fiscal_documents` en `requiere_accion` con `dead_letter_at`), `webhook_errors_1h`, `offline_pending_24h` (`offline_sales` en `processing` o `needs_review` con más de 24 h) y `computed_at`.
+2. **Barata por diseño.** Los crons se miran sobre las últimas 5000 corridas (`order by runid desc limit 5000`, backward index scan del pkey, ~9 h al ritmo actual), nunca con un filtro por tiempo sobre la tabla entera: 17 ms y 6.100 buffers en caché medido en prod. Las colas usan `webhook_events_created_idx` y dos índices parciales nuevos que sólo cubren filas trabadas (`fiscal_documents_dead_letter_idx`, `offline_sales_pending_created_idx`). Sin `pg_cron` (local sin la extensión) los conteos de crons vuelven `null`.
+3. **Bloque `ops` en `/api/health`** sólo con `?deep=1&ops=1` y el header `x-health-token` igual a `HEALTH_OPS_TOKEN` (env server-only, 32 caracteres como mínimo —más corta deja el bloque apagado—, comparación en tiempo constante). Con un token al azar de 32+ caracteres no hace falta un límite de intentos. La ruta llama a la RPC con `SUPABASE_SERVICE_ROLE_KEY` desde el server y reutiliza el resultado 30 s por instancia (guarda la promesa: probes simultáneos comparten una llamada). Sin la env, sin header o con token distinto, la respuesta es la pública de siempre (no se revela que el bloque existe).
+4. **Umbrales** (`OPS_THRESHOLDS` en `lib/health.ts`, valor ≥ umbral = `degraded` y 503): `crons_failed_1h` 3, `crons_stale` 1, `arca_dead_letter` 1, `webhook_errors_1h` 5, `offline_pending_24h` 1. La respuesta lista las claves superadas en `ops.breaches`.
+
+**Alternativas descartadas.** Índice por `start_time` en `cron.job_run_details`: es un esquema de la extensión y construirlo sobre ~1M filas es justo el IO que hay que evitar (OPS-33 achica la tabla). Exponer la RPC a anon con el token como argumento: deja la superficie en el Data API y el token en la base.
+
+### Riesgos residuales
+
+- Si el ritmo de corridas supera ~5000 por hora, `crons_failed_1h` cuenta sólo las de la ventana (subcuenta). Hoy son ~530 por hora.
+- Un dead-letter de ARCA o una venta offline en revisión deja el bloque en `degraded` hasta que alguien la resuelva: es intencional (requieren acción).
+- Los índices parciales se crean sin `CONCURRENTLY` (las migraciones corren en transacción): en prod `fiscal_documents` tiene ~17 filas y `offline_sales` casi ninguna, así que el lock dura milisegundos.
+- La ruta necesita `SUPABASE_SERVICE_ROLE_KEY` en Vercel (server-only). Con el token cargado y sin la key, `ops.error` = `not_configured` y 503.
+
+### Rollback
+
+`drop function public.ops_health_summary()` y los dos índices en una migración nueva; sin `HEALTH_OPS_TOKEN` el bloque ya no se activa.
+
 ## ADR-221: Tenant QA local y sesión E2E contra Supabase local (OPS-17)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-218 (seed demo, OPS-16), OPS-15 (smoke e2e en CI), `tests/e2e/README.md` (tenant QA)

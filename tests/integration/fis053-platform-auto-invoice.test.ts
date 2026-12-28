@@ -105,7 +105,7 @@ select 'recipients=' || (i ->> 'recipients') from _it;
 select 'status=' || status from platform_auto_documents where tenant_id = '${T}';
 select 'done=' || platform_auto_invoice_complete((i ->> 'id')::uuid, jsonb_build_object(
   'bucket', 'system-email-attachments', 'path', '${T}/platform-billing/' || (i ->> 'id') || '.pdf',
-  'filename', 'comprobante.pdf', 'content_type', 'application/pdf')) from _it;
+  'filename', 'comprobante.pdf', 'content_type', 'application/pdf'))::text from _it;
 select 'emails=' || count(*) from system_emails where tenant_id = '${T}' and attachments is not null;
 select 'att=' || (attachments -> 0 ->> 'path') like '${T}/platform-billing/%' from system_emails where tenant_id = '${T}' limit 1;
 select 'subject=' || subject from system_emails where tenant_id = '${T}' limit 1;
@@ -121,9 +121,9 @@ rollback;`);
     expect(r.status).toBe("processing");
     expect(JSON.parse(r.done!)).toEqual({ status: "sent", emails: 1 });
     expect(r.emails).toBe("1");
-    expect(r.att).toBe("t");
+    expect(r.att).toBe("true");
     expect(r.subject).toMatch(/^Comprobante de pago NS-[0-9A-F]{10} de NinjaPos$/);
-    expect(r.escaped).toBe("t");
+    expect(r.escaped).toBe("true");
     expect(r.audit).toBe("2");
     expect(r.hookfail).toBe("0");
   });
@@ -146,7 +146,7 @@ update platform_payments set status = 'charged_back' where id = (select id from 
 select 'status=' || status || ':' || cancel_reason from platform_auto_documents where tenant_id = '${T}';
 select 'docs=' || count(*) from platform_auto_documents where tenant_id = '${T}';
 rollback;`);
-    expect(r.future).toBe("t");
+    expect(r.future).toBe("true");
     expect(r.status).toBe("cancelled:chargeback");
     expect(r.docs).toBe("1");
   });

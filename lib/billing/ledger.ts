@@ -491,6 +491,10 @@ export function billingErrorMessage(e: unknown): string {
     plan_outdated: "Entró un pago después de aprobar: aprobá de nuevo para actualizar el reintegro.",
     owner_request_has_contract: "El pedido lo hizo el dueño desde su panel: tiene contratación.",
     mark_failed: "Mercado Pago devolvió, pero no se pudo registrar: registralo a mano con la referencia de MP.",
+    // FIS-053 (ADR-245): facturación automática
+    checklist_incomplete: "Falta completar el checklist de producción (emisor, CUIT, datos fiscales y certificado) para prenderla.",
+    invalid_auto_invoice_settings: "Revisá la demora (0 a 60 días) y el disparo.",
+    invalid_auto_invoice_terms: "Revisá la demora (0 a 60 días) y el disparo del negocio.",
     "check constraint": "Revisá los datos: hay un valor fuera de rango.",
   };
   // La clave más larga primero: "forbidden_exempt" antes que "forbidden".

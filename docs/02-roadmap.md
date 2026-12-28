@@ -1500,10 +1500,10 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] Checklist de producción.
   - [ ] *Criterio:* 3 facturas, 1 NC y 1 ND aprobadas en homologación; un timeout incierto no duplica número.
 - [ ] **H131 · F20-5: facturación automática.**
-  - [ ] Interruptor general y por negocio; factura inmediata o a X días (0 a 10); disparo al cobrar o al generar el cargo.
-  - [ ] Cron `platform-billing-run`.
+  - [x] Interruptor general y por negocio; factura inmediata o a X días (0 a 60); disparo al cobrar o al generar el cargo (FIS-053 · ADR-245: `auto_invoice_enabled` / `invoice_trigger` / `invoice_delay_days` + override en `tenant_billing_terms`; contracargo o reintegro dentro de la demora cancela; `tests/integration/fis053-platform-auto-invoice.test.ts`).
+  - [x] Cron (FIS-053: `platform-auto-invoice` cada 10 min → Edge `platform_auto_invoice`; los cargos siguen saliendo de `platform-billing-run`).
   - [x] Adjuntos en la cola de emails (FIS-052 · ADR-236: `system_emails.attachments`, bucket privado `system-email-attachments`, tope 5 MB, link firmado si falta; `tests/unit/emailAttachments.test.ts`).
-  - [ ] Factura y recibo por email con el PDF (FIS-053).
+  - [x] Factura y recibo por email con el PDF (FIS-053 · ADR-245: PDF en el servidor `_shared/pdf/documentPdf.ts`, plantilla `platform_document_issued`, adjunto por `system_emails.attachments`; no fiscal hasta FIS-049; `tests/unit/platformAutoInvoice.test.ts`).
   - [ ] *Criterio:* un pago de MP en sandbox termina en un email con la factura adjunta, sin intervención; un contracargo dentro de la demora cancela la factura programada.
 - [ ] **H132 · F20-6: plantillas de factura configurables.**
   - [ ] Editor en internal con vista previa en vivo y versiones inmutables.
@@ -1918,13 +1918,13 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F17** | 102/133 | 18 | 13 | 77% | 83% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
-| **F20** | 34/80 | 0 | 46 | 43% | 43% |
+| **F20** | 37/80 | 0 | 43 | 46% | 46% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 726/1348 | 320 | 302 | 54% | 66% |
+| **Total** | 729/1348 | 320 | 299 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

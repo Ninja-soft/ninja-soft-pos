@@ -211,6 +211,8 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "internal_billing_register_payment(p_tenant uuid, p_amount_cents bigint, p_method text, p_paid_on date, p_reference text, p_reason text)": { min: "internal" },
   "internal_billing_reverse_payment(p_payment uuid, p_kind text, p_reason text)": { min: "internal" },
   "internal_billing_send_notice(p_tenant uuid, p_reason text)": { min: "internal" },
+  "internal_billing_set_auto_invoice_settings(p_data jsonb, p_reason text)": { min: "internal", note: "FIS-053: sólo super_admin, con el checklist de producción." },
+  "internal_billing_set_auto_invoice_terms(p_tenant uuid, p_data jsonb, p_reason text)": { min: "internal", note: "FIS-053: admin o super_admin." },
   "internal_billing_set_caps(p_level text, p_per_operation_cents bigint, p_per_month_cents bigint, p_reason text)": { min: "internal" },
   "internal_billing_set_collection_settings(p_data jsonb, p_reason text)": { min: "internal" },
   "internal_billing_set_mora_settings(p_data jsonb, p_reason text)": { min: "internal" },

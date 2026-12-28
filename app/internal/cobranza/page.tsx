@@ -38,6 +38,7 @@ import {
   PlatformBankAccountsCard,
 } from "@/components/internal/billing/CollectionConfig";
 import { useCollection } from "@/modules/billing/collection";
+import { AutoInvoiceSettingsCard } from "@/components/internal/billing/AutoInvoiceConfig";
 import { PageHeader, SectionHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { Callout } from "@/components/ui/Callout";
@@ -164,6 +165,7 @@ export default function InternalCobranzaPage() {
             <>
               <PlatformBankAccountsCard view={coll} canEdit={Boolean(access?.can_configure)} />
               <CollectionSettingsCard key={JSON.stringify(coll.settings)} view={coll} canEdit={Boolean(access?.can_configure)} />
+              <AutoInvoiceSettingsCard />
             </>
           )}
         </div>

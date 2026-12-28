@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.7",
+    "date": "2026-12-28",
+    "time": "07:27",
+    "title": "Más protección para el PIN de supervisor y el catálogo público",
+    "changes": [
+      "Los códigos del PIN autenticador quedan cifrados en la base",
+      "Límites más firmes contra abusos en el catálogo público",
+      "Los emails vuelven a mostrar el logo de NinjaPos"
+    ]
+  },
+  {
     "version": "0.2.6",
     "date": "2026-12-28",
     "time": "00:09",

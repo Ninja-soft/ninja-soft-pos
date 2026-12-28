@@ -230,6 +230,8 @@ Notación: ✅ tiene el permiso · ❌ no lo tiene · ⚠️ con restricciones.
 
 Las matrices de arriba son la regla de negocio. Esta tabla dice qué parte la hace cumplir **la base** (RLS, triggers y RPC), o sea lo que vale aunque alguien llame a la API sin pasar por la UI. La cubre `tests/integration/roles.test.ts`.
 
+**Matriz automática de RPC de escritura (OPS-27, ADR-219).** Toda función de `public` VOLATILE que `authenticated` puede ejecutar tiene su rol mínimo en `tests/fixtures/rpcRoleManifest.ts` (`internal`, `owner`, `manager`, `cashier`, `member` o `token`; las que no escriben, en `RPC_READ_ONLY` con motivo). `tests/integration/rpc-matriz-roles.test.ts` (job `rls`) falla si aparece una RPC sin clasificar, si viewer ejecuta sin error una de cajero o más, si recibe un error de datos en vez de uno de permiso sin la marca de deuda `viewer: "datos"` / `"trigger"`, si el dueño de un negocio ejecuta una `internal`, o si anon ejecuta con 2xx una VOLATILE que no está en `anon-allowlist.json`. Al sumar una RPC de escritura: clasificala en el manifiesto y poné el guard de rol **antes** de buscar la entidad.
+
 Notación: ✅ puede · ❌ la base lo rechaza · ⚠️ con condición.
 
 | Acción | Owner | Manager | Cashier | Viewer | Dónde se hace cumplir |

@@ -7485,6 +7485,7 @@ De las RPC que anon ejecuta a propósito (`supabase/security/anon-allowlist.json
 ### Riesgos y deuda
 
 - **Deuda (SEC-34b)**: limitar `public_catalog` y `public_product_sheet` en el borde de forma explícita (regla de rate limit de Vercel Firewall por IP en `/c/*` y `/p/*`, o un limiter en memoria en esas rutas como `lib/api/ipRateLimit.ts`), y evaluar cachear `public_catalog` unos segundos. Las llamadas directas a PostgREST con la anon key no pasan por Vercel.
+  - Cerrada por **ADR-215** (limiter en memoria de 300/min por IP en el middleware para `/c/*` y `/p/*` y caché de 10 s de `public_catalog`).
 - **IP de Vercel en `public_catalog_order_status`**: 300/min es compartido entre todos los compradores que siguen un pedido desde la misma IP de salida; si crece el tráfico, pasar la consulta al navegador o a una ruta con limiter en memoria. Con `rate_limited` la página hoy muestra 404.
 - **`x-forwarded-for`**: se toma el primer valor tal como lo arma el gateway de Supabase; si el gateway respetara un valor enviado por el cliente, el límite por IP se podría esquivar rotando la cabecera (el límite por token de `quote_public_respond` sigue valiendo).
 - Una escritura chica (HOT) por llamada en `quote_public_get`, `quote_public_respond` y `public_catalog_order_status`: tráfico bajo (un cliente mirando su presupuesto o pedido).
@@ -7823,3 +7824,261 @@ H116b dejaba pendiente avisarle al supervisor cuando alguien usa su PIN. Hoy só
 ### Verificación
 
 `tests/integration/rls-pin-notify.test.ts` (dos negocios: el cajero autoriza con el PIN de la dueña y aparece exactamente una notificación, para ella, con acción, monto, cajero y sucursal; RLS la oculta al encargado, al cajero y al otro negocio; autorizarse a sí misma no avisa; tres fallos contra el encargado dejan un aviso de bloqueo; campana apagada no avisa y mail prendido deja el aviso en `alert_email_pending` con el email de la dueña; el cajero no guarda preferencias; nadie lee las tablas nuevas ni ejecuta `_pin_notify`), job `rls` de CI con `GRANTS_PARITY_STRICT=1`, `tests/unit/grantsMigration.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-214: Secretos del PIN autenticador sellados con una clave de Vault (SEC-38)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270202180000_sec38_pin_secrets_vault.sql` · **Base:** ADR-206 §6 (diseño), ADR-060 (PIN autenticador), ADR-210 y ADR-213 (últimas definiciones de las RPC del PIN)
+
+### Contexto
+
+`supervisor_pin_methods.rotating_secret`, `totp_secret` y `totp_pending_secret` son `bytea` en claro. RLS y los grants los dejan fuera del Data API, pero un volcado, un backup filtrado o una lectura con `service_role` alcanzan para generar los códigos de cualquier supervisor. El HMAC se calcula dentro de Postgres (`supervisor_authorize`, `supervisor_rotating_code`, `supervisor_totp_confirm`), así que la clave no puede vivir sólo en la Edge (`secretBox`, ADR-206).
+
+### Decisión
+
+1. **Clave en Vault.** La migración crea `pin_secrets_kek` en `vault.secrets` si no existe: `encode(gen_random_bytes(32), 'base64')`, generada adentro de la migración, nunca impresa ni devuelta. Si ya existe, no se toca. Sin `supabase_vault` (no pasa en prod ni en el stack local de la CLI, que lo trae instalado) se avisa con un `notice` y no se crea nada.
+2. **Helpers internos** (`revoke all from public, anon, authenticated`; `search_path` fijo):
+   - `_pin_kek()` (DEFINER) lee `vault.decrypted_secrets` por SQL dinámico (compila aunque no exista Vault; sin Vault o sin la clave devuelve null).
+   - `_pin_is_sealed(bytea)`: el sobre es `'NSP' || 0x01` (versión) `|| pgp_sym_encrypt_bytea(secreto, kek, 'cipher-algo=aes256')`. Se reconoce por los 4 bytes de prefijo **y** largo > 36. Los secretos heredados miden 20 (TOTP) o 32 (rotativo) bytes y un sobre mide bastante más, así que un secreto heredado nunca se confunde con un sobre, aunque empiece con esos bytes.
+   - `_pin_seal(bytea)` (DEFINER): sella; lo ya sellado queda igual (idempotente). Sin clave: `pin_kek_missing`.
+   - `_pin_open(bytea)` (DEFINER): lo no sellado (heredado) pasa tal cual; un sobre que no abre lanza `pin_secret_unreadable` sin detalle (nunca se usa el sobre como secreto). Sin clave y con un sobre: `pin_kek_missing`.
+3. **RPC recreadas** (copia exacta de su última definición, cambiando sólo dónde se escribe o se lee el secreto):
+
+| Función | Copiada de | Cambio |
+|---|---|---|
+| `supervisor_rotating_enable` | `20261023100000` | guarda `_pin_seal(gen_random_bytes(32))` |
+| `supervisor_rotating_code` | `20261023100000` | abre el secreto en memoria antes del HMAC |
+| `supervisor_totp_begin` | `20261023100000` | guarda el pendiente sellado; el base32 del QR sale del secreto en memoria, como antes |
+| `supervisor_totp_confirm` | `20261023100000` | abre el pendiente para validar; guarda `totp_secret = _pin_seal(totp_pending_secret)` (si el pendiente era heredado queda sellado) |
+| `supervisor_authorize` | `20270202173900` (SEC-39) | abre el TOTP o el rotativo sólo en la rama que lo usa |
+
+   El resto de las funciones que tocan esas columnas sólo miran "null / no null" (`supervisor_ready_modes`, `supervisor_my_pins`, `supervisor_rotating_disable`, `supervisor_totp_disable`) o borran la fila (`supervisor_methods_reset`, `20270202140000`): no cambian. `supervisor_set_pin` es el PIN fijo (`account_supervisor_pins`, hash `crypt`): fuera de alcance.
+4. **Backfill idempotente** `_pin_secrets_backfill()` (DEFINER, sólo `service_role`): sella las columnas no selladas y devuelve cuántas filas tocó. Corre al final de la migración, en la misma transacción. Sin clave no hace nada (lo heredado se sigue leyendo).
+5. `grants.expected.json` suma los cinco helpers (ninguno ejecutable por anon ni authenticated). Sin key de plan nueva: es endurecimiento de `pin_autenticador`.
+
+### Rollback
+
+Migración nueva (las aplicadas son inmutables) que:
+
+1. corre `update supervisor_pin_methods set rotating_secret = _pin_open(rotating_secret), totp_secret = _pin_open(totp_secret), totp_pending_secret = _pin_open(totp_pending_secret);` (abre todo de vuelta, con la clave todavía en Vault);
+2. recrea las cinco RPC con su definición anterior (`20261023100000` para las cuatro de enrolar / código y `20270202173900` para `supervisor_authorize`);
+3. borra los helpers (`_pin_secrets_backfill`, `_pin_seal`, `_pin_open`, `_pin_is_sealed`, `_pin_kek`) y saca sus entradas de `grants.expected.json`. El secreto de Vault puede quedar (no lo lee nadie) o borrarse a mano después de verificar que no quedan sobres (`select count(*) from supervisor_pin_methods where _pin_is_sealed(...)` antes del paso 3).
+
+El orden importa: si se recrean las RPC viejas antes de abrir, leerían el sobre como secreto y ningún rotativo / TOTP autorizaría hasta el reenrolamiento.
+
+### Riesgos
+
+- **Perder `pin_secrets_kek` = perder los secretos sellados.** Si el secreto de Vault se borra o se reemplaza, `_pin_open` lanza `pin_kek_missing` / `pin_secret_unreadable` y `supervisor_authorize` falla en las ramas TOTP y rotativo (el PIN fijo y el de un uso siguen andando). La salida es que cada supervisor reenrole: `supervisor_methods_reset` (dueño) o `*_disable` + volver a activar, y vincular la app de nuevo. No hay recuperación posible sin la clave. Un restore de la base completa trae la clave con los datos (Vault vive en la misma base).
+- Protege contra volcados y backups que no incluyan Vault descifrado, no contra un rol de servidor: `service_role` / superusuario pueden leer `vault.decrypted_secrets`.
+- Sin AAD: un sobre copiado a otra fila abre igual. Quien escribe en esa tabla ya puede reenrolar a cualquiera.
+- Rotación de clave: el byte de versión permite un `0x02` con otra clave; hoy no hay `kid`. Rotar = abrir con la vieja y sellar con la nueva en una migración.
+- Costo: un `pgp_sym_decrypt_bytea` (S2K iterado) por intento TOTP / rotativo; despreciable frente al tope de 30 intentos por minuto.
+
+### Verificación
+
+`tests/integration/rls-pin-autenticador-vault.test.ts` (rotativo y TOTP se guardan con el prefijo del sobre y siguen autorizando; el `totp_secret` crudo leído con `service_role` no es el secreto ni genera códigos que autoricen; una fila heredada en claro autoriza por TOTP y rotativo y el rotativo del servidor coincide con el calculado en claro; `_pin_secrets_backfill` la sella, una segunda corrida no la cambia y sigue autorizando; anon, la dueña y la cajera no ejecutan los helpers), `tests/integration/rls-pin-autenticador.test.ts` y `rls-pin-notify.test.ts` sin cambios, job `rls` de CI con `GRANTS_PARITY_STRICT=1`, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-215: Límite por IP en el borde para el catálogo público y caché corta de `public_catalog` (SEC-34b)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-205 (deuda SEC-34b), ADR-163 (`lib/api/ipRateLimit.ts`), H10 / ADR-130 (catálogo), H24 / ADR-148 (ficha pública)
+
+### Contexto
+
+`public_catalog` y `public_product_sheet` no tienen rate limit en SQL a propósito: son lecturas de mucho tráfico y un contador en la base suma una escritura por visita (el incidente de Disk IO del 2026-12-26 agotó la base). ADR-205 dejó como deuda frenarlas en el borde. Las páginas que las llaman son `app/(public)/c/[slug]/page.tsx` (catálogo; también `/c/[slug]/pedido/[token]`, seguimiento del pedido) y `app/(public)/p/[slug]/[code]/page.tsx` (ficha del QR). Además, cada visita al catálogo llamaba a `public_catalog` **dos veces** (`generateMetadata` y la página) y la ficha a `public_product_sheet` otras dos.
+
+### Decisión
+
+1. **Limiter en el middleware** (`lib/catalog/edgeLimit.ts`): `/c/<slug>[/…]` y `/p/<slug>[/…]` cuentan en un `IpRateLimiter` de **300 pedidos por minuto por IP** (ventana deslizante de `lib/api-publica/rateLimit.ts`), antes de `updateSession` y antes de renderizar. Pasado el tope responde **429** con una página HTML corta en castellano ("Esperá N segundos y volvé a cargar la página"), `Retry-After`, `RateLimit-*`, `Cache-Control: no-store` y `X-Robots-Tag: noindex`. El resto de las rutas no cuenta. El `matcher` suma `/c/:path+` y `/p/:path+` sin la exclusión de prefetch: si no, un request con `Purpose: prefetch` o `Next-Router-Prefetch` se salteaba el middleware y el tope; esos prefetch cuentan y siguen sin `updateSession`. 300/min deja de sobra a un comprador navegando (y a varios detrás de la misma IP de un local) y corta un scraper o un loop.
+2. **Reuso, no copia.** `lib/api/ipRateLimit.ts` ya tomaba el tope por constructor; se generaliza sólo su comentario (sandbox 60/min y catálogo 300/min, sin dependencias de Node, corre en Edge). `clientIp` y `rateHeaders` se comparten.
+3. **Caché de 10 s de `public_catalog`** (`lib/catalog/publicCatalogCache.ts`, `getPublicCatalog`): `unstable_cache` con clave `["public_catalog", slug]`, `revalidate: 10` y tag `public_catalog:<slug>`, envuelto en `React.cache` para que `generateMetadata` y la página compartan una sola llamada. Usa un cliente anon **sin cookies** (`unstable_cache` no admite leer cookies adentro); es seguro porque la RPC es SECURITY DEFINER y no depende de `auth.uid()`: el mismo slug devuelve lo mismo a cualquiera. Un error de la RPC se lanza dentro (no se guarda) y afuera da `null` → 404, como antes; un slug inexistente (`null`) sí se guarda los 10 s, lo que también frena el martilleo de slugs falsos.
+4. **Ficha: sólo deduplicar.** `public_product_sheet` queda con `React.cache` (una llamada por visita en vez de dos), sin caché entre visitas: el tráfico es bajo (un QR) y la clave sería slug × producto.
+
+**Alternativas descartadas.** Regla de Vercel Firewall por IP: es configuración del dashboard, fuera del repo (queda como refuerzo manual). Rate limit en SQL para estas dos RPC: vuelve a sumar una escritura por visita, lo que ADR-205 evitó a propósito. Caché más larga (60 s o ISR): el stock disponible y "toma pedidos" quedarían demasiado atrasados.
+
+### Riesgos residuales
+
+- **PostgREST directo.** Quien llame a `/rest/v1/rpc/public_catalog` con la anon key (pública) no pasa por Vercel: ni el limiter ni la caché lo frenan. Queda la protección de Supabase (pool, statement timeout). Mitigación futura si hace falta: mover la lectura a una ruta propia y sacarle `execute` a anon.
+- **En memoria por instancia.** Cada isolate de Edge cuenta por separado y se reinicia en frío: el tope real puede ser varias veces 300/min repartido entre instancias. Es un freno al abuso, no una cuota exacta.
+- **IP compartida o rotada.** Muchos compradores detrás de un mismo NAT comparten el tope; un atacante con muchas IPs (o IPv6) lo esquiva. `clientIp` toma el primer valor de `x-forwarded-for`, que según la documentación de Vercel el proxy reescribe con la IP real (no confía en el valor del cliente); no se verificó con un request falsificado contra prod: si no fuera así, rotar la cabecera esquivaría el tope (afecta también al sandbox, ADR-163). Sin cabecera de IP todos caen en el bucket `unknown` (no pasa detrás de Vercel).
+- **Cardinalidad de la caché.** Cada slug distinto (también los inexistentes, que guardan `null` 10 s) es una entrada del Data Cache; lo acota el tope por IP, no un tope por slug.
+- **Falla de la base = 404.** Como antes del cambio, un error de la RPC muestra "no existe"; no se guarda en caché.
+- **Datos hasta 10 s atrasados** en el catálogo (precio, disponible, abierto/cerrado). `public_catalog_order_create` revalida todo al confirmar el pedido.
+- **Data Cache de Vercel**: un catálogo de más de 2 MB serializado no se guarda y sigue yendo a la base en cada visita (funciona igual, sin el ahorro).
+- **Seguimiento compartido**: `/c/<slug>/pedido/<token>` entra en el mismo tope por IP (antes sólo tenía el de SQL de ADR-205).
+
+### Seguimiento manual (no hecho)
+
+- Opcional: regla de rate limit de **Vercel Firewall** por IP en `/c/*` y `/p/*` (dashboard del proyecto → Firewall → Rules), como capa compartida entre instancias. Requiere el dashboard; no se intentó.
+
+### Rollback
+
+Revertir el PR (sin migración): el middleware deja de llamar a `limitPublicCatalog` y las páginas vuelven a llamar a la RPC con `createClient()` del servidor.
+
+### Verificación
+
+`tests/unit/catalogEdgeLimit.test.ts` (rutas cubiertas y no cubiertas; tope configurable del limiter y sandbox en 60/min; 300 pasan y el 301 da 429 HTML con `Retry-After`; otra IP no se ve afectada; se libera en la ventana siguiente; el middleware corta antes de `updateSession` y no toca `/panel`; los prefetch de `/c` y `/p` pasan por el matcher, cuentan y no piden sesión; `getPublicCatalog` usa la clave por slug, `revalidate` de 10 s y devuelve `null` ante un error sin guardarlo), `tests/unit/apiSandboxPublico.test.ts` sin cambios, `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-216: IP del cliente confiable para los límites públicos (SEC-51)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270202190000_sec51_trusted_client_ip.sql` · **Base:** ADR-205 (SEC-34, `_public_request_ip`), H10 (`public_catalog_order_create`)
+
+### Contexto
+
+`public_catalog_order_create` (tope de 5 pedidos por IP y negocio cada 10 minutos, 60 por negocio por hora) y `_public_request_ip()` de SEC-34 (`quote_public_get`, `quote_public_respond`, `public_catalog_order_status`) tomaban la IP del **primer** valor de `x-forwarded-for` de `request.headers`. Ese valor lo controla el cliente: mandando `x-forwarded-for: <cualquier cosa>` cada llamada caía en un bucket nuevo, se esquivaba el tope por IP y se agotaba el de 60/h del negocio reservando stock. Las Edge Functions (`clientIp` de `_shared/requestGuard.ts` y el de `mp_token_broker`, que además se usa para la allowlist de IP de la clave) tenían el mismo patrón.
+
+### Evidencia (sólo lectura, sin escrituras en prod)
+
+- Docs de Cloudflare ("HTTP headers"): `X-Forwarded-For` se **agrega** al que trae la request ("will append"), así que las entradas del cliente no son confiables; se recomienda `CF-Connecting-IP`, un único valor con la IP que abrió la conexión.
+- Discusión de Supabase `supabase/discussions/34647`: con un `x-forwarded-for` propio, PostgREST recibe `"spoofed,<ip real>"`; `cf-connecting-ip` trae la IP real. La guía "Securing your API" de Supabase toma el primer valor sin advertir del riesgo.
+- `edge_logs` de prod (24 h): `cf-connecting-ip` presente en el 100% de las llamadas a `/rest/v1/rpc/*` (14.579 de 14.579).
+- `function_edge_logs` de prod (24 h): `x-real-ip` = `cf-connecting-ip` en el 100% de las llamadas; `x-forwarded-for` sólo aparece cuando lo manda quien llama (los webhooks de Mercado Libre), con un valor único **distinto** de `cf-connecting-ip`. O sea: en las Edges ningún proxy confiable lo agrega, y ni la entrada de la derecha sirve.
+- Docs de Vercel ("Request headers"): Vercel **sobrescribe** `x-forwarded-for` y `x-real-ip` y no reenvía IP externas, "to prevent IP spoofing".
+- El cuerpo de `public_catalog_order_create` en prod tiene el mismo md5 que el de `20261125100100_catalogo_pedidos.sql` (copia fiel).
+
+### Decisión
+
+1. **PostgREST:** `_public_request_ip()` devuelve `cf-connecting-ip` validada con `::inet` (`host(...)`; basura, listas o más de 64 caracteres → null). Nunca lee `x-forwarded-for`.
+2. **`public_catalog_order_create`** usa `_public_request_ip()`. Sin IP confiable **no aplica el tope por IP** (antes todos los "sin IP" compartían un bucket de 5): queda el de 60 por negocio por hora, igual que la decisión por defecto de SEC-34 (sin cabecera, se limita por token / negocio). El resto del cuerpo, la firma y los grants no cambian.
+3. **Edge Functions:** `trustedClientIp(headers)` en `_shared/requestGuard.ts` = `cf-connecting-ip` o null (no `x-real-ip`: aunque hoy coincide, no hay garantía documentada de que el gateway lo pise); `clientIp(req)` devuelve `UNKNOWN_IP` (`"unknown"`) si es null, y `createIpLimiter` **no cuenta** esa clave (antes todas las requests sin cabecera compartían un bucket entre negocios y proveedores, que podía descartar webhooks legítimos). `hashIp` de `cardAttempts.ts` ya trataba `"unknown"` como null. `mp_token_broker` usa `trustedClientIp` para la allowlist (hoy ninguna clave tiene allowlist cargada, así que no rompe a nadie).
+4. **Next en Vercel:** `lib/api/ipRateLimit.ts` sigue con el primer `x-forwarded-for` (confiable en Vercel); se documenta en el helper que no se copie a Supabase. `/api/client-error` importaba el `clientIp` de las Edges (que ahora exige `cf-connecting-ip`, ausente en Vercel) y pasa al de `lib/api/ipRateLimit.ts`.
+
+Alternativas descartadas: **entrada de la derecha de `x-forwarded-for`**: en PostgREST la agrega el gateway, pero en las Edges no la agrega nadie (la manda el cliente); usar una sola regla (`cf-connecting-ip`) evita el error. **`x-real-ip` en PostgREST**: no está documentado qué llega; `cf-connecting-ip` sí está en todas las requests.
+
+### Fuera de alcance (seguimiento)
+
+- **TTL corto para reservas de pedidos públicos sin pagar:** la reserva dura `pos_order_config.reservation_minutes` del negocio, que también rige los pedidos "pago al retirar" legítimos (el cliente tiene ese tiempo para ir). Acortarla sólo para la web cambia una regla del negocio y la UI de la reserva: queda como tarjeta nueva (decidir con Lucas si va un tope tipo `min(reservation_minutes, 2 h)` para pedidos web sin pago, o un toggle por negocio).
+- **Captcha (Cloudflare Turnstile) en el checkout del catálogo:** con la IP real el tope por IP vuelve a frenar a un atacante con una sola IP; contra uno con muchas IP (botnet / proxies residenciales) el freno sigue siendo el tope de 60/h por negocio. Turnstile necesita site key y secret (humano) y verificación server-side en la RPC o en una ruta de Next: tarjeta nueva.
+- **Verificar después del deploy** que PostgREST recibe `cf-connecting-ip` (no está escrito en los docs de Supabase): un pedido de prueba del tenant QA debe dejar en `catalog_order_attempts` un `ip_hash` distinto de `sha256('sin-ip:' || tenant)`.
+
+### Riesgos
+
+- Si Supabase dejara de pasar `cf-connecting-ip` a PostgREST, el tope por IP se apaga en silencio (no bloquea compradores; queda el tope por negocio y por token). La verificación post-deploy de arriba lo detecta.
+- `public_catalog_order_status` se llama desde un Server Component: su IP es la de Vercel, igual que antes (por eso su tope por IP es alto, 300/min).
+- Los webhooks de Mercado Libre pasan a contarse por la IP de su salida (`cf-connecting-ip`) y no por el `x-forwarded-for` que mandan; con su volumen (~100/día) no se acerca al límite.
+
+### Rollback
+
+Migración nueva que recrea `_public_request_ip()` desde `20270201100000_sec34_public_rpc_rate_limit.sql` y `public_catalog_order_create` desde `20261125100100_catalogo_pedidos.sql` (vuelve a la IP falsificable). En las Edges, revertir `clientIp` y redeploy.
+
+### Verificación
+
+`tests/integration/rls-catalogo-pedidos.test.ts` (con 5 intentos sembrados para una IP, tres `x-forwarded-for` falsificados con el mismo `cf-connecting-ip` dan `rate_limited`; otro `cf-connecting-ip` pasa el tope; sin `cf-connecting-ip`, el `x-forwarded-for` se ignora), `tests/unit/requestGuard.test.ts` (un `x-forwarded-for` falsificado no cambia el bucket), `pnpm lint`, `pnpm typecheck`, `pnpm test`, job `rls` de CI.
+
+## ADR-217: Tipos MIME y tamaño máximo en los buckets públicos de Storage (SEC-65)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270202200000_sec65_public_bucket_limits.sql` · **Base:** pentest SEC-50, ADR-055 (`transfer-logos` con límites), ADR-109 (copia de fotos de Tiendita)
+
+### Contexto
+
+El pentest SEC-50 encontró que 7 de los 8 buckets públicos (`product-images`, `tenant-assets`, `user-avatars`, `plan-assets`, `brand-assets`, `ai-assets`, `catalog-assets`) no tenían `allowed_mime_types` ni `file_size_limit`. Las policies sólo limitan la carpeta (tenant o usuario), no el tipo: un usuario de un negocio podía subir HTML, SVG con `<script>` o PDF a su carpeta y servirlo desde una URL pública del proyecto (phishing o XSS con el dominio de Supabase). `transfer-logos` ya estaba cerrado (512 KB, PNG/JPEG/WebP, ADR-055).
+
+### Decisión
+
+1. **Sólo imágenes raster** en los 7 buckets: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/avif`. Es la misma lista que acepta `isImageContentType` (`supabase/functions/_shared/productImage.ts`) para las copias de Tiendita. **SVG afuera en todos**: puede llevar script y ningún flujo lo necesita. El único que lo ofrecía era el logo por sucursal (`components/config/BranchBranding.tsx`), que deja de aceptarlo en el mismo PR.
+2. **Tope por bucket**, según el código que sube y lo que hay en prod (el objeto más grande de los buckets públicos pesa 680 KB, un PNG de `catalog-assets`):
+   - `product-images` **8 MB**: `tiendita_copy_image` copia WebP/GIF/AVIF tal cual hasta `MAX_SOURCE_BYTES` (8 MB). El cliente sube WebP de 900 px y `ai_cover_image` JPEG de 900 px.
+   - `catalog-assets` **5 MB**: panel interno (fotos maestras del catálogo).
+   - `tenant-assets`, `user-avatars`, `plan-assets`, `ai-assets`, `brand-assets` **2 MB**: todo se convierte a WebP en el cliente (`resizeToWebp` / `cropToWebp`); el logo por sucursal tiene tope de 1 MB en la UI. `brand-assets` no se usa en el código (existe en prod, creado fuera de migraciones) y se cierra igual.
+3. **Sólo `UPDATE`**, sin crear buckets: compatible hacia atrás. Storage valida en la subida, así que los objetos ya subidos no se tocan.
+4. **Guard:** `tests/unit/storageBucketLimits.test.ts` lee las migraciones y falla si un bucket público termina sin tipo y tope, o con SVG/HTML. `tests/integration/rls-storage-bucket-limits.test.ts` verifica contra Supabase local que cada bucket público rechaza HTML, SVG y archivos más grandes que el tope, y acepta un PNG.
+
+**Alternativas descartadas.** Validar sólo en el front: lo esquiva cualquiera que llame a la API de Storage con su JWT. Pasar los buckets a privados con URLs firmadas: cambia todas las URLs guardadas (`image_url`, `logo_url`, avatares) y el catálogo público; desproporcionado para este riesgo.
+
+### Riesgos residuales
+
+- El tipo que valida Storage es el `Content-Type` que manda el cliente, no el contenido real: alguien puede subir HTML declarado como `image/png`. Storage lo sirve con el `Content-Type` guardado (`image/png`) y el navegador no lo ejecuta como HTML, que es lo que importa.
+- Un logo SVG por sucursal subido antes de este cambio sigue servido (en prod no hay ninguno: 0 objetos `image/svg+xml` en buckets públicos al 2026-12-27).
+- Si el catálogo de Tiendita tiene una foto de más de 8 MB, la copia falla y queda la foto externa (degradación ya prevista en `tiendita_copy_image`).
+
+### Rollback
+
+Migración nueva con `update storage.buckets set allowed_mime_types = null, file_size_limit = null where id in (…)`.
+
+## ADR-218: Seed demo reproducible con las RPC reales (OPS-16)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** OPS-21 / OPS-22 (flujos de caja y devoluciones contra Supabase local), ADR-083 (auditoría inmutable), ADR-046 (stock por sucursal)
+
+### Contexto
+
+F1.5 pedía un seed demo reproducible para ventas, productos, clientes y caja. `supabase/seed.sql` sólo carga planes y flags, y no había forma de levantar un negocio con datos para probar a mano, para el e2e local (OPS-17) ni para el restore de prueba (OPS-23). Esta máquina no tiene Docker: lo valida el job `rls` de CI (`supabase start`).
+
+### Decisión
+
+1. **Archivo aparte, `supabase/seed-demo.sql`**, no dentro de `seed.sql`: `db reset` y CI siguen con la base mínima y el demo se carga a pedido (`pnpm db:seed:demo`).
+2. **Las operaciones van por las RPC reales**, como el cajero (`set local role authenticated` + `request.jwt.claims` con `sub` y `app_metadata.current_tenant_id`): `open_cash_shift`, 20 × `create_sale` (efectivo, débito y una a cuenta corriente), `void_sale`, `return_sale_v2` y `close_cash_shift`. Nada se inserta directo en `sales`, `payments` ni `cash_movements`: el seed pasa por los triggers de caja, stock, auditoría y Z, y si una regla cambia, el seed se rompe en CI. Los datos base (negocio, usuarios, sucursales, cajas, catálogo, clientes) se cargan como `service_role`, igual que los tests de integración; los usuarios de `auth.users` / `auth.identities`, como postgres.
+3. **Idempotente**: UUIDs fijos (prefijo `d0000000-`), `insert … where not exists` (así una segunda corrida no dispara los triggers BEFORE de límites) y cada paso del turno mira el estado antes de actuar. Las ventas confirman de a una (`commit` dentro del `DO`): si la corrida se corta, la siguiente sigue desde la venta que falta.
+4. **Features por addon otorgado** (`multi_sucursal`, `cuenta_corriente`, `source = 'granted'`) y sin suscripción: el negocio no depende de los precios ni de los planes del seed base. `allow_negative_stock` prendido, como los tests de caja.
+5. **Guardarraíl**: `scripts/seed-demo.mjs` aborta si `DATABASE_URL` / `DB_URL` o `SUPABASE_TEST_URL` no apuntan a `127.0.0.1` / `localhost`; sin URL usa `docker exec` al contenedor local del proyecto. La password fija (`Demo-ninja-1234!`) y los emails `@demo.ninjasoft.local` sólo existen en bases locales.
+6. **Test**: `tests/integration/seed-demo.test.ts` corre el seed dos veces y compara conteos de 16 tablas del negocio, el login de los 4 usuarios, el Z (esperado = apertura + movimientos de efectivo, diferencia 0, 19 ventas completadas, 1 anulación), la cuenta corriente del cliente y `audit_chain_verify` ok.
+
+**Alternativas descartadas.** Script Node con supabase-js (como los tests): más fácil de depurar, pero la tarjeta pide SQL aplicable con psql y no deja UUIDs fijos en las ventas. Inserts directos en `sales` / `payments`: más rápido, pero no prueba ninguna regla y puede dejar datos que el producto nunca generaría (Z sin cuadrar, stock sin movimiento).
+
+### Riesgos residuales
+
+- Las 20 ventas quedan con la fecha y hora de la corrida (no hay ventas históricas para los reportes de varios días).
+- El demo es un kiosco de una sola caja con ventas; la Caja Norte queda sin turnos.
+
+### Rollback
+
+Borrar `supabase/seed-demo.sql`, `scripts/seed-demo.mjs`, el script `db:seed:demo` y los tests. En una base local, `pnpm db:reset` lo elimina.
+
+## ADR-219: Matriz automática de RPC de escritura × rol (OPS-27)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203130000_ops27_table_order_voids_role_guard.sql` · **Base:** ADR-071 (viewer no escribe nunca), ADR-138 (capacidades), SEC-13/SEC-15 (anon allowlist y lint), SEC-49 (barrido de superficie)
+
+### Contexto
+
+`roles.test.ts`, `rls-permisos-capacidades.test.ts` y `rls-roles-personalizados.test.ts` prueban a mano unas 27 áreas. Nada detectaba una RPC **nueva** de escritura que un usuario de solo lectura pudiera ejecutar: hay 573 funciones de `public` VOLATILE que `authenticated` puede ejecutar (567 SECURITY DEFINER).
+
+### Decisión
+
+1. **Manifiesto** `tests/fixtures/rpcRoleManifest.ts`: cada RPC VOLATILE de `authenticated` (firma exacta, igual que `grants.expected.json`) con su rol mínimo: `internal` (113), `owner` (35), `manager` (75), `cashier` (330), `member` (12, cualquier miembro: preferencias, tours, puestas al día perezosas, guards de PIN y de medio de pago, con nota) o `token` (5, se autentican con su token / slug / nonce). Las 3 que no escriben van a `RPC_READ_ONLY` con motivo. La clasificación inicial salió de los guards de cada cuerpo y se corrigió con la corrida real.
+2. **Test** `tests/integration/rpc-matriz-roles.test.ts` (job `rls`, psql + Supabase local): lista el catálogo vivo (`pg_proc`, `provolatile = 'v'`, sin triggers ni extensiones, `has_function_privilege('authenticated', …)`) y falla si una RPC no está clasificada ("agregala al manifiesto", con la línea lista para pegar), si queda una entrada vieja, si **viewer** ejecuta sin error una RPC de `cashier` o más, si recibe un error de **datos** en vez de uno de **permiso** (42501, `forbidden*`, RLS…) sin marca, si el **dueño** de un negocio ejecuta una `internal`, si **anon** ejecuta con 2xx una VOLATILE que no está en `anon-allowlist.json`, o si una llamada cuelga. Los argumentos de relleno son del tipo justo (uuid del negocio para `p_tenant*`, primer valor del enum, motivo de 30 caracteres) y el negocio tiene todas las features prendidas, para que ni el tipo ni el plan tapen el rol. Detalle por RPC en el artefacto `rpc-role-matrix` del job.
+3. **Marcas de deuda con trinquete:** `viewer: "datos"` (131) = con IDs ficticios la RPC contesta `*_not_found` / `invalid_*` antes de llegar al guard de rol, así que la matriz no puede probar que el guard exista; `viewer: "trigger"` (3) = con IDs ficticios no toca filas y el corte real es `role_write_guard` de la tabla; `owner: "datos"` (2). Si una marcada pasa a negar por permiso, el test pide sacar la marca.
+4. **Arreglo encontrado:** `table_order_voids` no tenía `role_write_guard` (sí `delivery_order_voids`): un viewer podía marcar como impresas las anulaciones de comanda de mesa con `mark_comanda_void_printed` (sólo exige membresía). La migración le pone el mismo trigger en modo `operate`. Compatible hacia atrás.
+5. **anon:** las 49 SECURITY DEFINER del brief ya las cerró SEC-13 (quedan 19, todas en la allowlist y vigiladas por `security-lint.test.ts`); las 6 VOLATILE que anon ejecuta no contestan 2xx salvo las públicas por diseño. No hace falta ningún `it.fails`.
+
+**Alternativas descartadas.** Clasificar por análisis estático del cuerpo: los guards viven en ~70 helpers distintos (`_dining_assert_member`, `stock_my_role`, `*_assert`) y en triggers; da falsos negativos. Sembrar una entidad real por RPC para llegar al guard: correcto pero de varios días; queda como tarjeta.
+
+### Riesgos residuales
+
+- La frontera cashier / manager / owner del manifiesto es declarativa: la matriz sólo prueba que viewer (y owner, en las internas) quede afuera.
+- 131 RPC con `viewer: "datos"` no están probadas de punta a punta; 29 de ellas no tienen señal de rol en su propio cuerpo (dependen de un helper o del trigger de la tabla).
+- `price_labels_mark_printed` queda como `member` (imprimir etiquetas es lectura): revisar.
+- Un 42501 cuenta como permiso denegado aunque venga de RLS y no del guard de rol (en una INVOKER, RLS es la barrera real). Las `member` y `token` no se prueban como viewer. anon se prueba sólo sobre las VOLATILE que también ejecuta `authenticated` (las de sólo anon las vigila `security-lint.test.ts`) y sólo falla ante un 2xx.
+- Las 3 `viewer: "trigger"` aceptan 2xx con IDs ficticios; `mark_comanda_void_printed` además se prueba con una anulación real (viewer negado, dueño marca 1).
+
+### Rollback
+
+`drop trigger if exists role_write_guard on public.table_order_voids;` en una migración nueva. El test y el manifiesto se borran sin efecto en la base.
+
+### Verificación
+
+Job `rls` de CI (sin Docker local, OPS-42) con la matriz completa; demostración en el PR con una función temporal `ops27_probe_unclassified()` que hizo fallar sólo "toda RPC VOLATILE de authenticated está clasificada" (run 52140736189) y se revirtió. El arreglo se prueba con una fila real: viewer recibe `forbidden_read_only` y el dueño marca la anulación. `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-220: Healthcheck profundo con crons y colas detrás de un token (OPS-32)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203140000_ops32_ops_health_summary.sql` · **Base:** ADR-098 (healthcheck), ADR-070 (`webhook_events`), ADR-208 (crons)
+
+### Contexto
+
+`GET /api/health?deep=1` prueba Supabase Auth y una lectura anónima por PostgREST, pero no sabe si los crons corren ni si las colas están trabadas. Prod tiene 50 jobs activos (6 de cada minuto) y `cron.job_run_details` con ~960.000 filas y sólo el índice por `runid`. El 2026-12-26 hubo un incidente de Disk IO, así que lo que llamen los probes tiene que ser barato.
+
+### Decisión
+
+1. **RPC `ops_health_summary()`** (SECURITY DEFINER, `search_path=''`, `statement_timeout=3s`, EXECUTE sólo para `service_role`). Devuelve sólo conteos, sin tenants, nombres de jobs ni mensajes: `crons_failed_1h`, `crons_stale` (jobs `* * * * *` activos sin corrida que haya arrancado en 10 minutos), `crons_runs_1h`, `arca_dead_letter` (`fiscal_documents` en `requiere_accion` con `dead_letter_at`), `webhook_errors_1h`, `offline_pending_24h` (`offline_sales` en `processing` o `needs_review` con más de 24 h) y `computed_at`.
+2. **Barata por diseño.** Los crons se miran sobre las últimas 5000 corridas (`order by runid desc limit 5000`, backward index scan del pkey, ~9 h al ritmo actual), nunca con un filtro por tiempo sobre la tabla entera: 17 ms y 6.100 buffers en caché medido en prod. Las colas usan `webhook_events_created_idx` y dos índices parciales nuevos que sólo cubren filas trabadas (`fiscal_documents_dead_letter_idx`, `offline_sales_pending_created_idx`). Sin `pg_cron` (local sin la extensión) los conteos de crons vuelven `null`.
+3. **Bloque `ops` en `/api/health`** sólo con `?deep=1&ops=1` y el header `x-health-token` igual a `HEALTH_OPS_TOKEN` (env server-only, 32 caracteres como mínimo —más corta deja el bloque apagado—, comparación en tiempo constante). Con un token al azar de 32+ caracteres no hace falta un límite de intentos. La ruta llama a la RPC con `SUPABASE_SERVICE_ROLE_KEY` desde el server y reutiliza el resultado 30 s por instancia (guarda la promesa: probes simultáneos comparten una llamada). Sin la env, sin header o con token distinto, la respuesta es la pública de siempre (no se revela que el bloque existe).
+4. **Umbrales** (`OPS_THRESHOLDS` en `lib/health.ts`, valor ≥ umbral = `degraded` y 503): `crons_failed_1h` 3, `crons_stale` 1, `arca_dead_letter` 1, `webhook_errors_1h` 5, `offline_pending_24h` 1. La respuesta lista las claves superadas en `ops.breaches`.
+
+**Alternativas descartadas.** Índice por `start_time` en `cron.job_run_details`: es un esquema de la extensión y construirlo sobre ~1M filas es justo el IO que hay que evitar (OPS-33 achica la tabla). Exponer la RPC a anon con el token como argumento: deja la superficie en el Data API y el token en la base.
+
+### Riesgos residuales
+
+- Si el ritmo de corridas supera ~5000 por hora, `crons_failed_1h` cuenta sólo las de la ventana (subcuenta). Hoy son ~530 por hora.
+- Un dead-letter de ARCA o una venta offline en revisión deja el bloque en `degraded` hasta que alguien la resuelva: es intencional (requieren acción).
+- Los índices parciales se crean sin `CONCURRENTLY` (las migraciones corren en transacción): en prod `fiscal_documents` tiene ~17 filas y `offline_sales` casi ninguna, así que el lock dura milisegundos.
+- La ruta necesita `SUPABASE_SERVICE_ROLE_KEY` en Vercel (server-only). Con el token cargado y sin la key, `ops.error` = `not_configured` y 503.
+
+### Rollback
+
+`drop function public.ops_health_summary()` y los dos índices en una migración nueva; sin `HEALTH_OPS_TOKEN` el bloque ya no se activa.

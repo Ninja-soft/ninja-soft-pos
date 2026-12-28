@@ -1,8 +1,9 @@
-// Límite por IP del sandbox público (ADR-163). Misma regla de ventana
+// Límite por IP en memoria para superficies públicas sin login: el sandbox de
+// la API (ADR-163, 60/min) y el catálogo / ficha pública en el middleware
+// (ADR-215, 300/min, lib/catalog/edgeLimit.ts). Misma regla de ventana
 // deslizante que la API (lib/api-publica/rateLimit.ts), en memoria de cada
 // instancia: es un freno al abuso de una página sin login, no una cuota
-// contable. Con una credencial de prueba propia, además, la base aplica el
-// límite por credencial de siempre.
+// contable. Sin dependencias de Node: corre también en el runtime Edge.
 
 import { SlidingWindowLimiter, type RateDecision } from "@/lib/api-publica/rateLimit";
 
@@ -32,7 +33,13 @@ export class IpRateLimiter {
   }
 }
 
-/** IP del cliente detrás del proxy de Vercel (primer x-forwarded-for). */
+/**
+ * IP del cliente detrás del proxy de Vercel (primer x-forwarded-for). En Vercel
+ * es confiable: Vercel SOBRESCRIBE x-forwarded-for y x-real-ip con la IP que le
+ * abrió la conexión y no reenvía las que mande el cliente (docs "Request
+ * headers", ADR-216). No copiar este helper a Supabase: ahí la cabecera llega
+ * con lo que antepuso el cliente (ver _shared/requestGuard.ts, SEC-51).
+ */
 export function clientIp(headers: { get(name: string): string | null }): string {
   const fwd = headers.get("x-forwarded-for");
   const first = fwd?.split(",")[0]?.trim();

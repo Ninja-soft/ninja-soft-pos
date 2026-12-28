@@ -1,6 +1,6 @@
 {
   "name": "ninja-soft-pos",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "packageManager": "pnpm@9.15.9",
   "engines": {
@@ -25,6 +25,7 @@
     "format": "prettier --write .",
     "db:start": "supabase start && node scripts/db/unschedule-prod-crons.mjs",
     "db:reset": "supabase db reset && node scripts/db/unschedule-prod-crons.mjs",
+    "db:seed:demo": "node scripts/seed-demo.mjs",
     "db:types": "supabase gen types typescript --project-id hrkditzrsavehnhngakb > types/database.ts"
   },
   "dependencies": {

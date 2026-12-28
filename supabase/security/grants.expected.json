@@ -1698,8 +1698,43 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_pin_is_sealed(p bytea)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_pin_kek()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_pin_notify(p_tenant uuid, p_kind text, p_supervisor uuid, p_requester uuid, p_action text, p_amount numeric, p_ref uuid, p_locked_until timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, extensions, pg_temp",
+      "secdef": true,
+      "sig": "_pin_open(p bytea)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, extensions, pg_temp",
+      "secdef": true,
+      "sig": "_pin_seal(p bytea)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_pin_secrets_backfill()"
     },
     {
       "anon": false,
@@ -8756,6 +8791,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "operational_risk_signals(p_from timestamp with time zone, p_to timestamp with time zone, p_store_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=3s",
+      "secdef": true,
+      "sig": "ops_health_summary()"
     },
     {
       "anon": false,

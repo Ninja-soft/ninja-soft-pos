@@ -252,9 +252,19 @@ Las únicas funciones SECURITY DEFINER que `anon` puede ejecutar son las de `sup
 | `api_v1_stock_list` / `stores_list` | `stock:read`, sucursal del negocio | hash | stock / sucursales | por cliente | — |
 | `current_tenant_id()` | claim + membresía activa | — | `null` para anon | — | — |
 | `public_catalog(slug)` | negocio activo o en prueba, feature `catalogo_publico` | slug público | marca, teléfono y dirección del negocio, productos con precio (sin costo, sin insumos) | no (SEC-34) | — |
-| `public_catalog_order_create` | honeypot, negocio y features, token del cliente ≥ 32 chars, validación de datos | token generado por el cliente (256 bits en el real), se guarda `sha256` | número de pedido, total, código de retiro; reserva stock y **manda email** a la dirección cargada | 5 por IP y negocio cada 10 min, 60 por negocio por hora | IP falsificable por `x-forwarded-for` (SEC-51); relay de emails (SEC-52) |
+| `public_catalog_order_create` | honeypot, negocio y features, token del cliente ≥ 32 chars, validación de datos | token generado por el cliente (256 bits en el real), se guarda `sha256` | número de pedido, total, código de retiro; reserva stock y **manda email** a la dirección cargada | 5 por IP (`cf-connecting-ip`, SEC-51) y negocio cada 10 min, 60 por negocio por hora | IP resuelta (SEC-51, ADR-216); relay de emails (SEC-52); TTL de reservas y captcha pendientes (ADR-216) |
 | `public_catalog_order_status(token)` | token, `sha256`, origen catálogo | hash | estado, líneas, **nombre y dirección del cliente**, seguimiento | no (SEC-34) | sin chequeo de estado del negocio (SEC-54) |
 | `public_plans()` | nada | — | planes activos con precio y límites | no | — |
 | `public_product_sheet(slug, product)` | negocio activo, feature `etiquetas_pro`, producto del negocio | uuid del producto | ficha con precio, medios y cuotas | no (SEC-34) | no excluye insumos ni exige `catalogo_publico` (SEC-57) |
 | `quote_public_get(token)` | token 32–80 chars | **texto plano**, igualdad | cliente con **documento y dirección**, ítems, totales, datos del emisor | no (SEC-34) | token sin hash (SEC-53); sin estado del negocio ni vencimiento del link (SEC-54) |
 | `quote_public_respond` | mismo token, `FOR UPDATE`, borrador o enviado, no vencido | texto plano | `{status}`; audita | no (SEC-34) | acepta borradores (SEC-55); token sin hash (SEC-53) |
+
+## IP del cliente para límites (SEC-51 · ADR-216)
+
+| Dónde corre | Cabecera confiable | Por qué | Nunca |
+|---|---|---|---|
+| RPC de PostgREST (`request.headers`) | `cf-connecting-ip`, validada como `inet` (`_public_request_ip()`) | La fija Cloudflare con la IP que abrió la conexión; un solo valor | `x-forwarded-for`: el gateway agrega su entrada al final y deja lo que mandó el cliente adelante |
+| Edge Functions de Supabase | `cf-connecting-ip` (`trustedClientIp` en `_shared/requestGuard.ts`); sin ella, el limitador no cuenta la clave `unknown` | `x-forwarded-for` llega tal cual lo mandó quien llama | `x-forwarded-for` (ni la primera ni la última entrada), `x-real-ip` |
+| Rutas de Next en Vercel | primer `x-forwarded-for` (`lib/api/ipRateLimit.ts`) | Vercel sobrescribe `x-forwarded-for` / `x-real-ip` y no reenvía las del cliente | copiar este helper a Supabase |
+
+Sin cabecera confiable no hay tope por IP: se limita por token o por negocio (decisión de SEC-34).

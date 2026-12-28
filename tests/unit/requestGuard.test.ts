@@ -7,6 +7,8 @@ import {
   clientIp,
   createIpLimiter,
   readJsonLimited,
+  trustedClientIp,
+  UNKNOWN_IP,
 } from "@/supabase/functions/_shared/requestGuard";
 
 const post = (body: BodyInit | null, headers: Record<string, string> = {}) =>
@@ -48,9 +50,31 @@ describe("readJsonLimited", () => {
 });
 
 describe("límite por IP", () => {
-  it("toma la primera IP de x-forwarded-for", () => {
-    expect(clientIp(post(null, { "x-forwarded-for": "200.1.1.1, 10.0.0.1" }))).toBe("200.1.1.1");
+  // SEC-51 (ADR-216): la IP es la que fija Cloudflare, nunca x-forwarded-for.
+  it("toma cf-connecting-ip y nunca x-forwarded-for ni x-real-ip", () => {
+    expect(clientIp(post(null, { "cf-connecting-ip": "200.1.1.1", "x-forwarded-for": "6.6.6.6, 10.0.0.1" }))).toBe("200.1.1.1");
+    expect(clientIp(post(null, { "x-real-ip": "200.1.1.2" }))).toBe("unknown");
+    expect(clientIp(post(null, { "x-forwarded-for": "200.1.1.1" }))).toBe("unknown");
     expect(clientIp(post(null))).toBe("unknown");
+    expect(trustedClientIp(new Headers({ "cf-connecting-ip": "1.1.1.1, 2.2.2.2" }))).toBeNull();
+  });
+
+  it("sin IP confiable no se cuenta un bucket compartido", () => {
+    const l = createIpLimiter(1, 60_000);
+    expect([l.hit(UNKNOWN_IP, 0), l.hit(UNKNOWN_IP, 1), l.hit(UNKNOWN_IP, 2)]).toEqual([true, true, true]);
+  });
+
+  it("un x-forwarded-for falsificado adelante no cambia el bucket", () => {
+    const real = { "cf-connecting-ip": "200.1.1.1" };
+    const keys = ["", "1.2.3.4", "9.9.9.9, 8.8.8.8"].map((xff) =>
+      clientIp(post(null, xff ? { ...real, "x-forwarded-for": `${xff}, 200.1.1.1` } : real)),
+    );
+    expect(new Set(keys)).toEqual(new Set(["200.1.1.1"]));
+    const l = createIpLimiter(2, 60_000);
+    const hits = ["1.1.1.1", "2.2.2.2", "3.3.3.3"].map((spoof) =>
+      l.hit(clientIp(post(null, { ...real, "x-forwarded-for": spoof })), 0),
+    );
+    expect(hits).toEqual([true, true, false]);
   });
 
   it("ventana fija: corta pasado el límite y se reinicia", () => {

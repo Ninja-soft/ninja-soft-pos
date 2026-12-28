@@ -94,13 +94,13 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [x] Scripts documentados y alineados con `package.json`. — *`db:start`, `db:reset`, `test:rls` agregados; coinciden con los comandos de bolsillo de CLAUDE.md.*
 - [x] Suite de aislamiento multi-tenant con dos tenants y datos cruzados conocidos. — *`tests/integration/rls.test.ts`: crea tenant A/B + owner/cashier, productos y clientes cruzados; corre contra Supabase local (job `rls` de CI con `supabase start` + migraciones reales). Sin las env de test, la suite se salta.*
 - [x] Tests de RLS para tablas críticas: productos, ventas, caja, clientes, audit logs. — *Lectura y escritura cross-tenant bloqueadas; además `payment_secrets` (deny-all) y `tenant_notes` (solo staff).*
-- [x] Tests de permisos por rol: owner, manager, cashier, viewer. *Hecho: `tests/integration/roles.test.ts` cubre owner, manager, cashier y viewer (ADR-071).*
+- [x] Tests de permisos por rol: owner, manager, cashier, viewer. *Hecho: `tests/integration/roles.test.ts` cubre owner, manager, cashier y viewer (ADR-071). Guardarraíl automático (OPS-27, ADR-219): `tests/integration/rpc-matriz-roles.test.ts` lista toda RPC VOLATILE de `authenticated`, exige clasificarla en `tests/fixtures/rpcRoleManifest.ts` y la llama como viewer (y como owner las internas) en el job `rls`.*
 - [~] Smoke E2E mínimo: login → abrir caja → vender → ticket → anular → cerrar caja → reporte. *`tests/e2e/smoke-piloto.spec.ts` (`pnpm test:smoke`, ADR-098) recorre todo en un solo flujo en el tenant QA, más el healthcheck sin sesión (verde en modo público contra un build local). Falta la primera corrida verde con sesión QA contra producción (docs/13-deployment.md §11.2).*
 - [x] Idempotencia documentada para venta/anulación antes de integrar pagos externos. *`docs/35-idempotencia-ventas.md` (ADR-098): venta online, offline, cobro en espera, anulación (idempotente por estado), devolución, pagos externos y API. El POS corta el doble "Cobrar" en vuelo (`modules/pos/screen/usePosSale.ts`). Clave de idempotencia `p_client_request_id` en `create_sale`, los wrappers de reparto y envío y la venta offline (SEC-43, ADR-187): el reintento del mismo cobro devuelve la venta ya grabada y, con otros datos, avisa `sale_request_mismatch`.*
-- [x] Health endpoint básico (`/api/health`) y checklist de monitoreo manual. *`GET /api/health` (liveness con env y commit) y `?deep=1` (Supabase Auth y base, 503 si falla), público sin redirect a login (`middleware.ts`), `lib/health.ts`, `tests/unit/health.test.ts`. Checklist en `docs/14-observability.md` §9.2 (ADR-098).*
+- [x] Health endpoint básico (`/api/health`) y checklist de monitoreo manual. *`GET /api/health` (liveness con env y commit) y `?deep=1` (Supabase Auth y base, 503 si falla), público sin redirect a login (`middleware.ts`), `lib/health.ts`, `tests/unit/health.test.ts`. Checklist en `docs/14-observability.md` §9.2 (ADR-098). Con `?deep=1&ops=1` y `x-health-token` suma crons y colas vía `ops_health_summary()` (OPS-32 · ADR-220).*
 - [x] **Gating server-side real + hardening de seguridad SaaS** *(2026-06-08)*: enforcement backend de **medios de pago por plan** (trigger en `payments`, PRs #215/#240) y de **features de escritura** (descuentos/garantías/cuenta corriente/listas en `create_sale`/escrituras, con advisory lock en el correlativo, PR #250); hardening (policy de planes cerrada a `anon`, guards en RPCs, revokes defensivos, índices/policies de performance, PR #248); **auditoría SaaS exhaustiva** (seguridad/RLS/pagos/funcional/IA/emails) — base sólida, sin fugas, fixes aplicados. *La UI nunca es la única barrera (ver convención de features de plan en `CLAUDE.md`).*
 - [~] Backup/restore de Supabase probado en staging o entorno descartable. *Procedimiento escrito y verificable en `docs/security-reviews/disaster-recovery.md` §Backup y restore (dump lógico, restore en proyecto descartable, `deploy-check --remote`, conteos, `test:rls` y smoke; ADR-098). Falta ejecutarlo una vez (necesita un proyecto descartable o Docker) y confirmar plan, retención y PITR del proyecto.*
-- [ ] Seed/demo reproducible para ventas, productos, clientes y caja. *Pendiente: `supabase/seed.sql` sólo carga planes y flags; un seed demo necesita Supabase local (Docker) para validarlo.*
+- [x] Seed/demo reproducible para ventas, productos, clientes y caja. *`supabase/seed-demo.sql` + `pnpm db:seed:demo` (`scripts/seed-demo.mjs`, sólo local; OPS-16, ADR-218): negocio "Demo Kiosco" con 4 usuarios por rol, 2 sucursales y cajas, 30 productos, 10 clientes (uno con cuenta corriente) y un turno cerrado con 20 ventas, una anulación y una devolución hechas con las RPC reales. Idempotente; `tests/integration/seed-demo.test.ts` lo corre dos veces en el job `rls` y valida conteos, Z y `audit_chain_verify`. Ver `docs/12-testing.md` §7.*
 - [x] **Checklist de deploy y rollback verificable** *(ADR-098)*: `scripts/deploy-check.mjs` (`pnpm deploy:check`, en CI con `--base`) valida nombres y timestamps únicos de migraciones, que las existentes no se toquen, migraciones nuevas fuera de orden, y que las Edge con `verify_jwt = false` sean exactamente la lista pública (`[functions.*]` de `supabase/config.toml`, que ahora usa `supabase functions deploy`); con `--remote` o `--applied` imprime la última aplicada y las pendientes en orden, huecos y destructivas, y compara el `verify_jwt` desplegado. `docs/13-deployment.md` §7 y §11 al día con el flujo real. Tests `tests/unit/deployCheck.test.ts`.
 - [x] **Errores globales del front con mensaje humano y reporte** *(ADR-098)*: error boundaries `app/error.tsx`, `app/(app)/error.tsx`, `app/internal/error.tsx`, `app/global-error.tsx` y `app/not-found.tsx` con `components/errors/ErrorScreen.tsx`; reporte a `POST /api/client-error` (logs de Vercel, datos sensibles tachados). Tests `tests/unit/clientError.test.ts` y `tests/components/ErrorScreen.test.tsx`.
 - [x] **Límites de tamaño y ráfaga en endpoints públicos** *(ADR-098)*: las 16 Edge públicas leen el cuerpo con tope de 64 KB (`_shared/requestGuard.ts`); `payway_checkout`, `getnet_checkout` y `send_password_recovery` suman un tope por IP. La API v1 ya tenía límite por credencial y 1 MB (ADR-094). Tests `tests/unit/requestGuard.test.ts`. *Desplegadas (verificado 2026-11-17): las Edge públicas de prod leen con `readJsonLimited`.*
@@ -1256,7 +1256,7 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] `supervisor_authorize` acepta todos los modos según la política de la acción; bloqueo por supervisor y por quien pide, tope por minuto, auditoría con el modo.
   - [x] Política del dueño: modos del negocio, modo por defecto, período del rotativo, duración máxima y modos por acción.
   - [x] Aviso al supervisor cuando se usa su PIN o se bloquea por intentos: campana (por defecto) y mail opcional por la Edge `alerts_email`, preferencia por supervisor en Mis PINes (ADR-213). *(SEC-39, 2026-12-27; WhatsApp fuera de alcance)*
-  - [ ] Pendiente: cifrado en reposo de los secretos con Vault *(diseño en ADR-206 §6: clave en `vault.secrets` + `pgcrypto` en SECURITY DEFINER; implementación SEC-38. Los secretos que sólo lee una Edge ya tienen la caja `_shared/secretBox.ts`, SEC-35)*.
+  - [x] Cifrado en reposo de los secretos rotativo y TOTP con la clave de Vault `pin_secrets_kek` (`_pin_seal` / `_pin_open` con `pgcrypto`, backfill idempotente, lo heredado en claro se sigue leyendo; ADR-214). *(SEC-38, 2026-12-27, migración `20270202180000`)*
 
 - [~] **H117: Visor de auditoría del negocio.** *(2026-10-12, ADR-051: visor, diff, XLSX y lectura restringida hechos; 2026-10-13, ADR-083: inmutabilidad, retención y hash encadenado hechos; alertas pendientes)* · *Registrar: BASE (principio 3). Visor: OPTIONAL `auditoria` (existe, Business; deja de ser MARKETING-FUTURO).*
   - [x] RPC `audit_log_search` con filtros por usuario, sucursal, acción, entidad y fechas, paginada; detalle con diff antes / después; export XLSX.
@@ -1897,7 +1897,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | Fase | Hechos/total | Parciales | Pendientes | % hecho | % con parciales a la mitad |
 |---|---|---|---|---|---|
 | **F0** | 8/10 | 2 | 0 | 80% | 90% |
-| **F1.5** | 13/17 | 3 | 1 | 76% | 85% |
+| **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 23/29 | 5 | 1 | 79% | 88% |
 | **F4** | 13/29 | 10 | 6 | 45% | 62% |
@@ -1913,7 +1913,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
-| **F17** | 101/133 | 18 | 14 | 76% | 83% |
+| **F17** | 102/133 | 18 | 13 | 77% | 83% |
 | **F18** | 42/114 | 55 | 17 | 37% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 32/78 | 0 | 46 | 41% | 41% |
@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 720/1346 | 322 | 304 | 53% | 65% |
+| **Total** | 722/1346 | 322 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

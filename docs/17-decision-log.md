@@ -8391,6 +8391,35 @@ Borrar la variable `NIGHTLY_PROD_SMOKE` (apaga el smoke) o deshabilitar el workf
 
 ---
 
+## ADR-233: Grabador de fixtures SOAP reales de ARCA, saneados (FIS-004)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-072 (cliente ARCA y fixtures sintéticos), ADR-110 / ADR-117 (padrón A5)
+
+### Contexto
+
+Los tests de ARCA usan sobres armados a mano (`tests/fixtures/arcaSoap.ts`, `padronA5.ts`): si ARCA contesta algo distinto de lo que dice el WSDL, los parsers no se enteran. El criterio de F3 pide tests con fixtures grabados, y FIS-006 (runner de 100 comprobantes) y FIS-008 (banco de caos) necesitan un ARCA falso. El repo es público: un grabado no puede llevar Token, Sign, CUIT, CAE ni datos del certificado.
+
+### Decisión
+
+1. **`scripts/arca-record-fixtures.mjs` + núcleo `scripts/arca/recorder.ts`.** Reusa `createWsfeClient` / `loginCms` / `postSoap` de `_shared/arca/client.ts` con un `fetch` que guarda request y response crudos. Endpoints fijos de homologación (`wsaahomo`, `wswhomo`, `awshomo`); `assertHomologacion` corta cualquier otra URL antes de salir a la red y el CLI aborta con un certificado cuyo emisor no sea "Computadores Test". Lo corre Lucas (FIS-005); el agente nunca llama a ARCA.
+2. **Saneador `tests/fixtures/arca/sanitize.ts`** con estado por sesión, así el mismo CAE o la misma CUIT dan el mismo reemplazo en todos los archivos (FECompConsultar sigue cruzando con FECAESolicitar). Token / Sign / `in0` por placeholders; CUIT válidas (también con guiones y dentro del ticket escapado de WSAA) por CUIT falsas válidas desde `20000000001`; DNI por `12345678`; CAE / CAEA por patrones fijos de 14 dígitos; nombres, domicilio y CN del certificado por textos fijos. **Fechas:** se corren de mes (la grabación cae en enero de 2026, mismo día y hora) en vez de un placeholder literal: los parsers siguen leyendo AAAAMMDD / ISO y los intervalos (vencimiento del CAE, quincena del CAEA, vigencia del ticket) siguen cerrando. Las de catálogo (`FchDesde` / `FchHasta`) quedan.
+3. **Dos chequeos:** `assertClean` en el grabador (falla sin mostrar el valor y ese archivo no se escribe; nada se escribe hasta terminar la corrida) y `findLeaks`, sin estado, en el test sobre lo ya commiteado.
+4. **Casos que no se logran** (ARCA no aprueba la B, no devuelve 10016, el 501 que no se puede provocar) no se graban "a medias": quedan en `manifest.skipped` con el motivo y sigue valiendo el sintético. La Factura A se nombra por lo que contestó ARCA (`a-observaciones`, `a-aprobado` o `a-rechazado`).
+5. **ARCA falso `tests/fixtures/arca/fakeArca.ts`** sobre los sintéticos, con numeración por serie (10016 si no es último + 1), CAE recordados para FECompConsultar y `enqueue(op, reply)` (XML, HTTP o timeout) para FIS-006 / FIS-008. `--dry-run` y la semilla de `arcaRecorded.test.ts` lo usan: el camino completo grabar → sanear → escribir → parsear corre en CI sin certificado.
+6. Los grabados conviven con los sintéticos (decisión por defecto de la tarjeta); `tests/fixtures/arca/recorded/` arranca vacía y el test se saltea.
+
+**Alternativas descartadas.** Fechas por un literal (`FECHA`): rompe parsers y los intervalos. Una sola CUIT falsa para todo: pierde la diferencia emisor / receptor. Sanear en el test en vez de en el grabador: el dato real llegaría al disco del repo. Grabar en `tests/fixtures/arcaSoap.ts`: mezcla sintético y real.
+
+### Riesgos residuales
+
+- El saneador conoce los tags de hoy: un campo nuevo de ARCA con un dato personal que no sea CUIT, CAE ni uno de los nombres listados pasaría. Mitigación: revisar el diff antes de commitear (docs/33 §7) y sumar el tag a `NAME_TAGS`.
+- Graba en homologación de verdad (una B, una A y un rechazo por corrida): consume números de la serie de homologación.
+
+### Rollback
+
+Borrar `scripts/arca-record-fixtures.mjs`, `scripts/arca/`, `tests/fixtures/arca/` y los tres tests. No toca la base ni las Edges.
+---
+
 ## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270204140000_fis046_platform_run_guard.sql` · **Base:** ADR-229 (OPS-35, recolector de incidentes), ADR-131 (H136, conciliación de MP), ADR-208 (no aplica: el job no hace http)
@@ -8433,33 +8462,3 @@ El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encol
 ### Rollback
 
 Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
-
----
-
-## ADR-233: Grabador de fixtures SOAP reales de ARCA, saneados (FIS-004)
-
-**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-072 (cliente ARCA y fixtures sintéticos), ADR-110 / ADR-117 (padrón A5)
-
-### Contexto
-
-Los tests de ARCA usan sobres armados a mano (`tests/fixtures/arcaSoap.ts`, `padronA5.ts`): si ARCA contesta algo distinto de lo que dice el WSDL, los parsers no se enteran. El criterio de F3 pide tests con fixtures grabados, y FIS-006 (runner de 100 comprobantes) y FIS-008 (banco de caos) necesitan un ARCA falso. El repo es público: un grabado no puede llevar Token, Sign, CUIT, CAE ni datos del certificado.
-
-### Decisión
-
-1. **`scripts/arca-record-fixtures.mjs` + núcleo `scripts/arca/recorder.ts`.** Reusa `createWsfeClient` / `loginCms` / `postSoap` de `_shared/arca/client.ts` con un `fetch` que guarda request y response crudos. Endpoints fijos de homologación (`wsaahomo`, `wswhomo`, `awshomo`); `assertHomologacion` corta cualquier otra URL antes de salir a la red y el CLI aborta con un certificado cuyo emisor no sea "Computadores Test". Lo corre Lucas (FIS-005); el agente nunca llama a ARCA.
-2. **Saneador `tests/fixtures/arca/sanitize.ts`** con estado por sesión, así el mismo CAE o la misma CUIT dan el mismo reemplazo en todos los archivos (FECompConsultar sigue cruzando con FECAESolicitar). Token / Sign / `in0` por placeholders; CUIT válidas (también con guiones y dentro del ticket escapado de WSAA) por CUIT falsas válidas desde `20000000001`; DNI por `12345678`; CAE / CAEA por patrones fijos de 14 dígitos; nombres, domicilio y CN del certificado por textos fijos. **Fechas:** se corren de mes (la grabación cae en enero de 2026, mismo día y hora) en vez de un placeholder literal: los parsers siguen leyendo AAAAMMDD / ISO y los intervalos (vencimiento del CAE, quincena del CAEA, vigencia del ticket) siguen cerrando. Las de catálogo (`FchDesde` / `FchHasta`) quedan.
-3. **Dos chequeos:** `assertClean` en el grabador (falla sin mostrar el valor y ese archivo no se escribe; nada se escribe hasta terminar la corrida) y `findLeaks`, sin estado, en el test sobre lo ya commiteado.
-4. **Casos que no se logran** (ARCA no aprueba la B, no devuelve 10016, el 501 que no se puede provocar) no se graban "a medias": quedan en `manifest.skipped` con el motivo y sigue valiendo el sintético. La Factura A se nombra por lo que contestó ARCA (`a-observaciones`, `a-aprobado` o `a-rechazado`).
-5. **ARCA falso `tests/fixtures/arca/fakeArca.ts`** sobre los sintéticos, con numeración por serie (10016 si no es último + 1), CAE recordados para FECompConsultar y `enqueue(op, reply)` (XML, HTTP o timeout) para FIS-006 / FIS-008. `--dry-run` y la semilla de `arcaRecorded.test.ts` lo usan: el camino completo grabar → sanear → escribir → parsear corre en CI sin certificado.
-6. Los grabados conviven con los sintéticos (decisión por defecto de la tarjeta); `tests/fixtures/arca/recorded/` arranca vacía y el test se saltea.
-
-**Alternativas descartadas.** Fechas por un literal (`FECHA`): rompe parsers y los intervalos. Una sola CUIT falsa para todo: pierde la diferencia emisor / receptor. Sanear en el test en vez de en el grabador: el dato real llegaría al disco del repo. Grabar en `tests/fixtures/arcaSoap.ts`: mezcla sintético y real.
-
-### Riesgos residuales
-
-- El saneador conoce los tags de hoy: un campo nuevo de ARCA con un dato personal que no sea CUIT, CAE ni uno de los nombres listados pasaría. Mitigación: revisar el diff antes de commitear (docs/33 §7) y sumar el tag a `NAME_TAGS`.
-- Graba en homologación de verdad (una B, una A y un rechazo por corrida): consume números de la serie de homologación.
-
-### Rollback
-
-Borrar `scripts/arca-record-fixtures.mjs`, `scripts/arca/`, `tests/fixtures/arca/` y los tres tests. No toca la base ni las Edges.

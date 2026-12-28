@@ -8687,6 +8687,39 @@ Recrear `arca_snapshot` desde `20270128100000_fis001_offline_cbte_date.sql` y re
 
 ---
 
+## ADR-241: Runner de N comprobantes consecutivos en homologación de ARCA (FIS-006)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-072 (cliente ARCA), ADR-233 (grabador, guardas y ARCA falso)
+
+### Contexto
+
+El criterio de cierre de F3 pide "100 comprobantes consecutivos en homologación sin error de integración". El smoke (`arca-homo-smoke.mjs`) emite una sola B y el grabador (FIS-004) un caso de cada operación: ninguno mide una serie larga ni mezcla los casos fiscales que arma `comprobante.ts`. El agente no puede llamar a ARCA: el runner lo corre Lucas con su certificado de homologación (FIS-007), y antes tiene que estar probado contra el ARCA falso.
+
+### Decisión
+
+1. **`scripts/arca-homo-runner.mjs` + núcleo `scripts/arca/runner.ts`**, directo contra ARCA con `createWsfeClient` / `loginCms` de `_shared/arca/client.ts` (decisión por defecto de la tarjeta: sin Edge ni base, no deja `fiscal_documents` en ningún tenant). Reusa las guardas de ADR-233: `HOMO_ENDPOINTS` y `assertHomologacion` antes de cada `fetch`, sin redirects, certificado de "Computadores Test", clave y `ta-wsfe.json` fuera del repo (el cache de tickets es el mismo del grabador).
+2. **Mezcla determinística** (mulberry32 con `--seed`): los primeros casos recorren toda la mezcla (facturas antes que NC) y el resto se sortea; importes de $10 a $5.000 por línea. Los importes salen de `breakdownFromSale` / `scaleBreakdown` / `serviceDates` / `pickCbteDate` (lo mismo que usa el worker) y se verifican con `breakdownCloses` antes de mandar. Cada NC acredita una factura previa del lote, con su documento y `CbtesAsoc`, y cada factura se acredita una sola vez. La C va con `--emisor monotributo` (un RI no puede emitir C ni un monotributista A/B, así que no se mezclan).
+3. **Qué cuenta como consecutivo:** por serie, cada número es el último autorizado + 1 **y** el anterior aprobado por el runner + 1; `FECompConsultar` coincide en CAE, total, fecha y documento; al cerrar, `FECompUltimoAutorizado` de cada serie es el último aprobado (ningún número de más). Sólo así el resumen dice `N/N consecutivos` y el proceso sale con 0.
+4. **Reintento y corte.** Transitorios (`classifyWsfeErrors` = transient, transporte, 5xx) se reintentan con el mismo número; ante un timeout o un 10016 primero se consulta ese número y, si ARCA lo autorizó con el mismo total, se reconcilia sin pedir otro. Todo lo demás corta: un rechazo (los casos se arman válidos, así que un rechazo de datos es un error de integración), un error de configuración (600/601/602, WSAA, `coe.alreadyAuthenticated`), una diferencia con la consulta o una serie que avanzó por fuera del runner. El corte lleva etapa, códigos, motivo y el "qué hacer" de `HUMAN_ERRORS`.
+5. **Reporte** `arca-homo-run-<fecha>.json` / `.md` junto al certificado (`--out`, nunca dentro del repo; el CLI lo valida antes de emitir): aprobados, observaciones, latencias p50 / p95 de `FECAESolicitar` y por comprobante, reintentos por tipo, series y cada número. No lleva la CUIT del emisor ni la del receptor, ni token o sign.
+6. **ARCA falso:** sólo se agrega, sin cambiar lo que ya hacía (FIS-008 también lo usa): las opciones `approveA` (la A se aprueba en vez de rechazarse con observaciones) y `echoConsulta` (`FECompConsultar` devuelve la fecha y el documento del comprobante pedido). Apagadas, el falso contesta exactamente como antes.
+7. **Reconciliación tardía:** si un `FECAESolicitar` quedó sin respuesta y ARCA lo autoriza recién después de la consulta, el siguiente `FECompUltimoAutorizado` lo muestra: se reconcilia como propio (consulta + mismo total) en vez de cortar por "otro proceso". Los reconciliados no entran en la latencia de `FECAESolicitar`, y los textos de ARCA del corte pasan por un filtro de CUIT / DNI antes del reporte.
+
+**Alternativas descartadas.** Correr por la Edge `arca_wsfe` con un tenant QA: deja documentos en la base de prod y mezcla la prueba del protocolo con la cola del worker. Mezcla aleatoria sin semilla: una corrida que corta no se puede repetir igual. Seguir de largo ante un rechazo y contarlo: el criterio es "sin error de integración", así que el primero tiene que frenar y explicarse.
+
+### Riesgos residuales
+
+- La B identificada usa un DNI de prueba (`--dni`, por defecto `20111222`) y la A la CUIT del certificado como receptor: si homologación los rechaza, se cambian por opción sin tocar código.
+- Consume ~100 números de las series de homologación del punto de venta y emite B de más de $10.000.000 (tope de identificación): es homologación, no tiene efecto fiscal.
+- Si otro proceso emite en el mismo punto de venta durante la corrida, corta: conviene un `--pv` exclusivo.
+- `--chaos` (FIS-008, ADR-240) usa los timeouts de `scripts/arca/chaos.ts`; con un corte demasiado corto todos los pedidos quedan inciertos y la corrida puede agotar `--max-retries`: subir `--chaos-emit-ms`.
+
+### Rollback
+
+Borrar `scripts/arca-homo-runner.mjs`, `scripts/arca/runner.ts` y `tests/unit/arcaRunner.test.ts`, y revertir las dos opciones de `fakeArca.ts`. No toca la base ni las Edges.
+
+---
+
 ## ADR-242: Los crons viejos leen la URL de las Edge de `platform_secrets.internal_cron` (OPS-61)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205120000_ops61_cron_urls_from_secret.sql` · **Base:** ADR-208 (OPS-58, la URL de los crons nuevos sale de `platform_secrets`), ADR-228 (OPS-33, historial de pg_cron)

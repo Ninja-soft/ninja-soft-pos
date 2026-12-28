@@ -211,7 +211,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [~] **Observabilidad avanzada:** *Webhooks de cobro con log propio (ADR-070); sin Sentry por decisión de ADR-070.*
   - [ ] Sentry para errores frontend.
   - [~] Logs estructurados centralizados. *`webhook_events` y log JSON en las Edge de cobro (ADR-070). Incidentes de operación en `ops_incidents` con recolector cada 5 min (crons, webhooks, dead-letter de ARCA) y errores repetidos del front (OPS-35, ADR-229; `tests/integration/ops35-ops-incidents.test.ts`); faltan las corridas de las Edges de cron (OPS-38).*
-  - [ ] Alertas en Slack/email para errores críticos.
+  - [x] Alertas en Slack/email para errores críticos. *Por email al staff interno: job `ops-alerts` cada 5 min sobre `ops_incidents` (críticos nuevos/reabiertos, 1 por clave por hora, digest con más de 3, resumen diario de los high a las 9:00) y `/internal/ops` con "Reconocer" (OPS-36, ADR-230; `tests/integration/ops36-incident-alerts.test.ts`). Slack queda fuera (ADR-070).*
 
 ### Criterios de cierre
 - [ ] Un cliente con 3 sucursales puede operar simultáneamente sin latencia perceptible.
@@ -1900,7 +1900,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 23/29 | 5 | 1 | 79% | 88% |
-| **F4** | 13/29 | 10 | 6 | 45% | 62% |
+| **F4** | 14/29 | 10 | 5 | 48% | 66% |
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 722/1346 | 322 | 302 | 54% | 66% |
+| **Total** | 723/1346 | 322 | 301 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

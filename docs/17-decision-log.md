@@ -8357,3 +8357,34 @@ No había ninguna tabla de errores ni de incidentes: los fallos de crons quedaba
 ### Rollback
 
 `select cron.unschedule('ops-collector');` (la tabla y las funciones pueden quedar: sin el job nadie escribe salvo el server de Next).
+
+## ADR-230: Alertas por email al staff ante incidentes de operación y `/internal/ops` (OPS-36)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270203210000_ops36_incident_alerts.sql` · **Base:** ADR-229 (OPS-35, `ops_incidents`), ADR-052 (`internal_scope()`), ADR-070 (sin servicios externos), H13 (cola `system_emails` + `process_pending_emails`), ADR-208 (no aplica: el job no hace http)
+
+### Contexto
+
+OPS-35 junta los incidentes de operación en `ops_incidents`, pero nadie se enteraba si no miraba la base. `docs/14-observability.md` §6.4 hablaba de Slack, que no existe. Ya hay una cola de emails del sistema (`system_emails` + `system_email_templates`) que despacha `process_pending_emails` cada 5 min (job `dispatch-system-emails`) con la cadena de proveedores de `/internal/emails`.
+
+### Decisión
+
+1. **Canal = email al staff interno**, por la cola existente: `ops_alerts_run()` encola con `enqueue_system_email` (kind `system`); sin Edge nueva ni cambios de Edge. Plantillas `ops_incident_alert` y `ops_incident_digest` en el catálogo TS (`lib/email/templates.ts`) y sembradas en la migración (`on conflict do nothing`), editables en `/internal/emails`. `render_system_email` no escapa: las variables se escapan con `_ops_html()` antes (la clave y la muestra vienen de jobs, proveedores y del front).
+2. **Qué dispara** (hook de ADR-229): incidentes abiertos (`resolved_at is null and deleted_at is null`), `severity = 'critical'` y `acknowledged_at is null`, **sin aviso previo de ese incidente** (`ops_incident_alerts.incident_id`). Cubre "nuevo", "reabierto" (una recurrencia es una fila nueva: `first_seen` posterior al último aviso) y "escalado" (high → critical borra el reconocimiento y nunca se avisó como critical). Se usa el id del incidente en vez de comparar `first_seen` con el último aviso de la clave porque también cubre la escalada.
+3. **Throttle y tormenta:** como mucho **1 aviso por `(source, key)` cada 60 min** (un incidente que flapea queda pendiente y avisa cuando pasa la hora, si sigue abierto y sin reconocer). Con **más de 3** críticos en una pasada, **un solo** `ops_incident_digest` por destinatario con la lista (hasta 20 filas). **Resumen diario** de los `high` abiertos sin reconocer, una vez por día entre las 9:00 y las 9:59 de Argentina, en el mismo job (sin segundo cron). Constantes en la función (`c_throttle`, `c_storm`), no configurables por ahora.
+4. **Destinatarios** (default de la tarjeta: sólo staff interno): tabla de una fila `ops_alert_settings.recipient_user_ids` (**ids** de usuarios, hasta 20) en vez de una lista de emails en `platform_settings`: así no se puede cargar un email suelto (de un negocio o de afuera) y un staff dado de baja (`is_internal = false` o con ban) deja de recibir solo. Sin elegidos vigentes → los `super_admin`. Se edita desde `/internal/ops` con `ops_alert_settings_save` (staff no support, `internal_scope()`, valida `not_internal_user`, `audit_logs` `ops_alert_recipients_saved`). Sin policies: sólo por RPC.
+5. **Reconocer:** `ops_incident_ack(id)`, SECURITY DEFINER, `search_path = ''`, `internal_scope()` y nivel distinto de support (support es sólo lectura, como en el resto del panel); idempotente (`already`), escribe `audit_logs` `ops_incident_acknowledged` con **tenant NULL** (es una acción de plataforma: no tiene que aparecer en la auditoría del negocio aunque el incidente tenga `tenant_id`).
+6. **`/internal/ops`:** lista de `ops_incidents` por RLS (`internal_scope()`), filtros por fuente, severidad y estado (abiertos / sin reconocer / todos de 7 días) por query string, botón "Reconocer" y la tarjeta de destinatarios. Entrada "Incidentes" en el menú interno.
+7. **Job `ops-alerts`** (`2-57/5 * * * *`, un minuto después de `ops-collector`), SQL puro, advisory lock, `statement_timeout` 5 s; purga `ops_incident_alerts` de más de 30 días. `p_now` sólo para tests.
+
+**Alternativas descartadas.** (a) La Edge `alerts_email` (H162 / SEC-39, `alert_email_pending` / `alert_email_mark`): es la cola de avisos a **negocios** (alertas del dueño, PIN del supervisor); mezclar avisos de plataforma ahí arriesga mandarlos a un negocio. (b) Destinatarios como emails libres en `platform_settings`: `authenticated` staff (también support) puede escribir esa tabla por RLS y un email suelto no se da de baja con el staff. (c) Slack / PagerDuty: ADR-070.
+
+### Riesgos y seguimiento
+
+- El email sale cuando corre `dispatch-system-emails` (hasta ~5 min después de encolarse) y depende de que haya un proveedor configurado en `/internal/emails`; si no, queda `pending` en `system_emails`.
+- Si no hay ningún `super_admin` con email ni elegidos, el job no avisa (`skipped: no_recipients`); `/internal/ops` lo muestra en la tarjeta de destinatarios.
+- El resumen diario sale sólo si el job corre entre las 9:00 y las 9:59 (12 pasadas); con el job pausado toda esa hora, ese día no hay resumen.
+- Las alertas de §6.1–6.3 sin señal en `ops_incidents` (latencia, error rate de Edges, rechazos de AFIP) siguen pendientes; las corridas de Edges de cron llegan con OPS-38.
+
+### Rollback
+
+`select cron.unschedule('ops-alerts');` (las tablas, funciones y plantillas pueden quedar; sin el job nadie encola).

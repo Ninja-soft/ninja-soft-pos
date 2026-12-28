@@ -93,6 +93,15 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270203180000_ops35_ops_incidents.sql",
     sql: "revoke all on table public.ops_collector_state from public, anon, authenticated;",
   },
+  // OPS-36 (ADR-230): destinatarios y registro de alertas; sólo por RPC / service_role.
+  ops_alert_settings: {
+    migration: "20270203210000_ops36_incident_alerts.sql",
+    sql: "revoke all on table public.ops_alert_settings from public, anon, authenticated;",
+  },
+  ops_incident_alerts: {
+    migration: "20270203210000_ops36_incident_alerts.sql",
+    sql: "revoke all on table public.ops_incident_alerts from public, anon, authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

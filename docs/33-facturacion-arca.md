@@ -97,6 +97,20 @@ Un comprobante en el worker: foto de la venta → importes (`sale_tax_lines`) �
   ```
 
   Hace WSAA (o usa el ticket guardado junto a la clave), FEDummy, `FECompUltimoAutorizado` y una Factura B de $121 en el punto de venta 1, y la consulta. `ARCA_SMOKE_ONLY=dummy` prueba sólo FEDummy. Necesita Node 22.18 o superior (ejecuta TypeScript sin compilar).
+- **Fixtures SOAP grabados (FIS-004, ADR-233).** `scripts/arca-record-fixtures.mjs` graba requests y responses reales de homologación en `tests/fixtures/arca/recorded/` (`<op>-<caso>.xml`, `<op>-<caso>.request.xml` y `manifest.json`). Para regrabar:
+
+  ```powershell
+  $env:ARCA_CERT_PATH="C:\Users\<vos>\.ninja-arca\homo\ninjapos-homo.crt"
+  $env:ARCA_KEY_PATH="C:\Users\<vos>\.ninja-arca\homo\ninjapos-homo.key"
+  node scripts/arca-record-fixtures.mjs            # --dry-run para probarlo sin ARCA
+  pnpm vitest run tests/unit/arcaRecorded.test.ts tests/unit/arcaSanitize.test.ts
+  git diff --stat tests/fixtures/arca/recorded     # revisar antes de commitear
+  ```
+
+  - **Sólo homologación:** endpoints fijos (`wsaahomo`, `wswhomo`, `awshomo`); cualquier otra URL corta antes de salir a la red, y un certificado que no sea de "Computadores Test" aborta.
+  - **Emite de verdad en homologación:** FEDummy, WSAA (`wsfe` y `ws_sr_constancia_inscripcion`, sólo si no hay ticket vigente en `ta-<servicio>.json` junto a la clave), `FECompUltimoAutorizado` B y A, Factura B de $121 a consumidor final, `FECompConsultar` de esa B, un pedido con número salteado (rechazo 10016), Factura A de $231,50 con 21 % y 10,5 % (receptor: `--receptor-cuit` / `ARCA_RECEPTOR_CUIT`, por defecto la CUIT del certificado; se graba como `a-observaciones`, `a-aprobado` o `a-rechazado` según lo que conteste ARCA), `FEParamGetPtosVenta`, `FEParamGetTiposIva`, `FECAEAConsultar` de la quincena en curso (no pide CAEA) y `getPersona_v2` (`--padron-cuit`, `--no-padron`). El 501 no se puede provocar: queda el sintético `CAE_TRANSITORIO`. Lo que no se pudo grabar queda en `manifest.skipped` con el motivo.
+  - **Saneador** (`tests/fixtures/arca/sanitize.ts`): Token, Sign y CMS por placeholders; toda CUIT válida (también con guiones) por una falsa válida (`20000000001` la del certificado, después `20000000028`, …; la de ARCA `33693450239` queda); DNI de `DocNro` por `12345678`; CAE por `7600000000000n` y CAEA por `3100000000000n` (el mismo en la respuesta y en la consulta); razón social, nombre, apellido, domicilio, CP y CN del certificado por textos fijos; las fechas de la sesión se corren de mes para que la grabación caiga en enero de 2026 (las de catálogo, `FchDesde`/`FchHasta`, quedan). Si algo queda, `assertClean` corta y ese archivo no se escribe.
+  - **Tests:** `tests/unit/arcaRecorded.test.ts` parsea cada grabado con `wsaa.ts`, `wsfe.ts` y `padron.ts` y lo cruza con el XML y con el caso; sin grabados se saltea, y siempre corre sobre la semilla sintética (el grabador contra el ARCA falso `tests/fixtures/arca/fakeArca.ts`). Los sintéticos de `tests/fixtures/arcaSoap.ts` se quedan.
 - **Delegación:** cuando NinjaSoft tenga CUIT, el staff la carga en `/internal/arca` (CUIT, generar pedido, pegar certificado por ambiente). Recién ahí el camino A se habilita para los clientes.
 
 ## 8. Libro IVA Digital (ADR-076)

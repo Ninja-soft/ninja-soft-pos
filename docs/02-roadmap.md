@@ -171,7 +171,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [x] **Contingencia CAEA** (pedido del dueño): CAEA por quincena, emisión al instante si ARCA falla de forma cierta, informe posterior y sin movimiento. *(ADR-072, `feat/arca-wsfe`)*
 
 ### Criterios de cierre
-- [ ] 100 comprobantes consecutivos en homologación sin error de integración.
+- [ ] 100 comprobantes consecutivos en homologación sin error de integración. *Base lista: grabador de fixtures SOAP reales saneados `scripts/arca-record-fixtures.mjs` con `tests/unit/arcaRecorded.test.ts` y el ARCA falso `tests/fixtures/arca/fakeArca.ts` (FIS-004, ADR-233); falta grabar con el certificado (FIS-005) y el runner (FIS-006).*
 - [~] Recuperación automática si AFIP devuelve error transitorio. *Código: reintentos con backoff, clasificación de errores y dead-letter (ADR-072, `tests/unit/arcaWorker.test.ts`); falta validarlo contra ARCA con certificado real.*
 - [~] El cashier nunca ve un error de AFIP que lo bloquee — la venta se completa, la factura se reintenta en segundo plano. *Código: la factura se encola por trigger después de la venta (`arca_sales_enqueue`, ADR-072) y nunca la bloquea; falta validarlo en producción.*
 - [x] Una venta offline queda registrada localmente, se sincroniza al volver la conexión y termina con CAE o error fiscal accionable. *(Registro local y sincronización hechos, ADR-077; la venta sincronizada se encola en ARCA, ADR-072, con la fecha real de la venta como fecha del comprobante dentro de la ventana de ARCA, FIS-001: `arca_snapshot` + `offline_sold_at`, `tests/unit/arcaWorker.test.ts` › "venta offline".)*

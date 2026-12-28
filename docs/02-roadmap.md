@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 723/1346 | 321 | 302 | 54% | 66% |
+| **Total** | 724/1346 | 320 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

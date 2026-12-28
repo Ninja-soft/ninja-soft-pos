@@ -27,7 +27,8 @@ const POST_SEC07_TABLE_GRANTS: Record<
     migration: "20270122100000_sec23_internal_mfa.sql",
     sql: "revoke insert, update, delete on table public.system_settings from authenticated;",
     sec07: { anon: "s", authenticated: "siud" },
-    now: { anon: "s", authenticated: "s" },
+    // anon pierde además el SELECT en SEC-67 (ADR-238).
+    now: { anon: "", authenticated: "s" },
   },
   // SEC-49c (ADR-211): catálogos sin lector anon; authenticated no cambia.
   feature_flags: {
@@ -55,6 +56,21 @@ const POST_SEC07_TABLE_GRANTS: Record<
     now: { anon: "", authenticated: "s" },
   },
 };
+
+/**
+ * SEC-67 (ADR-238): anon sólo conserva el SELECT de las tablas de
+ * anon-public-tables.json. La migración revoca tabla por tabla; acá se lee esa
+ * lista para deshacerla al comparar contra el objetivo de SEC-07.
+ */
+const SEC67_MIGRATION = "20270204170000_sec67_anon_select_allowlist.sql";
+const sec67Revoked = (): Set<string> =>
+  new Set(
+    [
+      ...fs
+        .readFileSync(path.join(ROOT, "supabase", "migrations", SEC67_MIGRATION), "utf8")
+        .matchAll(/^revoke select on table public\.([a-z_][a-z0-9_]*) from anon;$/gm),
+    ].map((m) => m[1]!),
+  );
 
 /**
  * Tablas creadas DESPUÉS de SEC-07, con la migración que las crea y deja sus
@@ -137,11 +153,17 @@ describe("grants-migration", () => {
       expect(current.tables.some((t) => t.name === name), name).toBe(true);
       expect(fs.readFileSync(path.join(ROOT, "supabase", "migrations", created.migration), "utf8")).toContain(created.sql);
     }
+    const revoked67 = sec67Revoked();
+    expect(revoked67.size).toBeGreaterThan(200);
     const expected: Snap = {
       ...current,
       tables: current.tables.filter((t) => !POST_SEC07_NEW_TABLES[t.name]).map((t) => {
         const later = POST_SEC07_TABLE_GRANTS[t.name];
-        if (!later) return t;
+        if (!later) {
+          if (!revoked67.has(t.name)) return t;
+          expect(t.anon, `${t.name} (${SEC67_MIGRATION})`).toBe("");
+          return { ...t, anon: "s" };
+        }
         expect({ anon: t.anon, authenticated: t.authenticated }, `${t.name} (${later.migration})`).toEqual(later.now);
         expect(fs.readFileSync(path.join(ROOT, "supabase", "migrations", later.migration), "utf8")).toContain(later.sql);
         return { ...t, ...later.sec07 };

@@ -138,4 +138,4 @@ Contabilidad > **Libro IVA Digital** (`/contabilidad/libro-iva`, dueño o encarg
 
 ## 9. Pendiente
 
-Con certificado real: 100 comprobantes consecutivos en homologación, recuperación ante un error transitorio real, CAEA en homologación y paso a producción de un piloto. Funcional: factura E (WSFEX), FCE MiPyME, moneda extranjera, notas de débito, venta offline del POS con CAEA local, reimpresión y reenvío automático del ticket con CAE.
+Con certificado real: 100 comprobantes consecutivos en homologación, recuperación ante un error transitorio real, CAEA en homologación y paso a producción de un piloto. Funcional: factura E (WSFEX), FCE MiPyME, moneda extranjera, notas de débito, venta offline del POS con CAEA local, reenvío automático del ticket con CAE por email (FIS-003). *La actualización del ticket con el CAE y la reimpresión sugerida ("Reimprimir con CAE", nunca automática) están hechas: FIS-002 · ADR-232.*

@@ -164,8 +164,8 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [x] ARCA caído no bloquea la venta. *(ARCA caído: cola y contingencia CAEA; sin internet en el POS depende de la venta offline del POS)*
   - [x] Se emite ticket provisorio (`OFF-XXXXXXXX`, no válido como factura) y la venta queda en una cola local (IndexedDB) con `client_sale_id` idempotente, asociada a usuario y turno.
   - [x] Se emite comprobante interno/provisorio y la factura queda en cola fiscal. *(ticket "Comprobante pendiente de autorización ARCA")*
-  - [x] Al reconectar, el POS sincroniza solo (`sync_offline_sale`, wrapper de `create_sale`, idempotente): precio cambiado se respeta y se audita, stock negativo se permite y se marca, lo inválido queda en **Ventas offline** para el dueño. *La venta sincronizada entra a la cola fiscal por el trigger `arca_sales_enqueue` (ADR-072) y el comprobante lleva la fecha real de la venta (`sales.offline_sold_at`, acotada a la ventana de ARCA con evento `fecha_ajustada`; FIS-001, migración `20270128100000_fis001_offline_cbte_date`, `tests/unit/arcaWorker.test.ts`). Reimprimir el ticket con CAE sigue en el ítem de abajo.*
-  - [~] Al reconectar, el sistema sincroniza ventas pendientes, pide CAE y actualiza el comprobante. *Sincronización (`sync_offline_sale`, ADR-077) y CAE por la cola fiscal (`arca_sales_enqueue`, ADR-072) integrados; fecha real del comprobante (`offline_sold_at`) hecha en FIS-001; falta actualizar el ticket ya impreso.*
+  - [x] Al reconectar, el POS sincroniza solo (`sync_offline_sale`, wrapper de `create_sale`, idempotente): precio cambiado se respeta y se audita, stock negativo se permite y se marca, lo inválido queda en **Ventas offline** para el dueño. *La venta sincronizada entra a la cola fiscal por el trigger `arca_sales_enqueue` (ADR-072) y el comprobante lleva la fecha real de la venta (`sales.offline_sold_at`, acotada a la ventana de ARCA con evento `fecha_ajustada`; FIS-001, migración `20270128100000_fis001_offline_cbte_date`, `tests/unit/arcaWorker.test.ts`). Reimprimir el ticket con CAE: FIS-002 (ítem de abajo).*
+  - [x] Al reconectar, el sistema sincroniza ventas pendientes, pide CAE y actualiza el comprobante. *Sincronización (`sync_offline_sale`, ADR-077) y CAE por la cola fiscal (`arca_sales_enqueue`, ADR-072) integrados; fecha real del comprobante (`offline_sold_at`) hecha en FIS-001; el ticket se actualiza solo con el CAE y se ofrece "Reimprimir con CAE" en el detalle, Ventas offline y la ficha del cliente (FIS-002 · ADR-232, `tests/components/TicketModal.test.tsx`, `tests/components/OfflineSalesCaeReprint.test.tsx`).*
   - [x] El POS muestra estado fiscal claro: `pendiente`, `enviando`, `aprobado`, `rechazado`, `requiere acción`. *(detalle de la venta, ticket e indicador de contingencia)*
 - [x] Numeración de comprobantes por punto de venta. *(caja o sucursal; serie CAEA propia)*
 - [x] **Contingencia CAEA** (pedido del dueño): CAEA por quincena, emisión al instante si ARCA falla de forma cierta, informe posterior y sin movimiento. *(ADR-072, `feat/arca-wsfe`)*
@@ -1349,7 +1349,7 @@ Objetivo: que el sistema **registre lo que exige la normativa argentina y le ent
   - [x] Motor de reglas: jurisdicción × impuesto × condición del cliente → alícuota (padrón o general) + mínimo de base + mínimo de percepción + exclusiones vigentes. *(ADR-068, `tax_regimes`)*
   - [x] Percepción de IVA para agentes designados (RG 2408 y regímenes específicos). *(ADR-068: régimen configurable con alícuota por condición)*
   - [~] Percepción de IIBB: ARBA, AGIP/ARCIBA (incluido alto riesgo fiscal), Convenio Multilateral y jurisdicción genérica con padrón importable; percepciones municipales como "otros tributos". *(ADR-068: ARBA, AGIP y genérica con padrón; faltan coeficientes de CM y municipales)*
-  - [~] Percepciones en el comprobante, en el array `Tributos` de WSFE, en el ticket y en NC (reversa proporcional). *(ADR-068: en la venta con id de tributo, en el POS y en el ticket; array `Tributos` de WSFE en ADR-072; falta la reversa proporcional en NC)*
+  - [x] Percepciones en el comprobante, en el array `Tributos` de WSFE, en el ticket y en NC (reversa proporcional). *(ADR-068: en la venta con id de tributo, en el POS y en el ticket; array `Tributos` de WSFE en ADR-072; reversa proporcional en la devolución con el mismo cálculo que el `Tributos` de la NC, en el reporte del mes y en el asiento, FIS-014 · ADR-234, `20270204130000`, `tests/integration/rls-impuestos.test.ts`)*
   - [~] *Criterio:* una factura A a un RI de Provincia de Buenos Aires suma la percepción de IIBB del padrón y de IVA si corresponde, y ambas salen en la DDJJ del mes. *(La factura A a un RI del padrón suma IIBB e IVA, `tests/integration/rls-impuestos.test.ts`; falta la DDJJ de percepciones del mes, H108.)*
 
 - [x] **H106: Retenciones (como agente y como sujeto).** · *OPTIONAL `percepciones_retenciones` (Business, ADR-068). Requiere H101 y H104.* · *ADR-068: retenciones de IIBB e IVA sugeridas desde el padrón y vista `tax_suffered`. ADR-079 (`feat/retenciones-agente`, migraciones `20261104200000` y `20261104200100` aplicadas): **como agente completo**. ADR-095 (`feat/f18-fiscal`, migraciones `20261109300000` a `20261109300200` aplicadas): **como sujeto** (registro, SIRCREB, SIRTAC, procesadores, Mis Retenciones, asiento y liquidación de IIBB). Diseños de archivo y valores a validar con un contador.*
@@ -1502,7 +1502,8 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
 - [ ] **H131 · F20-5: facturación automática.**
   - [ ] Interruptor general y por negocio; factura inmediata o a X días (0 a 10); disparo al cobrar o al generar el cargo.
   - [ ] Cron `platform-billing-run`.
-  - [ ] Adjuntos en la cola de emails; factura y recibo por email con el PDF.
+  - [x] Adjuntos en la cola de emails (FIS-052 · ADR-236: `system_emails.attachments`, bucket privado `system-email-attachments`, tope 5 MB, link firmado si falta; `tests/unit/emailAttachments.test.ts`).
+  - [ ] Factura y recibo por email con el PDF (FIS-053).
   - [ ] *Criterio:* un pago de MP en sandbox termina en un email con la factura adjunta, sin intervención; un contracargo dentro de la demora cancela la factura programada.
 - [ ] **H132 · F20-6: plantillas de factura configurables.**
   - [ ] Editor en internal con vista previa en vivo y versiones inmutables.
@@ -1512,7 +1513,8 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] NC y ND con `CbtesAsoc` y tope de montos.
   - [ ] Refacturación, también por letra equivocada.
   - [ ] Bonificaciones: sobre el próximo cargo, crédito a cuenta, meses sin cargo y condonación. Todas con topes por nivel y aprobación.
-  - [ ] Baja con devolución y botón de arrepentimiento.
+  - [ ] Baja con devolución.
+  - [x] Botón de arrepentimiento (FIS-055 · [ADR-237](./17-decision-log.md), Res. 424/2020 SCI y Ley 24.240 art. 34): link en el pie de `/login` (página de inicio), página pública `/arrepentimiento` sin registro con código de identificación en pantalla y por email, botón del dueño durante los 10 días corridos, bandeja en Cobranzas › Arrepentimientos (aprobar cancela ya; reintegro por Mercado Pago con la Edge `platform_withdrawal_refund` o registrado por el staff; NC pendiente de H130). Migración `20270204160000_fis055_boton_arrepentimiento`. Tests `tests/unit/withdrawal.test.ts`, `tests/integration/rls-arrepentimiento.test.ts`, `tests/e2e/arrepentimiento.spec.ts`. Texto legal a validar con un abogado (FIS-056).
 - [ ] **H134 · F20-8: suscripción por cuenta corriente.** En producción desde el 14/10 ([ADR-120](./17-decision-log.md), #420): migración `20261116100000_cobranza_cuenta_corriente` aplicada y Edges `mp_billing_webhook` y `mp_subscription_checkout` desplegadas (webhook en `hooks.soft.ninja`).
   - [x] Avisos de cobro periódicos (`statement_frequency`): una vez por cuota, cada N días hasta que pague o resumen mensual, días antes del vencimiento y destinatarios por negocio; cron diario `platform-payment-notices` y envío manual.
   - [x] Cuentas bancarias con CBU validado, cargadas con el editor de Transferencia (logos de bancos), y email y WhatsApp para comprobantes.
@@ -1899,7 +1901,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F0** | 8/10 | 2 | 0 | 80% | 90% |
 | **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
-| **F3** | 23/29 | 5 | 1 | 79% | 88% |
+| **F3** | 24/29 | 4 | 1 | 83% | 90% |
 | **F4** | 13/29 | 10 | 6 | 45% | 62% |
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
@@ -1914,15 +1916,15 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
 | **F17** | 102/133 | 18 | 13 | 77% | 83% |
-| **F18** | 42/114 | 55 | 17 | 37% | 61% |
+| **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
-| **F20** | 32/78 | 0 | 46 | 41% | 41% |
+| **F20** | 34/80 | 0 | 46 | 43% | 43% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 722/1346 | 322 | 302 | 54% | 66% |
+| **Total** | 726/1348 | 320 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

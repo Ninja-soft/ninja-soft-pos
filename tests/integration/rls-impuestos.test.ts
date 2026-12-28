@@ -363,4 +363,87 @@ describe.skipIf(!enabled)("impuestos · motor, padrones, percepciones y RLS", ()
     expect(error).toBeNull();
     expect(leaks ?? []).toHaveLength(0);
   });
+
+  // FIS-014 (ADR-234): la devolución revierte las percepciones en proporción al
+  // total devuelto (como el Tributos de la NC) y el reporte del mes da
+  // Σ facturas − Σ devoluciones al centavo; el asiento baja el pasivo.
+  it("devolución del 50 %: reversa proporcional de percepciones, reporte neto y asiento", async () => {
+    const { error: aErr } = await ctx.admin
+      .from("subscription_addons")
+      .insert({ tenant_id: ctx.tenant, addon_key: "contabilidad", status: "active", source: "granted" });
+    expect(aErr).toBeNull();
+    const setup = await rpc(ctx.owner.client, "acc_setup", { p: { start_date: `${today().slice(0, 8)}01` } });
+    expect(setup.error).toBeNull();
+
+    const { data: items } = await ctx.owner.client.from("sale_items").select("id, quantity").eq("sale_id", ctx.saleId);
+    const it0 = (items as { id: string; quantity: number }[])[0]!;
+    expect(Number(it0.quantity)).toBe(10);
+    const ret = await rpc(ctx.owner.client, "return_sale", {
+      p_sale_id: ctx.saleId,
+      p_items: [{ sale_item_id: it0.id, quantity: 5, restock: "stock" }],
+      p_refund: "store_credit",
+    });
+    expect(ret.error).toBeNull();
+    const r = ret.data as { return_id: string; total: number };
+    expect(Number(r.total)).toBe(6275);
+
+    const { data: rl } = await ctx.owner.client
+      .from("sale_return_tax_lines" as never)
+      .select("tax, jurisdiction, base, amount")
+      .eq("return_id", r.return_id);
+    const rows = (rl ?? []) as { tax: string; jurisdiction: string | null; base: number; amount: number }[];
+    expect(rows.map((x) => [x.tax, Number(x.amount)]).sort()).toEqual([
+      ["iibb", -75],
+      ["iva", -150],
+    ]);
+    expect(rows.every((x) => Number(x.base) === -5000)).toBe(true);
+    const { data: otherRl } = await ctx.ownerB.client.from("sale_return_tax_lines" as never).select("id").eq("return_id", r.return_id);
+    expect(otherRl ?? []).toHaveLength(0);
+    const direct = await ctx.owner.client
+      .from("sale_return_tax_lines" as never)
+      .insert({ tenant_id: ctx.tenant, return_id: r.return_id, sale_id: ctx.saleId } as never);
+    expect(direct.error).not.toBeNull();
+
+    // Reporte del mes: facturas (450) − devoluciones (225).
+    const rep = await rpc(ctx.owner.client, "report_iva_ventas", { p_from: shift(-1), p_to: shift(1) });
+    expect(rep.error).toBeNull();
+    const d = rep.data as {
+      perception_total: number;
+      perception_returned: number;
+      perceptions: { tax: string; jurisdiction: string | null; amount: number; returned: number; returns: number }[];
+    };
+    expect(Number(d.perception_returned)).toBe(-225);
+    expect(Number(d.perception_total)).toBe(225);
+    const iibb = d.perceptions.find((p) => p.tax === "iibb")!;
+    expect(iibb).toMatchObject({ jurisdiction: "902", returns: 1 });
+    expect(Number(iibb.amount)).toBe(75);
+    expect(Number(iibb.returned)).toBe(-75);
+    expect(Number(d.perceptions.find((p) => p.tax === "iva")!.amount)).toBe(150);
+
+    // Asiento de la devolución: debita "Percepciones practicadas a depositar".
+    const { data: accs } = await ctx.owner.client
+      .from("acc_accounts")
+      .select("code, system_key")
+      .eq("tenant_id", ctx.tenant)
+      .in("system_key", ["perc_iibb_practicadas", "perc_iva_practicadas"]);
+    const code = Object.fromEntries(((accs ?? []) as { code: string; system_key: string }[]).map((a) => [a.system_key, a.code]));
+    const { data: jl } = await ctx.owner.client
+      .from("acc_journal_lines")
+      .select("debit, credit, account_code")
+      .eq("tenant_id", ctx.tenant)
+      .eq("source_id", r.return_id);
+    const lines = ((jl ?? []) as { debit: number; credit: number; account_code: string }[]).map((l) => ({
+      ...l,
+      debit: Number(l.debit),
+      credit: Number(l.credit),
+    }));
+    expect(lines.length).toBeGreaterThan(0);
+    const net = (c: string) => lines.filter((l) => l.account_code === c).reduce((t, l) => t + l.debit - l.credit, 0);
+    expect(net(code.perc_iibb_practicadas!)).toBe(75);
+    expect(net(code.perc_iva_practicadas!)).toBe(150);
+    const dr = lines.reduce((t, l) => t + l.debit, 0);
+    const cr = lines.reduce((t, l) => t + l.credit, 0);
+    expect(Math.round(dr * 100)).toBe(Math.round(cr * 100));
+    expect(Math.round(cr * 100)).toBe(627500);
+  });
 });

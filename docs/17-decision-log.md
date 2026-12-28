@@ -8391,6 +8391,36 @@ Borrar la variable `NIGHTLY_PROD_SMOKE` (apaga el smoke) o deshabilitar el workf
 
 ---
 
+## ADR-232: Ticket que se actualiza con el CAE y "Reimprimir con CAE" sugerido, nunca automático (FIS-002)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Base:** ADR-072, ADR-077, ADR-111, ADR-169
+
+### Contexto
+
+Una venta fiscal puede salir del mostrador con un ticket sin CAE: el "Imprimir provisorio" de la ventana del ticket (ADR-111) cuando ARCA tarda o falla, o el ticket `OFF-…` de una venta hecha sin conexión (ADR-077). Cuando el comprobante queda aprobado, nadie avisaba que había que reimprimirlo, y la pantalla Ventas offline no ofrecía la reimpresión. `docs/33` §9 pide "reimpresión y reenvío automático del ticket con CAE" (el reenvío por email es FIS-003).
+
+### Decisión
+
+1. **Hook `useFiscalDocStatus(saleId)`** (`modules/arca/hooks.ts`): lee `fiscal_documents` por RLS (nunca `service_role`), comparte la caché con `useSaleFiscalDocuments`. Consulta sólo mientras hay un comprobante `pendiente` / `enviando`: cada 5 s hasta 2 min y después se detiene, con un botón **"Actualizar estado"** manual. La ventana del ticket recién cobrado mantiene los 2 s de ADR-111 durante los primeros 20 s (`fastMs` / `fastForMs`); antes consultaba cada 2 s sin tope mientras estuviera abierta. Lógica pura en `fiscalPollDelay` (`lib/tickets/caeReprint.ts`).
+2. **El ticket se actualiza solo**: al pasar a `aprobado`, la ventana reemplaza el aviso de provisorio por la factura (tipo y número, CAE, vencimiento y QR) sin recargar — el comprobante se arma desde el mismo documento fiscal.
+3. **Marca local "último ticket impreso sin CAE"** en `localStorage` del equipo (`ninja:fis002:provisional-prints`, sale_id → `provisionalAt` / `offline` / `caeAt`; máximo 300 ventas y 45 días). Se marca al imprimir sin CAE; el ticket `OFF-…` impreso sin conexión se recuerda por `client_sale_id` (`ninja:fis002:offline-printed`) y al sincronizar (`onSynced` del POS) pasa a la marca de la venta; se limpia al imprimir con CAE. "Impreso" = se mandó a imprimir (el navegador no avisa si se cancela el diálogo). No es dato de negocio: si se pierde, sólo se pierde la sugerencia. Sin migración ni cambio de esquema.
+4. **"Reimprimir con CAE"** visible sólo si el último ticket impreso en este equipo era provisorio u `OFF-…` (marca local) **y** el comprobante ya tiene CAE: en la ventana del ticket / detalle de la venta (aviso "Llegó el CAE"), en **Ventas offline** (filas registradas con marca, consulta mínima `fiscal_documents` por `sale_id in (…)` en lotes de 100, índice `fiscal_documents_sale_idx`) y en la **ficha del cliente** (sólo ventas con marca local; el botón Reimprimir pasa a "Reimprimir con CAE").
+5. **Nunca se reimprime solo** (default de la tarjeta): se avisa y se ofrece el botón, para no gastar papel ni duplicar tickets en el mostrador.
+
+**Alternativas descartadas.** (a) Columna `sales.last_printed_without_cae` en la base: compartiría la marca entre equipos, pero exige migración, RPC y una escritura por impresión para una sugerencia; la tarjeta pide local. (b) IndexedDB: la cola offline ya lo usa, pero para un mapa chico `localStorage` es síncrono y alcanza.
+
+### Riesgos y seguimiento
+
+- La marca es por equipo: un provisorio u `OFF-…` impreso en otra caja no se sugiere en esta.
+- Consulta del comprobante: el polling sólo mira el de la venta (`origin = 'sale'`); una NC en camino no lo mantiene.
+- FIS-003 suma el reenvío automático por email al aprobar.
+
+### Rollback
+
+Revertir el PR (sin migración ni Edges). Las marcas en `localStorage` quedan huérfanas y no molestan.
+
+---
+
 ## ADR-233: Grabador de fixtures SOAP reales de ARCA, saneados (FIS-004)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-072 (cliente ARCA y fixtures sintéticos), ADR-110 / ADR-117 (padrón A5)
@@ -8418,6 +8448,46 @@ Los tests de ARCA usan sobres armados a mano (`tests/fixtures/arcaSoap.ts`, `pad
 ### Rollback
 
 Borrar `scripts/arca-record-fixtures.mjs`, `scripts/arca/`, `tests/fixtures/arca/` y los tres tests. No toca la base ni las Edges.
+
+---
+
+## ADR-234: Reversa proporcional de percepciones en devoluciones: registro, reporte del mes y asiento (FIS-014)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar con contador) · **Migración:** `20270204130000_fis014_reversa_percepciones_devolucion.sql` · **Base:** ADR-068 (percepciones, resto mayor), ADR-072 (NC con `Tributos` escalados), ADR-171 / H158 (asiento con percepciones a su pasivo), ADR-076 (Libro IVA Digital)
+
+### Contexto
+
+La NC de una devolución ya escalaba los `Tributos` al total devuelto (`scaleBreakdown` en `supabase/functions/_shared/arca/comprobante.ts`), pero el registro de percepciones practicadas no: `report_iva_ventas` (base de la DDJJ de percepciones de IIBB e IVA y, más adelante, de SICORE / ARBA / e-ARCIBA, FIS-035 y FIS-036) sumaba sólo `sales.perception_total` y `sale_tax_lines`. Una factura A con $30 de percepción ARBA y una devolución del 50 % seguía declarando $30. El asiento de la devolución (H158) mandaba todo el total devuelto a "Devoluciones" + IVA, sin bajar el pasivo de percepciones.
+
+### Decisión
+
+1. **Tabla `sale_return_tax_lines`** (uuid, `tenant_id`, `return_id`, `sale_id`, `sale_tax_line_id`, impuesto, jurisdicción, régimen, `base` y `amount` **negativos**; único por devolución × línea de percepción). RLS de lectura igual a `sale_tax_lines` (negocio actual o `internal_scope()`); `authenticated` sólo `SELECT`; la escribe un trigger.
+2. **Proporcional al total devuelto, nunca por ítem** (default de la tarjeta). `_sale_return_perception_split(return)` replica en SQL `breakdownFromSale` + `scaleBreakdown`: mismos componentes (no gravado, exento, base e IVA por alícuota ascendente, cada tributo en orden `created_at, id`, neto suelto), mismos atajos (letra C, venta sin desglose al 21 %), y el resto mayor de `_tax_allocate` (el de ADR-068). Así la reversa de cada percepción es **la misma que lleva el `Tributos` de la NC**, al centavo. Devolución ≥ total de la venta → cada percepción entera.
+3. **Trigger `sale_return_tax_lines_sync`** (after insert / update of `total` en `sale_returns`): arma o corrige las líneas en la misma transacción, para `return_sale`, `return_sale_v2` y cualquier otro camino. No depende de la feature `percepciones_retenciones` ni de `facturacion_afip`: si la venta tuvo percepción, la reversa se registra igual (corrección fiscal aunque el addon se haya dado de baja después). Backfill de las devoluciones existentes (en prod hoy no hay percepciones practicadas: 0 filas).
+4. **`report_iva_ventas`**: `perception_total` y `perceptions[]` = ventas del período − reversas de las devoluciones **con fecha (AR) en el período**, de ventas vigentes (`completed`; una venta anulada sale entera, con sus devoluciones). Claves nuevas `perception_returned` y, por régimen, `returned` / `returns`. `by_store` sigue siendo de las ventas (sin cambio). El resto del reporte (IVA, totales) no cambia: fuera de alcance.
+5. **Asiento de la devolución (`acc_sync_sale_return`)**: con `vat_mode <> 'none'` y reversas, debita "Percepciones practicadas a depositar" (IIBB / IVA, las cuentas de H158) y separa el IVA sobre `total − percepciones`. Asientos ya generados no se tocan.
+6. **Auditoría**: las líneas son derivadas de la devolución (que ya queda registrada); no escriben `audit_logs`.
+
+**Alternativas descartadas.** (a) Líneas negativas en `sale_tax_lines`: el worker de ARCA y el Libro IVA leen esas líneas para armar la factura; mezclar reversas rompería la factura original. (b) Prorrateo por ítem devuelto o sólo entre percepciones: no coincide al centavo con el `Tributos` de la NC.
+
+### A revisar con un contador (decidido por agente)
+
+- La reversa se imputa al **mes de la devolución** (fecha de la NC), no al de la factura.
+- La reversa se registra aunque el negocio no emita la NC electrónica (sin `facturacion_afip`), porque el reintegro al cliente incluye la percepción.
+- Proporción por el total devuelto (con la percepción incluida, como `return_sale` calcula el reintegro).
+
+### Riesgos
+
+- El resto mayor en SQL es exacto y el de TS usa `number`: en un empate de restos muy improbable podrían diferir en 1 centavo de una percepción. El total de la NC no cambia.
+- Varias devoluciones parciales: cada una escala por separado (como cada NC), así que su suma podría pasar la percepción facturada por 1 centavo. El registro **tiene tope**: una devolución no revierte más de lo que queda sin revertir de esa percepción. En ese caso puntual el registro difiere en 1 centavo del `Tributos` de la última NC. **Seguimiento:** el worker (`planDocument`, `scaleBreakdown`) tiene el mismo efecto en la NC y conviene escalar por el acumulado devuelto en TS y SQL a la vez.
+- `allocate` en TS usa `number`: con ventas muy grandes (desde unos $2M) el producto pasa 2^53 y la NC puede diferir en 1 centavo del cálculo exacto en SQL. Seguimiento: pasar `allocate` a BigInt.
+- `by_store[].perceptions` del reporte sigue siendo bruto (sólo ventas); el total y el detalle por régimen son netos.
+- El asiento de la devolución sigue separando el IVA por alícuota de producto (`acc_vat_split`, H161), no con el `ImpIVA` de la NC; cuadra, pero puede diferir en centavos del Libro IVA (deuda previa).
+
+### Rollback
+
+`drop trigger sale_return_tax_lines_sync on public.sale_returns;` y restaurar `report_iva_ventas` (20261028100200) y `acc_sync_sale_return` (20270112100000). La tabla puede quedar.
+
 ---
 
 ## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)
@@ -8462,6 +8532,122 @@ El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encol
 ### Rollback
 
 Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
+
+---
+
+## ADR-236: Adjuntos en la cola de emails de sistema por referencia a Storage (FIS-052)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270204150000_fis052_system_email_attachments.sql` · **Base:** H131, SEC-65 (buckets públicos sólo imágenes), ADR-229 (`ops_incidents`), ADR-123 (adjuntos en `_shared/mailer.ts`)
+
+### Contexto
+
+`system_emails` no tenía columna de adjuntos (verificado en prod el 2026-12-27) y `process_pending_emails` mandaba sólo HTML por Resend o SMTP. FIS-053 necesita mandar la factura y el recibo de plataforma con el PDF por la cola.
+
+### Decisión
+
+1. **`system_emails.attachments jsonb`** (nullable): lista de `{bucket, path, filename, content_type}`. Nunca el binario. CHECK `system_emails_attachments_shape`: array de hasta 10 elementos. La forma de cada elemento la valida la Edge (una referencia mala no frena el email).
+2. **Bucket privado `system-email-attachments`** (5 MB por archivo; PDF, XML, texto, CSV, PNG, JPEG). Ruta `<tenant_id>/...` o `platform/...`. Escribe sólo `service_role` (sin policies de escritura); lee por RLS el **dueño** del negocio de su carpeta (`current_tenant_id()` + `stock_my_role() = 'owner'`). El staff no lee por RLS: lo sirve el server con `service_role`.
+3. **`process_pending_emails`** resuelve los adjuntos en cada intento con `_shared/emailAttachments.ts` (módulo puro, testeado en vitest): descarga con `service_role`, base64 por bloques, **tope de 5 MB por email** (suma). Sólo acepta buckets de `ATTACHMENT_BUCKETS` (hoy uno) y rutas cuya primera carpeta es el `tenant_id` de la fila o `platform` (como lee con `service_role`, la RLS no lo frena): el despachador no puede servir de puente a otros buckets ni mandar el archivo de un negocio en el email de otro. El `content_type` declarado se limita a los tipos del bucket (si no, `application/octet-stream`). Resend recibe `attachments[{filename, content, content_type}]`; SMTP, el formato de nodemailer con `encoding: base64`.
+4. **Decisión por defecto de la tarjeta**: si un archivo no existe, falla la descarga o se pasa del tope, el email **sale igual sin ese adjunto**, con un bloque antes de `</body>` con el **link firmado** (72 h: es un token al portador, se acota; si no se puede firmar, el aviso "no disponible") y un **evento de error** `ops_incident_upsert('edge', 'process_pending_emails:attachment', 'medium', ...)` con el id del email y la ruta (sin PII). El audit `pending_emails_processed` suma `attachment_problems`.
+
+**Alternativas descartadas.** (a) Guardar el binario en base64 en la fila: infla la tabla y el WAL, y la cola se lee cada 5 min. (b) Reintentar el email hasta que aparezca el archivo: un PDF que nunca se generó bloquearía la factura; con el link el cliente igual la recibe y el staff ve el incidente.
+
+### Riesgos y seguimiento
+
+- Los incidentes `edge` no los resuelve el recolector de OPS-35: el staff los reconoce/resuelve desde `/internal/ops`.
+- El link firmado de un archivo que falta no se puede generar (Storage firma sólo objetos existentes): en ese caso sale el aviso sin link.
+- Deploy: aplicar la migración **antes** de redeployar `process_pending_emails` (la Edge nueva lee la columna). La Edge vieja ignora la columna. Compatible hacia atrás.
+- FIS-053: subir el PDF a `system-email-attachments/platform/...` (o `<tenant>/...`) con `service_role` y encolar con `attachments`.
+
+### Rollback
+
+Redeployar la versión anterior de `process_pending_emails`. La columna, el CHECK y el bucket pueden quedar.
+
+---
+
+## ADR-237: Botón de arrepentimiento con pedido por RPC, aprobación en Cobranzas y reintegro idempotente (FIS-055)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar con abogado) · **Migración:** `20270204160000_fis055_boton_arrepentimiento.sql` · **Edge:** `platform_withdrawal_refund` · **Hito:** H133 · **Base:** ADR-115 (ledger), ADR-128 (NC pendiente de H130), ADR-205 / ADR-216 (rate limit público e IP confiable), ADR-215 (tope en el middleware), ADR-052 (`internal_scope()`), ADR-067 (reintegro por MP)
+
+### Contexto
+
+El dueño decidió sumar el botón de arrepentimiento (spec cobranza §22 #14). Requisitos verificados en las fuentes oficiales el 2026-12-27:
+
+- **Res. 424/2020 SCI** (B.O. 05/10/2020, `boletinoficial.gob.ar/detalleAviso/primera/235729/20201005`): link "BOTÓN DE ARREPENTIMIENTO" de "acceso fácil y directo desde la página de inicio", en "un lugar destacado, en cuanto a visibilidad y tamaño" (art. 2); "el proveedor no podrá requerir al consumidor registración previa ni ningún otro trámite" (art. 2); "dentro de las VEINTICUATRO (24) horas y por el mismo medio" se informa el "código de identificación de arrepentimiento o revocación" (art. 1).
+- **Ley 24.240 art. 34** (`argentina.gob.ar/normativa/nacional/ley-24240-638/actualizacion`): "DIEZ (10) días corridos contados a partir de la fecha en que se entregue el bien o se celebre el contrato, lo último que ocurra, sin responsabilidad alguna"; la facultad "no puede ser dispensada ni renunciada"; los gastos de devolución son del proveedor. El art. 34 no dice expresamente cómo se reintegra el precio (eso está en el art. 1110 y ss. del Código Civil y Comercial, que no se leyó).
+
+Antes de esto sólo existía la baja a fin de período (`cancel_at_period_end`). No hay landing: `/` redirige a `/pos` y, sin sesión, a `/login`, que es la página de inicio real del sitio.
+
+### Decisión
+
+1. **Dónde está el link:** en el pie del layout de auth (`/login`, `/signup`, `/recover`…), con el texto exacto "Botón de arrepentimiento", tamaño `text-sm` y subrayado; lleva a `/arrepentimiento` (pública en el middleware, con tope de 60 por minuto por IP en el borde). En el panel del dueño, una tarjeta en Suscripción mientras corre el plazo o hay un pedido. La tarjeta pedía `components/landing`, que no existe.
+2. **Contratación y plazo** (`platform_withdrawal_contract`): la fecha más tardía entre el alta de la suscripción y el primer pago (análogo de "celebración o entrega, lo último que ocurra"); plazo hasta esa fecha de Argentina + 10 días, inclusive. Se mide a la **fecha del pedido**, no a la de la resolución. Vitalicios: no aplica. Default de la tarjeta: aplica a todo cliente dentro del plazo, sin preguntar si es consumidor final.
+3. **Tabla `platform_withdrawal_requests`** con código `ARR-AAMMDD-XXXXXX`, origen (`public` | `owner`), negocio opcional, email, CUIT o DNI, motivo, estado (`received`, `approved`, `refunded`, `rejected_out_of_term` y, además de los de la tarjeta, `rejected_no_contract` para pedidos de la web que no corresponden a ninguna contratación), plan de reintegro congelado y quién resolvió. Sin baja física (registro legal). RLS: SELECT sólo operadores de cobranza (`internal_scope()` y rol Cobranzas, admin o super_admin: hay datos personales); anon sin ningún privilegio; nadie escribe por el Data API.
+4. **Web pública `public_withdrawal_request`** (anon, SECURITY DEFINER): honeypot, validación (email; documento de 7 a 11 dígitos), `_public_rate_hit` 5 por IP (`cf-connecting-ip`), 3 por email y 300 global cada 10 minutos, dedupe 24 h por email + documento. Es la función 20 de `anon-allowlist.json`, así que el umbral del advisor `anon_security_definer_function_executable` en `scripts/security-baseline.json` pasa de 19 a 20. Vincula el negocio sólo si el email es del dueño activo de exactamente uno (no lo revela). El código vuelve en la respuesta (mismo medio, en el acto) y se encola por email (`withdrawal_received`); las variables que escribe el usuario van escapadas.
+5. **Dueño** (`owner_withdraw_subscription`): dentro del plazo crea el pedido `received` y marca `cancel_at_period_end` (frena el próximo cobro; la UI pausa el preapproval); fuera de plazo queda `rejected_out_of_term` con el motivo, y también recibe código. Un pedido vigente se devuelve en vez de duplicarse.
+6. **Staff en Cobranzas › Arrepentimientos** (operador de cobranza: Cobranzas, admin o super_admin). Aprobar: la suscripción y el negocio pasan a `cancelled` ya (mismo criterio que `internal_set_subscription_status`), la UI cancela el preapproval, y se congela el plan: pagos aprobados desde la contratación, los cargos que pagaron y los cargos abiertos desde la contratación. Un pedido fuera de término no se aprueba (`out_of_term`) y uno en término no se rechaza por plazo (`in_term`).
+7. **Reintegro** (`_withdrawal_apply_refund`, idempotente): anula los cargos (`charge_void`, clave `wdr-void:`), revierte los pagos (`refund` al debe, clave `wdr-rev:`, pago `refunded`), deja la NC en `platform_fiscal_pending` (`credit_note`, concept nuevo `withdrawal`, clave `wdr-nc:`, `pending_h130`) y marca el pedido `refunded`. Repetirlo devuelve el pedido sin tocar nada. Por Mercado Pago, la Edge `platform_withdrawal_refund` devuelve el total de cada pago de MP del plan con la credencial de plataforma y `X-Idempotency-Key` fija por pedido y pago (`classifyMpRefund` de ADR-067) y marca el pedido sólo si MP devolvió todo y no quedan pagos para registrar a mano; si no, el staff lo registra (transferencia, efectivo u otro, con referencia). Sin nada pagado, aprobar cierra el pedido directamente. **No aplica el tope de condonación de ADR-128**: es una obligación legal, no plata que se resigna.
+8. **`audit_logs`** en cada paso: `withdrawal_requested`, `withdrawal_cancel_scheduled`, `withdrawal_rejected`, `withdrawal_approved`, `withdrawal_refunded` y el intento de MP de la Edge.
+9. **No es una feature de plan**: es una obligación legal para todo negocio. No entra en `features` ni en `plans.limits.modules` (no se puede apagar por plan).
+10. **Texto legal en un solo archivo** (`lib/legal/arrepentimiento.ts`) más dos plantillas de email, marcado "a validar" para FIS-056.
+
+**Alternativas descartadas.** (a) Aprobar solo, sin staff: el reintegro por MP mueve plata real y los pedidos de la web pueden no tener negocio; la cancelación queda igual inmediata al aprobar y el pedido frena el próximo cobro desde el momento en que se hace. (b) INSERT de anon con RLS: la tarjeta lo prohíbe y no permite el rate limit ni el dedupe. (c) Medir el plazo a la fecha de resolución: perjudica al cliente si el staff tarda.
+
+### Puntos a revisar con un abogado (FIS-056)
+
+- Si "lo último que ocurra" se interpreta como el primer pago (como se implementó) o como el alta; qué pasa con un cambio de plan o una recontratación dentro de la misma suscripción (hoy no abre un plazo nuevo).
+- Si corresponde aplicarlo a clientes empresa (hoy se aplica a todos, opción más segura).
+- Si alcanza con el link en el pie de `/login` como "página de inicio" y con su tamaño actual.
+- El plazo de reintegro y el medio: hoy por el mismo medio de pago (MP) o el que registre el staff, sin plazo automático.
+- Si el código entregado en pantalla al instante y por email cumple "por el mismo medio".
+- Redacción de la página, del panel del dueño y de los dos emails.
+
+### Riesgos y seguimiento
+
+- La aprobación cancela el negocio (`tenants.status = 'cancelled'`) como la baja del staff: el dueño pierde el acceso al aprobar. FIS-059 (espejo `tenants.status`) puede reemplazar ese update.
+- Pedidos de la web sin negocio vinculado: el staff pega el ID del negocio al aprobar.
+- **Revisión independiente (corregido en el PR):** la tabla y la bandeja tienen datos personales, así que sólo las leen operadores de cobranza (no todo el staff); un pedido de la web pública sin resolver no bloquea el botón del dueño (lo puede haber hecho un tercero con su email) y el staff verifica la identidad antes de aprobarlo (la UI lo avisa); el pedido del dueño no se puede rechazar "sin contratación"; dos clics del dueño dejan un solo pedido (advisory lock por negocio); la NC sólo se encola por cargos cobrados (lo abierto nunca se facturó); si entra un pago después de aprobar, reintegrar falla con `plan_outdated` y aprobar de nuevo recongela el plan; la Edge contesta `ok: false` si MP devolvió pero no se pudo registrar.
+- **Aceptado, sin cambio:** sin `cf-connecting-ip` (llamada directa a la API sin pasar por Cloudflare, que en prod no ocurre) no hay tope por IP, como decidió SEC-34; quedan el de email (3 cada 10 min) y el global. Al anular los cargos, un crédito que no es pago (bonificación, condonación) que los cubría queda como saldo a favor del negocio cancelado, como en `internal_billing_void_charge`. Registrar a mano un reintegro que además se hizo por MP es error humano: la UI pide usar el botón de MP para pagos de MP.
+- La Edge necesita deploy; sin ella, el reintegro se registra a mano. La NC espera a H130.
+- El tope por email limita el relay de emails a terceros; el global corta una inundación (con riesgo de bloquear pedidos legítimos durante 10 minutos en un ataque).
+
+### Rollback
+
+La migración es aditiva: sin la Edge ni el front, las tablas y RPC quedan sin uso. El check ampliado de `platform_fiscal_pending` es compatible.
+
+---
+
+## ADR-238: anon sólo tiene SELECT por el Data API en las tablas de la allowlist (SEC-67)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270204170000_sec67_anon_select_allowlist.sql` · **Base:** ADR-184 (SEC-07, grants explícitos), ADR-211 (SEC-49c, `anon-public-tables.json`)
+
+### Contexto
+
+SEC-07 le dejó a anon el SELECT que ya tenía en casi todas las tablas de `public` ("RLS decide las filas"). En prod, 245 tablas/vistas (241 en `grants.expected.json` + los 4 catálogos de SEC-49c, todavía sin aplicar en prod), entre ellas `offline_sales`, `sales`, `customers`, `tenants`, `users`, `audit_logs`, `payments`. RLS le devuelve 0 filas a anon en todas salvo `plans` y `features`, pero el grant es superficie: un error en una policy o en un helper (`is_internal`, `current_tenant_id`) se vuelve una fuga por `/rest/v1`.
+
+### Decisión
+
+1. **`revoke select … from anon` en 239 tablas/vistas**, una línea por tabla (sin `on all tables`, como SEC-07): todas las que tenían `s` para anon en `grants.expected.json` salvo `plans` y `features`. Incluye la vista `acc_journal_lines`. authenticated y service_role no cambian.
+2. **Allowlist sin cambios: `plans` y `features`** (alta y login sin sesión, ADR-211). Nada más tiene lector anon.
+3. **Guardas:** `tests/unit/anonAllowlist.test.ts` exige que el SELECT de anon en `grants.expected.json` sea exactamente la allowlist (ni por columna), con tope de 2 tablas (agrandarla obliga a tocar el test y justificarlo en un ADR), y que la migración revoque cada tabla que SEC-07 dejó abierta. La paridad estricta del job `rls` (`GRANTS_PARITY_STRICT=1`) hace que una tabla con SELECT de anon fuera del esperado rompa CI, y `tests/integration/rls-sec67-anon-select.test.ts` recorre con la anon key cada tabla/vista del esperado: la allowlist responde, el resto da `42501 permission denied`; las RPC públicas siguen andando. Las tablas nuevas nacen sin grants para anon (default privileges de `postgres` no incluyen anon). `grantsMigration.test.ts` deshace SEC-67 al comparar contra el objetivo de SEC-07.
+4. El barrido de superficie (`scripts/security/surface-sweep.mjs`) no cambia: ya toma la allowlist de `anon-public-tables.json`; las tablas revocadas pasan de `ok` (vacío) a `ok` (denegado).
+
+### Evidencia de que nada anónimo se rompe (prod, sólo lectura, 2026-12-27)
+
+- Policies SELECT/ALL de `public` que aplican a anon/public y no dependen de sesión: sólo `features`, `feature_flags`, `payment_providers`, `plan_addons`, `shipping_providers` (`using (true)`); `plans_select` deja ver `tenant_id is null`. Las policies de `plans` y `features` no consultan otras tablas; `is_internal()` sale en `false` sin claim antes de leer `system_settings`.
+- Páginas públicas: `/c/[slug]` (`public_catalog`), `/c/[slug]/pedido/[token]` (`public_catalog_order_status`), `/p/[slug]/[code]` (`public_product_sheet`), `/presupuesto/[token]` (`quote_public_get`), `/pagar` y `/developers` (Edges), alta y login (`plans`, `features`, `ai_public_config`): todas SECURITY DEFINER o la allowlist. `/customer-display`, `(app)`, `(kds)` y `(reparto)` exigen sesión. `lib/health.ts` sondea `plans`.
+- Edges que usan la anon key crean el cliente con el `Authorization` del usuario (authenticated); las públicas usan service_role. Sin policies de `storage` para anon ni Realtime anónimo en páginas públicas.
+- Funciones INVOKER ejecutables por anon que leen tablas (`tax_param`, `acc_tenant_gone`, `adjust_product_stock`, `register_stock_waste`): no tienen llamador anónimo; los que las usan son DEFINER o autenticados. Llamadas directas de anon pasan de NULL/vacío a `42501`, sin fuga. Deuda (no bloquea): revocar EXECUTE de anon en esas INVOKER, o un test que detecte INVOKER ejecutables por anon que lean tablas fuera de la allowlist.
+
+### Alternativas descartadas
+
+- **`revoke select on all tables in schema public from anon` + grant a la allowlist:** más corto, pero barrería en silencio tablas que otra migración de la tanda abra a propósito; la lista explícita queda auditada y la paridad del esperado ya detecta la deriva.
+- **Dejar el SELECT y confiar en RLS:** es el estado que esta tarea cierra.
+
+### Deploy y rollback
+
+Compatible hacia atrás (el código de `main` no lee esas tablas como anon). Se aplica después de SEC-49c (`20270202150000`). Rollback: `grant select on table public.<t> to anon;` por tabla.
+
 ---
 
 ## ADR-240: Banco de caos de la cola fiscal y número incierto ya aprobado por otro (FIS-008)

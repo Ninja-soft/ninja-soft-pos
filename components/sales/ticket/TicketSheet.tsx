@@ -18,6 +18,7 @@ import {
   FileText,
   Gift,
   Printer,
+  RefreshCw,
   RotateCcw,
   Share2,
   ShoppingCart,
@@ -109,6 +110,16 @@ export interface TicketSheetProps {
   nextAttemptLabel?: string | null;
   /** Dueño o encargado: pueden corregir y reprocesar. */
   canFix?: boolean;
+  /**
+   * FIS-002: el último ticket impreso no tenía CAE (provisorio u OFF-…) y el
+   * comprobante ya está autorizado: se ofrece reimprimir (nunca automático).
+   */
+  caeReprint?: boolean;
+  onReprintCae?: () => void;
+  /** Pasaron 2 min sin CAE: se dejó de consultar solo; botón manual. */
+  pollingStopped?: boolean;
+  onRefreshFiscal?: () => void;
+  refreshBusy?: boolean;
 }
 
 function fiscalBadge(phase: PostSalePhase, provisional: boolean): { tone: BadgeTone; label: string } | null {
@@ -222,6 +233,22 @@ export function TicketSheet(p: TicketSheetProps) {
         <aside className="order-first flex flex-col border-border md:order-none md:min-h-0 md:border-l">
           <div className="flex-1 px-4 pb-4 pt-4 md:slim-scrollbar md:min-h-0 md:overflow-y-auto md:px-5 md:pt-6">
             <SummaryBlock summary={p.summary} badge={badge} newSale={Boolean(onNewSale)} />
+
+            {p.caeReprint && p.phase.kind === "ready" && (
+              <Callout
+                tone="success"
+                icon={Check}
+                title="Llegó el CAE"
+                className="mt-4"
+                actions={
+                  <Button size="sm" onClick={p.onReprintCae ?? onPrint} data-testid="reprint-cae">
+                    <Printer size={15} aria-hidden /> Reimprimir con CAE
+                  </Button>
+                }
+              >
+                El ticket que imprimiste no tenía CAE. Reimprimilo para entregar la factura válida.
+              </Callout>
+            )}
 
             <div className="mt-5 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -372,8 +399,15 @@ function PreviewArea(p: TicketSheetProps & { visible: boolean }) {
     return (
       <div className="flex flex-col items-center gap-3">
         {phase.kind !== "ready" && (
-          <Callout tone="warning" icon={AlertTriangle} title="Comprobante provisorio" className="w-full max-w-md">
-            Todavía no tiene CAE: no es una factura válida. Cuando ARCA la autorice, imprimí el ticket de nuevo.
+          <Callout
+            tone="warning"
+            icon={AlertTriangle}
+            title="Comprobante provisorio"
+            className="w-full max-w-md"
+            actions={p.pollingStopped ? <RefreshButton {...p} /> : undefined}
+          >
+            Todavía no tiene CAE: no es una factura válida. Cuando ARCA la autorice, el ticket se actualiza acá y
+            te ofrecemos reimprimirlo con CAE.
           </Callout>
         )}
         <div className="w-full overflow-x-auto">{p.preview}</div>
@@ -401,10 +435,13 @@ function PreviewArea(p: TicketSheetProps & { visible: boolean }) {
             { label: "Comprobante listo para imprimir", state: "todo" },
           ]}
           actions={
-            phase.slow ? (
-              <Button variant="secondary" size="sm" onClick={p.onShowProvisional}>
-                <FileText size={15} aria-hidden /> Ver provisorio
-              </Button>
+            phase.slow || p.pollingStopped ? (
+              <>
+                <Button variant="secondary" size="sm" onClick={p.onShowProvisional}>
+                  <FileText size={15} aria-hidden /> Ver provisorio
+                </Button>
+                <RefreshButton {...p} />
+              </>
             ) : null
           }
         />
@@ -454,6 +491,7 @@ function PreviewArea(p: TicketSheetProps & { visible: boolean }) {
             <Button variant="secondary" size="sm" onClick={p.onPrintProvisional}>
               <Printer size={15} aria-hidden /> Imprimir provisorio
             </Button>
+            {!failed && <RefreshButton {...p} />}
             {p.fiscalDetail && (
               <Button variant="ghost" size="sm" onClick={() => p.onFiscalDetail(!p.fiscalDetailOpen)}>
                 {p.fiscalDetailOpen ? "Ocultar detalle" : "Ver detalle"}
@@ -465,6 +503,16 @@ function PreviewArea(p: TicketSheetProps & { visible: boolean }) {
       {p.fiscalDetailOpen && p.fiscalDetail && <div className="w-full max-w-md">{p.fiscalDetail}</div>}
       <PaperSkeleton muted />
     </div>
+  );
+}
+
+/** FIS-002: después de 2 min sin CAE se deja de consultar solo. */
+function RefreshButton(p: TicketSheetProps) {
+  if (!p.pollingStopped || !p.onRefreshFiscal) return null;
+  return (
+    <Button variant="ghost" size="sm" onClick={p.onRefreshFiscal} loading={p.refreshBusy}>
+      <RefreshCw size={15} aria-hidden /> Actualizar estado
+    </Button>
   );
 }
 

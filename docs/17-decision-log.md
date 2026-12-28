@@ -8782,3 +8782,43 @@ La numeración se concilia con ARCA sólo al emitir (`worker.ts`, pasos 3 y 4). 
 ### Rollback
 
 Restaurar `arca_any_due()` con el cuerpo de `20261101100100_arca_facturacion.sql` y `drop function public.arca_series_check_record(uuid, text, integer, integer, bigint, text); drop function public.arca_series_to_check(integer); drop table public.arca_series_checks;`. La Edge sin la tabla sólo loguea el error del chequeo y sigue con la cola.
+
+---
+
+## ADR-244: Reenvío automático del comprobante con CAE por email (FIS-003)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205140000_fis003_cae_email_resend.sql` · **Base:** ADR-072 (cola fiscal), ADR-232 (FIS-002, ticket provisorio y "Reimprimir con CAE"), ADR-156 (complemento de email NinjaSoft)
+
+### Contexto
+
+Si el cajero manda el comprobante por email (`send_receipt_email`) antes de que ARCA autorice la factura, al cliente le llega un ticket provisorio, sin CAE. FIS-002 resolvió la reimpresión en el local, pero el cliente no se enteraba del CAE. `arca_apply_result` aprueba el documento y no había ningún disparo al aprobar.
+
+### Decisión
+
+1. **Flag operativo `arca_settings.email_on_cae`** (boolean, default `false`): FLAG-OPERATIVO del dueño, sin feature de plan (decisión por defecto de la tarjeta). Se guarda con `arca_settings_save` (cuerpo de prod + la clave, auditada) y se prende en Configuración → Facturación electrónica → Ajustes.
+2. **`arca_cae_email_enqueue(p_doc)`**, SECURITY DEFINER, sólo `service_role`. Encola (`system_emails` kind `receipt`, status `pending`) sólo si:
+   - el documento es una factura de venta aprobada con CAE (no CAEA);
+   - es de **producción**: un CAE de homologación no es una factura real y nunca va al cliente;
+   - el flag está prendido;
+   - la venta tiene `receipt_email_to` válido y `receipt_emailed_at` **anterior** a `approved_at` (lo que recibió era provisorio).
+   Idempotencia `cae:{doc_id}`: evento `fiscal_document_events` (`email_cae` / `encolado`, `error_code = cae:{doc}`) con índice único parcial por documento + advisory lock. Aprobar o recuperar el mismo documento otra vez no deja otro email. Si no corresponde devuelve `{ queued:false, reason }`.
+3. **Worker:** `processDocument` llama a `deps.afterApproved` (sólo `origin = sale`) después de `arca_apply_result` aprobado, también en una recuperación. En `arca_wsfe` eso es `resendOnCae` (`_shared/arca/caeEmail.ts`, puro e inyectable): encola, arma el email y lo manda con el proveedor del negocio (`sendTenantEmail`: SMTP, Resend o el complemento NinjaSoft con su cupo). Cierra con `system_emails` `sent`/`failed`, evento `email_cae` `enviado`/`fallido` y `audit_logs` `receipt_cae_emailed` / `receipt_cae_email_failed`. Nunca lanza: el email jamás afecta la factura.
+4. **Contenido:** sin adjunto. El PDF se arma en el navegador (`send_receipt_email` lo recibe en base64) y el worker no lo tiene. El email lleva tipo y número, fecha, total, CAE, vencimiento del CAE y el botón "Verificar en ARCA" (`qr_url`, sólo si es https de `afip.gob.ar` / `arca.gob.ar`). Todo escapado.
+5. El monitor no muestra los eventos `email_*` como "Errores recientes de ARCA".
+
+**Alternativas descartadas.**
+- (a) Trigger en `fiscal_documents` que encole: mandar el email igual necesita la Edge (credenciales del negocio) y un trigger no puede enviar. La cola + envío en el worker es un solo lugar.
+- (b) Despachar por `process_pending_emails`: ese despachador manda con los proveedores de la plataforma (kind `system`), no con el email del negocio.
+
+### Riesgos y seguimiento
+
+- **Adjuntar el PDF con CAE:** necesita generar el PDF en el servidor (o la cola con adjuntos de FIS-052 + un render server-side). Queda de seguimiento.
+- **Reintento de un envío fallido:** hoy queda `failed` con su evento y no se reintenta (la idempotencia lo bloquea). Un barrido de los `email_cae` `fallido` es el próximo paso si hace falta.
+- **Carreras sin barrido:** (i) `send_receipt_email` graba `receipt_emailed_at` después del SMTP: si el CAE llega mientras se manda el provisorio, el reenvío no sale; (ii) si la Edge muere entre `arca_apply_result` y el encolado, o entre el encolado y el cierre (email `pending` para siempre), nadie lo retoma. El seguimiento es un barrido de aprobados con CAE sin evento `email_cae` y de `receipt` `pending` viejos, bajo la misma idempotencia.
+- La venta anulada (`voided_at`) no recibe el reenvío; la dirección tiene que ser una sola (sin `,;<>"`).
+- **CAEA:** un comprobante emitido en contingencia no dispara el reenvío (no pasa por `arca_apply_result`).
+- El envío corre dentro del presupuesto del cron de `arca_wsfe` (hasta 25 s por email ante un SMTP colgado). En `emitir_venta` casi nunca aplica: la venta recién hecha todavía no tiene email.
+
+### Rollback
+
+`drop function public.arca_cae_email_enqueue(uuid); drop index if exists public.fiscal_document_events_cae_email_uq;` recrear `arca_settings_save` desde `20261101100100_arca_facturacion.sql` y `alter table public.arca_settings drop column email_on_cae;`. La Edge anterior no usa nada de esto.

@@ -4352,6 +4352,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "arca_cae_email_enqueue(p_doc uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "arca_caea_checked(p_tenant uuid, p_next timestamp with time zone, p_message text)"
     },
     {

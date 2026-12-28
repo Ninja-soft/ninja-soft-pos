@@ -107,7 +107,7 @@ values ('cron', 'ok', '2030-01-11 18:00+00');
 ${sig("s10", "'2030-01-14 13:00+00'")}
 ${sig("s11", "'2030-01-14 21:00+00'")}
 -- Job pausado a propósito: sin señal.
-update cron.job set active = false where jobname = 'platform-fx-sync';
+select cron.alter_job((select jobid from cron.job where jobname = 'platform-fx-sync'), active := false);
 ${sig("s12", "'2030-01-14 21:00+00'")}
 rollback;`);
     expect(r.s0).toBe("norun:platform-fx-sync:high,norun:platform-mp-reconcile:high");
@@ -127,7 +127,7 @@ rollback;`);
 
   it("el recolector abre el incidente, no lo duplica y lo resuelve con una corrida sana", () => {
     const r = run(`${PRELUDE}
-update cron.job set active = false where jobname = 'platform-fx-sync';
+select cron.alter_job((select jobid from cron.job where jobname = 'platform-fx-sync'), active := false);
 ${recon("cron", "degraded", "now() - interval '1 minute'", "'El access token de Mercado Pago no es válido o venció. ana@x.com'")}
 select 'p1=' || (public.ops_collect_incidents() ->> 'platform_runs');
 select public.ops_collect_incidents();

@@ -5,7 +5,8 @@ import { appears } from "./support/app";
 // Flujo 8 · Asistente IA: la burbuja abre el panel y el historial renderiza.
 // No gasta cuota: sólo manda un mensaje con E2E_AI=1.
 
-test.describe("asistente IA", () => {
+// @external (OPS-18): depende del servicio de IA real; `e2e-full` lo excluye con --grep-invert.
+test.describe("@external asistente IA", () => {
   requireSession();
 
   test("burbuja, panel e historial", async ({ page }) => {

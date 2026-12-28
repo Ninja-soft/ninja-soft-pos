@@ -150,6 +150,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # OPS-17 (ADR-221): tenant QA local (supabase/seed-e2e.sql) + sesión E2E
+      # del owner QA, exportada a $GITHUB_ENV; después se valida que el
+      # global-setup de Playwright la inyecta y que el tenant tiene lo que
+      # piden los specs. Base de OPS-18 (job e2e-full). Va al final para no
+      # sumar datos antes de la suite RLS ni del barrido.
+      - name: Tenant QA local y sesión E2E
+        run: node scripts/e2e-local-setup.mjs
+
+      - name: Verificar sesión E2E y tenant QA
+        run: |
+          eval "$(supabase status -o env | sed 's/^/export /')"
+          export SUPABASE_TEST_SERVICE_KEY="$SERVICE_ROLE_KEY"
+          export E2E_REQUIRE_LOCAL_SESSION=1
+          pnpm exec vitest run tests/integration/e2e-local-session.test.ts
+
   # Smoke E2E (OPS-15): build de producción + Playwright en "modo smoke" (sin
   # sesión: páginas públicas, /rest/v1 respondido vacío desde el navegador,
   # falla ante errores de consola). No requerido hasta OPS-04.
@@ -220,5 +235,134 @@ jobs:
           path: |
             playwright-report/
             test-results/
+            next-start.log
+          retention-days: 7
+
+  # ¿El PR toca algo que puede romper el E2E completo? (OPS-18, decisión por
+  # defecto de la tarjeta: e2e-full casi duplica el tiempo de CI). En push
+  # siempre corre.
+  e2e-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.diff.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Archivos que afectan al E2E
+        id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          if printf '%s\n' "$files" | grep -qE '^(app|components|modules|lib|hooks|types|supabase|tests/e2e)/|^scripts/(e2e-|seed-demo|db/)|^(middleware\.ts|next\.config\.mjs|playwright\.config\.ts|package\.json|pnpm-lock\.yaml|\.github/workflows/ci\.yml)$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "e2e-full se saltea: el PR no toca app, componentes, módulos, lib, supabase ni el suite."
+          fi
+
+  # Suite E2E completa con sesión (OPS-18, ADR-226) contra un Supabase local:
+  # tenant QA local (seed-e2e.sql) + sesión del owner QA (OPS-17). Las Edge
+  # Functions no se sirven: los specs las mockean (tests/e2e/support/mocks.ts).
+  # Se excluyen los specs que necesitan un servicio externo real (@external:
+  # asistente IA) o un service worker (@pwa). Falla en rojo (sin
+  # continue-on-error) pero todavía no es check requerido (OPS-04).
+  e2e-full:
+    needs: e2e-changes
+    if: ${{ needs.e2e-changes.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_APP_URL: http://localhost:3005
+      APP_ENV: preview
+      BASE_URL: http://localhost:3005
+      # Specs que escriben datos y por eso sólo corren contra un stack local.
+      E2E_PEDIDOS: "1"
+      E2E_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 22+: los scripts de setup usan supabase-js (WebSocket nativo).
+          node-version: 22
+          cache: pnpm
+
+      # Misma versión fijada que `rls` (SEC-03).
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Start Supabase local (aplica migraciones)
+        run: supabase start
+
+      # OPS-58 / ADR-208: la base de CI nunca le pega a las Edge de producción.
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
+      # El build embebe la URL y la anon key del stack local (son públicas y
+      # fijas del CLI; igual se enmascaran).
+      - name: Claves públicas del stack local
+        run: |
+          eval "$(supabase status -o env | sed 's/^/export /')"
+          echo "::add-mask::$ANON_KEY"
+          echo "NEXT_PUBLIC_SUPABASE_URL=$API_URL" >> "$GITHUB_ENV"
+          echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=$ANON_KEY" >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: pnpm build
+
+      # Tenant QA local + sesión E2E (OPS-17), justo antes del suite: el access
+      # token local dura 1 h y el build no se lo come.
+      - name: Tenant QA local y sesión E2E
+        run: node scripts/e2e-local-setup.mjs
+
+      - name: Start app
+        run: |
+          pnpm start -p 3005 > next-start.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3005/api/health > /dev/null; then
+              echo "app lista (${i}s)"; exit 0
+            fi
+            sleep 1
+          done
+          echo "la app no respondió /api/health en 60 s"; cat next-start.log; exit 1
+
+      # session-end.spec.ts (proyecto teardown) consume la sesión al final.
+      - name: E2E full
+        run: pnpm test:e2e --grep-invert "@external|@pwa"
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-e2e-full
+          path: |
+            playwright-report/
+            test-results/
+            !test-results/.e2e-auth/
             next-start.log
           retention-days: 7

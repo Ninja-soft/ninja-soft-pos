@@ -8,6 +8,14 @@ name: Drift prod/repo
 # encima de scripts/security-baseline.json). Si falla, abre o comenta un issue
 # con label `drift`.
 #
+# SEC-68 (ADR-239): el repo es PÚBLICO, así que logs, resumen e issue llevan
+# sólo OK/FAIL y la cantidad de hallazgos por código (`--summary`: "M3: 1,
+# A1: 2, ADV-security: 40"), nunca nombres de migraciones, Edge Functions,
+# lints ni objetos. Tampoco se sube el detalle como artefacto (los artefactos
+# de un repo público los baja cualquiera con cuenta). El detalle se mira
+# localmente: `node --env-file=.env.local scripts/deploy-check.mjs --remote
+# --advisors` (docs/13-deployment.md §6.1).
+#
 # Secrets (repo → Settings → Secrets and variables → Actions):
 #   SUPABASE_ACCESS_TOKEN  token personal de supabase.com/dashboard/account/tokens
 #   SUPABASE_PROJECT_REF   ref del proyecto de producción
@@ -54,7 +62,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: deploy-check --remote --advisors
+      - name: deploy-check --remote --advisors --summary
         id: check
         if: steps.secrets.outputs.skip == 'false'
         env:
@@ -62,22 +70,28 @@ jobs:
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
         run: |
           set +e
-          node scripts/deploy-check.mjs --remote --advisors > raw.txt 2>&1
+          # SEC-68: sólo la línea de --summary (códigos y conteos). Nada de
+          # detalle en el log, el resumen ni el issue: el repo es público.
+          node scripts/deploy-check.mjs --remote --advisors --summary > summary.txt 2> summary-err.txt
           code=$?
           set -e
-          # El reporte no lleva secretos; por las dudas se tapa el ref (va a un issue, donde no hay máscara).
-          sed "s/${SUPABASE_PROJECT_REF}/<ref>/g" raw.txt > drift-report.txt
-          rm -f raw.txt
-          cat drift-report.txt
+          # Defensa extra: sólo se publica una línea con la forma exacta del
+          # resumen; cualquier otra cosa (stack, warning de Node) se descarta.
+          re='^deploy-check: (OK|FAIL|ERROR) · [A-Za-z0-9 :·,?_()/-]*$'
+          line=$(grep -E "$re" summary.txt summary-err.txt -h | head -n 1 | cut -c1-300 || true)
+          rm -f summary.txt summary-err.txt
+          if [ -z "$line" ]; then
+            line="deploy-check: ERROR · salida inesperada (correr localmente)"
+          fi
+          echo "$line"
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "line=$line" >> "$GITHUB_OUTPUT"
           {
             echo "## Drift prod/repo"
             echo ""
-            echo "Salida de \`deploy-check --remote --advisors\` (código $code):"
+            echo "\`$line\` (código $code)"
             echo ""
-            echo '```'
-            cat drift-report.txt
-            echo '```'
+            echo "Sólo códigos y conteos (repo público, SEC-68). Detalle: correr localmente \`node --env-file=.env.local scripts/deploy-check.mjs --remote --advisors\` (docs/13-deployment.md §6.1)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Abrir o actualizar issue `drift`
@@ -86,24 +100,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CODE: ${{ steps.check.outputs.code }}
+          LINE: ${{ steps.check.outputs.line }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "$CODE" = "1" ]; then
-            what="El chequeo encontró errores de drift (M3, R1, R2 o advisors A1/A2)."
+            what="El chequeo encontró errores de drift."
           else
             what="El chequeo no pudo completarse (código $CODE): revisar la Management API o los secrets."
           fi
           {
             echo "$what"
             echo ""
+            echo "- Resultado: \`$LINE\`"
             echo "- Corrida: $RUN_URL"
             echo "- Fecha (UTC): $(date -u +'%Y-%m-%d %H:%M')"
             echo "- Commit: \`${GITHUB_SHA::8}\`"
             echo ""
-            echo '```'
-            head -c 60000 drift-report.txt
-            echo '```'
-            echo ""
+            echo "El detalle no se publica (repo público, SEC-68 · ADR-239). Para verlo, correr localmente"
+            echo "\`node --env-file=.env.local scripts/deploy-check.mjs --remote --advisors\`."
             echo "Cómo leerlo y qué hacer: docs/13-deployment.md §6.1 y §11."
           } > issue-body.md
           gh label create drift --color B60205 --description "Drift prod/repo (drift.yml)" 2>/dev/null || true
@@ -119,5 +133,5 @@ jobs:
         env:
           CODE: ${{ steps.check.outputs.code }}
         run: |
-          echo "::error title=Drift prod/repo::deploy-check salió con $CODE; ver el resumen y el issue con label drift."
+          echo "::error title=Drift prod/repo::deploy-check salió con $CODE; detalle: correr deploy-check --remote --advisors localmente (docs/13-deployment.md §6.1)."
           exit 1

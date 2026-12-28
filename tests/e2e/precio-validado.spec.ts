@@ -2,7 +2,7 @@ import { test, expect, requireSession } from "./support/fixtures";
 import { AUTH_STATE_PATH, RUN_PREFIX } from "./support/env";
 import {
   addToCart,
-  appears,
+  clearCart,
   closeDialogs,
   createSimpleProduct,
   deleteProduct,
@@ -70,11 +70,7 @@ test.describe("precio validado", () => {
 
     await gotoClean(page, "/pos");
     await ensureShiftOpen(page);
-    const clear = page.getByRole("button", { name: "Vaciar carrito" });
-    if (await appears(clear, 2_000)) {
-      await clear.click();
-      await page.getByRole("button", { name: "Vaciar", exact: true }).click();
-    }
+    await clearCart(page);
     await addToCart(page, PRODUCT);
     const sheet = await openCheckout(page);
     await sheet.getByRole("button", { name: /^Efectivo/ }).first().click();
@@ -98,8 +94,7 @@ test.describe("precio validado", () => {
     await closeDialogs(page);
     await expect(sheet).toHaveCount(0);
     await expect(page.getByText(/\$\s?1\.(350|250)/).first()).toBeVisible();
-    await page.getByRole("button", { name: "Vaciar carrito" }).click();
-    await page.getByRole("button", { name: "Vaciar", exact: true }).click();
+    await clearCart(page);
     await expect(page.getByText("El carrito está vacío").first()).toBeVisible();
   });
 });

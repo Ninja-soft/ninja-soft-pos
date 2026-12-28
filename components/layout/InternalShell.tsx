@@ -26,6 +26,7 @@ import {
   Moon,
   ScrollText,
   ShieldCheck,
+  Siren,
   Sparkles,
   Store,
   Sun,
@@ -82,6 +83,8 @@ const NAV = [
   { href: "/internal/addons", label: "Complementos", icon: Sparkles },
   { href: "/internal/catalogos", label: "Catálogos", icon: Boxes },
   { href: "/internal/webhooks", label: "Webhooks", icon: Webhook },
+  // Incidentes de operación y alertas por email (OPS-36 · ADR-230).
+  { href: "/internal/ops", label: "Incidentes", icon: Siren },
   { href: "/internal/arca", label: "ARCA", icon: FileCheck2 },
   // Runbooks de soporte (F16 · H85, ADR-091).
   { href: "/internal/runbooks", label: "Runbooks", icon: BookOpenCheck },

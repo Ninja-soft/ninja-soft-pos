@@ -169,6 +169,45 @@ Las ventas, la anulación, la devolución, la apertura y el cierre pasan por las
 
 `tests/integration/seed-demo.test.ts` (job `rls` de CI) lo corre dos veces y verifica los conteos, que la segunda corrida no cambia nada, el login de los cuatro usuarios, que el Z del turno cuadra con los movimientos de caja y que `audit_chain_verify` del negocio da ok. El guardarraíl de URL tiene test unitario (`tests/unit/seedDemoGuard.test.ts`).
 
+### Tenant QA local y sesión E2E (OPS-17, ADR-221)
+
+Para correr el suite Playwright con sesión (`tests/e2e`) contra el Supabase **local** en vez del tenant QA de producción:
+
+```bash
+pnpm db:start            # o supabase start (CI)
+pnpm e2e:local           # node scripts/e2e-local-setup.mjs
+source "${TMPDIR:-/tmp}/ninjapos-e2e-local.env"     # PowerShell: . "$env:TEMP\ninjapos-e2e-local.ps1"
+pnpm build && pnpm start -p 3005   # con NEXT_PUBLIC_SUPABASE_URL/ANON_KEY del .env (los exporta el script)
+pnpm test:e2e
+```
+
+`scripts/e2e-local-setup.mjs` lee las claves de `supabase status -o env` (o `API_URL` / `ANON_KEY` / `SERVICE_ROLE_KEY` / `DB_URL` del ambiente), aplica `supabase/seed-e2e.sql` con el mismo aplicador del seed demo (`runSeed` de `scripts/seed-demo.mjs`), corre `scripts/e2e-session.mjs` (magic link admin + verify) con el owner QA y exporta `E2E_ACCESS_TOKEN`, `E2E_REFRESH_TOKEN`, `E2E_SUPABASE_REF` (`127`), `E2E_QA_TENANT_ID`, `E2E_CUSTOMER_NAME`, `NEXT_PUBLIC_SUPABASE_URL` y `NEXT_PUBLIC_SUPABASE_ANON_KEY` a `$GITHUB_ENV` (CI, con los tokens enmascarados) o a `ninjapos-e2e-local.env` / `.ps1` en el temporal del SO. **Guardarraíl:** aborta si la API o la base no son `127.0.0.1` / `localhost`, y si el JWT no es del tenant QA local. No imprime tokens.
+
+`supabase/seed-e2e.sql` (UUIDs fijos con prefijo `e2e00000-`, idempotente) deja lo que pide `tests/e2e/README.md`, en un negocio aparte del demo (los specs crean y anulan datos):
+
+- Negocio **NinjaSoft QA local** (`ninjasoft-qa-local`, id `e2e00000-0000-4000-8000-000000000001`) con `cuenta_corriente` otorgada como addon y, desde OPS-18, suscripción activa a un plan propio `qa_e2e_full` (`plans.tenant_id` = el tenant) con **todas** las features de `features` prendidas salvo `asistente_ia` y sin cupos: como el tenant QA de prod, que está en el plan más alto. Las matrices de los planes públicos se editan en el panel interno de prod, así que en una base local casi no tienen módulos.
+- Owner `qa-owner@e2e.ninjasoft.local` (password `E2e-ninja-1234!`, sólo local; el suite entra por magic link).
+- Sucursal "Casa central" con la **Caja QA** (turno cerrado: el suite lo abre).
+- 3 productos y el cliente **E2E Cliente QA** con límite de $100.000 y $9.000 de saldo (venta a cuenta con `create_sale`, como el owner).
+- **Catálogo QA local** de Tiendita, de regalo, con 6 productos con EAN válido cargados por `catalog_sync_upsert_products`.
+
+Las Edge Functions no se sirven: los specs las mockean con `support/mocks.ts` (`guardEdgeFunctions`). La sesión se consume (el teardown `session-end.spec.ts` la revoca): `pnpm e2e:local` otra vez antes de cada corrida completa.
+
+En CI, el job `rls` corre el script después de la suite RLS y `tests/integration/e2e-local-session.test.ts` (con `E2E_REQUIRE_LOCAL_SESSION=1`, sin sesión falla en vez de saltarse): el global-setup de Playwright imprime "sesión inyectada" con cookies `sb-127-auth-token`, Auth acepta el token del owner QA, el tenant tiene las dos features, la caja, el cliente con saldo y el catálogo con productos (`catalog_search`), y una segunda corrida del seed no cambia los conteos. Guardarraíl con test unitario (`tests/unit/e2eLocalSetupGuard.test.ts`). El job que levanta la app y corre los specs es `e2e-full` (abajo).
+
+### Job `e2e-full` (OPS-18, ADR-226)
+
+Suite Playwright completo con sesión contra el Supabase local, en `.github/workflows/ci.yml`, en paralelo a `rls`:
+
+1. `supabase start` → `node scripts/db/unschedule-prod-crons.mjs` (ADR-208: la base de CI nunca llama a las Edge de prod).
+2. `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` del stack local a `$GITHUB_ENV` → `pnpm build`.
+3. `node scripts/e2e-local-setup.mjs` justo antes del suite (el access token local dura 1 h; el build no se lo come).
+4. `pnpm start -p 3005` → `pnpm test:e2e --grep-invert "@external|@pwa"` con `E2E_PEDIDOS=1` y `E2E_OFFLINE=1`. `session-end.spec.ts` (proyecto teardown) consume la sesión al final.
+
+Excluidos por tag: `asistente.spec.ts` (`@external`, IA real) y `pwa-offline.spec.ts` (`@pwa`, service worker). Las Edge Functions no se sirven: los specs que las tocan usan `guardEdgeFunctions` (`support/mocks.ts`). Timeout 30 min; si falla sube el reporte, las trazas (sin el `storageState` con la sesión) y el log de `next start`.
+
+**Cuándo corre:** el job `e2e-changes` lo saltea en un PR que no toca `app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`, `supabase/`, `tests/e2e/`, `scripts/e2e-*` / `seed-demo` / `db/`, `middleware.ts`, `next.config.mjs`, `playwright.config.ts`, `package.json`, `pnpm-lock.yaml` ni `ci.yml` (decisión por defecto de la tarjeta: casi duplica el tiempo de CI). En push siempre corre. **No es check requerido todavía** (OPS-04): falla en rojo, sin `continue-on-error`.
+
 ## 8. CI
 
 GitHub Actions corre en cada PR:

@@ -51,6 +51,35 @@ specs con sesión se saltean. Si falla sube `playwright-report/`, `test-results/
 y el log de `next start` como artifact. Todavía no es check requerido (OPS-04).
 Ojo: cualquier `console.error` o excepción en una página pública lo hace fallar.
 
+## CI completo (`e2e-full`, OPS-18)
+
+El job `e2e-full` corre el suite **con sesión** contra un Supabase local en
+cada PR que toca `app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`,
+`supabase/`, `tests/e2e/`, los scripts de seed/e2e, `middleware.ts`,
+`next.config.mjs`, `playwright.config.ts`, `package.json`, el lockfile o
+`ci.yml` (job `e2e-changes`; en push a `main` siempre):
+
+1. `supabase start` + `scripts/db/unschedule-prod-crons.mjs` (la base de CI
+   nunca le pega a las Edge de prod, ADR-208);
+2. `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` del stack local a `$GITHUB_ENV` y
+   `pnpm build`;
+3. `node scripts/e2e-local-setup.mjs` (tenant QA local + sesión, OPS-17) justo
+   antes del suite: el access token local dura 1 h;
+4. `pnpm start -p 3005` y `pnpm test:e2e --grep-invert "@external|@pwa"`, con
+   `E2E_PEDIDOS=1` y `E2E_OFFLINE=1` (specs que escriben datos y sólo corren
+   contra un stack local).
+
+Se excluyen por tag `asistente.spec.ts` (`@external`: servicio de IA real) y
+`pwa-offline.spec.ts` (`@pwa`: service worker). `session-end.spec.ts` (teardown)
+consume la sesión al final. Falla en rojo, pero todavía no es check requerido
+(OPS-04). Si falla sube `playwright-report/`, `test-results/` (sin
+`.e2e-auth/`) y el log de `next start` como artifact `playwright-report-e2e-full`.
+
+El tenant QA local está suscripto a un plan propio `qa_e2e_full` con todas las
+features de la tabla `features` prendidas (salvo `asistente_ia`) y sin cupos,
+como el tenant QA de prod que está en el plan más alto: si una función nueva
+entra a `features`, el suite la ve sin tocar el seed.
+
 ## Tenant QA
 
 Los flujos **crean y anulan datos reales** en el tenant de la sesión, por eso
@@ -92,6 +121,16 @@ refresca; las cookies rotadas se persisten entre tests (corren en serie,
 teardown) prueba el corte por inactividad, y el middleware hace `signOut()`.
 Hay que regenerar los tokens antes de cada corrida completa. Para correr un spec
 suelto sin cerrar la sesión: `--no-deps`.
+
+## Contra Supabase local (OPS-17)
+
+Sin tocar producción: `pnpm db:start` + `pnpm e2e:local` (`scripts/e2e-local-setup.mjs`)
+crean el tenant **NinjaSoft QA local** (`supabase/seed-e2e.sql`: owner
+`qa-owner@e2e.ninjasoft.local`, Caja QA, `E2E Cliente QA` con saldo, catálogo de
+Tiendita de regalo) y dejan la sesión en `ninjapos-e2e-local.env` / `.ps1` del
+temporal del SO, junto con `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` locales para
+el build. Aborta si la API o la base no son `127.0.0.1` / `localhost`. Detalle
+en `docs/12-testing.md` §7.
 
 ## Datos y limpieza
 

@@ -1,0 +1,35 @@
+{
+  "description": "Web Checkout (URL única del Portal, sin ?intent): el payment_intent_id del cuerpo elige qué intent re-consultar en GET /payment-intent/{id}.",
+  "intent": {
+    "id": "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d",
+    "amount": 12500,
+    "preference_id": "pi_8Hc3Lm0Q"
+  },
+  "request": {
+    "method": "POST",
+    "query": "",
+    "body": {
+      "payment_intent_id": "pi_8Hc3Lm0Q",
+      "status": "paid"
+    }
+  },
+  "getnetResponse": {
+    "payment_intent_id": "pi_8Hc3Lm0Q",
+    "status": "paid",
+    "payment": {
+      "amount": 1250000,
+      "currency": "ARS"
+    },
+    "records": [
+      {
+        "payment": {
+          "amount": 1250000,
+          "result": {
+            "status": "APPROVED",
+            "payment_id": "pay_55e1"
+          }
+        }
+      }
+    ]
+  }
+}

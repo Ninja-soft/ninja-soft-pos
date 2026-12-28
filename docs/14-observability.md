@@ -157,9 +157,13 @@ A partir de Fase 2, dashboard con:
 - Bundle size aumentó > 10%.
 
 ### 6.4 Canales
-- Críticas: Slack `#alerts-critical` + email + (Fase 3) PagerDuty.
-- Altas: Slack `#alerts`.
-- Medias: ticket en GitHub.
+
+El canal es **email al staff interno** (OPS-36, ADR-230), sobre los incidentes de `ops_incidents` (§9.4). Sin Slack ni PagerDuty por ahora (ADR-070).
+
+- **Críticas:** email apenas el recolector las ve (job `ops-alerts`, cada 5 min), una por clave como mucho cada hora; con más de 3 a la vez, un solo resumen.
+- **Altas:** resumen diario por email a las 9:00 (Argentina) de las abiertas sin reconocer.
+- **Medias / bajas:** sólo en `/internal/ops`.
+- Las de §6.1–6.3 que todavía no tienen señal en `ops_incidents` (latencia, error rate, rechazos de AFIP) siguen siendo objetivo.
 
 ## 7. Trazabilidad de un request
 
@@ -229,6 +233,48 @@ Para investigar un incidente:
 - [ ] Ventas offline trabadas (Ventas sin conexión) y cobros en espera vencidos del negocio piloto.
 
 **Después de cada deploy:** [`13-deployment.md`](./13-deployment.md) §11.2.
+
+### 9.3 Historial de pg_cron (`cron.job_run_details`, OPS-33, ADR-228)
+
+pg_cron guarda una fila por corrida (~530 por hora, ~12.500 por día) y no la purga. El job `cron-history-retention` llama a `public.cron_history_purge()` cada 5 min de 05:03 a 08:58 UTC (02 a 06 h de Argentina) y conserva **14 días**:
+
+- Cada llamada borra a lo sumo **5000** corridas, las de `runid` más bajo que arrancaron antes del corte, por rango de `runid` (índice pkey; la tabla no tiene índice por fecha y nunca se recorre entera). Si la más vieja ya está dentro de la retención, sale con una sola lectura de índice.
+- Capacidad: 48 llamadas por noche, hasta 240k filas. El backlog inicial de prod (~785k filas de más de 14 días, desde 2026-06-08) se vacía solo en unas 4 noches; después cada noche borra ~12.500 en 3 llamadas.
+- Purga a mano, si hiciera falta: `select public.cron_history_purge(interval '14 days', 5000);` (service_role), de a una llamada y de noche. La función acepta hasta 50.000 por llamada, pero más de 5000 en una transacción vuelve a concentrar IO y WAL (`statement_timeout` 30 s).
+- El espacio liberado lo reutiliza Postgres (autovacuum); el archivo no se achica. Un `VACUUM FULL` / `pg_repack` para devolver los ~1,2 GB al disco es una decisión aparte (bloquea la tabla y escribe la tabla entera).
+- `ops_health_summary()` (OPS-32) mira las últimas 5000 corridas por `runid`: con 14 días (~175k) siempre están.
+
+Chequeo: `select runid, start_time from cron.job_run_details order by runid limit 1;` tiene que dar menos de 15 días cuando termine el backlog.
+
+### 9.4 Incidentes de operación (`ops_incidents`, OPS-35, ADR-229)
+
+Una fila por incidente **abierto** por `(source, key)`: el primer evento lo abre, los siguientes suben `count` y `last_seen`, y se resuelve solo (`resolved_at`) cuando la señal desaparece. Una recurrencia después de resuelto abre otro (`first_seen` nuevo). `sample` (≤ 500) pasa siempre por `ops_redact()`: sin emails, JWT, tokens, CUIT ni DNI.
+
+| `source` / `key` | Señal | Severidad | Se resuelve |
+|---|---|---|---|
+| `cron` / `<jobname>` | corridas `failed` nuevas | high; critical con 3+ en una pasada | corrida `succeeded` posterior, o 24 h sin fallos |
+| `cron` / `stale:<jobname>` | job activo de cada minuto sin corridas en 10 min | high | vuelve a correr |
+| `webhook` / `<provider>` | 3+ errores en `webhook_events` en la pasada | high; critical con 10+ | 30 min sin errores |
+| `arca` / `dead_letter` | comprobantes en dead-letter (`requiere_accion`) | high | cola en 0 |
+| `client_error` / `<kind>:digest:<d>` o `<kind>:<name>@<path>` | el mismo error del front 5 veces en 10 min (por instancia) | medium | 24 h sin repetirse |
+| `edge` / … | reservado para las Edges de cron (OPS-38, `withJobLog`) | | |
+
+- **Recolector:** job `ops-collector` (`1-56/5 * * * *`) → `public.ops_collect_incidents()`. Sólo lecturas por índice: las últimas 300 corridas de `cron.job_run_details` por `runid`, `webhook_events` por `created_at`, `fiscal_documents` por el índice parcial de dead-letter. `statement_timeout` 5 s y advisory lock. Devuelve un resumen (`crons_failed`, `crons_stale`, `webhook_errors`, `arca_dead_letter`, `resolved`).
+- **Escribir desde otro lado** (Edges, server): `select public.ops_incident_upsert(source, key, severity, sample, tenant, count, seen_at)` con service role. La severidad sólo sube; si sube, se borra el reconocimiento.
+- **Leer:** staff desde el panel interno (`internal_scope()`); en SQL, `select source, key, severity, count, first_seen, last_seen, sample from ops_incidents where resolved_at is null and deleted_at is null order by last_seen desc;`.
+- **Front:** `/api/client-error` llama al upsert con `SUPABASE_SERVICE_ROLE_KEY` (server-only; sin la env queda dormido), con un tope de 20 upserts por instancia cada 10 min. La clave usa el digest (si es alfanumérico) o el nombre + path sin ids (`:id`); la muestra no lleva el mensaje.
+- **Panel:** `/internal/ops` lista los incidentes (filtros por fuente, severidad y estado: abiertos, sin reconocer, todos de los últimos 7 días). "Reconocer" llama a `ops_incident_ack(id)` (staff no support desde el panel, `internal_scope()`; escribe `audit_logs` con `ops_incident_acknowledged`, tenant NULL) y deja de avisar. Si después escala de severidad, el reconocimiento se borra y vuelve a avisar.
+
+#### 9.4.1 Alertas por email (OPS-36, ADR-230)
+
+- **Job `ops-alerts`** (`2-57/5 * * * *`, un minuto después del recolector) → `public.ops_alerts_run()`. SQL puro: encola en `system_emails` (kind `system`) con `enqueue_system_email`; los manda `process_pending_emails` (job `dispatch-system-emails`, cada 5 min) con la cadena de proveedores de siempre. Advisory lock y `statement_timeout` 5 s.
+- **Qué avisa:** incidentes `critical` abiertos y sin reconocer de los que todavía no se avisó (`ops_incident_alerts` por `incident_id`): uno nuevo, uno reabierto (fila nueva) o uno que escaló de high a critical.
+- **Throttle:** como mucho un aviso por `(source, key)` cada **60 min** (un incidente que se resuelve y reabre en loop queda pendiente y avisa cuando pasa la hora). **Más de 3** en la misma pasada: un solo email `ops_incident_digest` con la lista (hasta 20 filas).
+- **Resumen diario:** entre las 9:00 y las 9:59 de Argentina, una vez por día, los `high` abiertos sin reconocer en un `ops_incident_digest`.
+- **Destinatarios:** los elegidos en `/internal/ops` → "Alertas por email" (`ops_alert_settings.recipient_user_ids`, hasta 20, sólo usuarios `is_internal`; guarda `ops_alert_settings_save` con auditoría `ops_alert_recipients_saved`). Si no queda ningún elegido vigente (dejó de ser staff o tiene ban), van a los `super_admin`. Nunca a un negocio. Sin destinatarios, el job sale con `skipped: no_recipients`.
+- **Plantillas:** `ops_incident_alert` y `ops_incident_digest` en `system_email_templates`, editables en `/internal/emails`. Las variables llegan escapadas (`_ops_html`); la muestra ya viene sin PII (`ops_redact`).
+- **Qué se avisó:** `select kind, source, key, recipients, created_at from ops_incident_alerts order by created_at desc limit 50;` (se purga a los 30 días), y en `system_emails` los asuntos `Incidente crítico: …` / `… incidentes críticos …` / `Resumen diario: …`.
+- **Prueba en prod:** `select public.ops_incident_upsert('edge', 'ops-test', 'critical', 'prueba OPS-36');` y esperar la pasada de `ops-alerts` (o `select public.ops_alerts_run();`): 1 email por destinatario en `system_emails`; otra pasada a los 10 min no encola otro. Después, reconocerlo en `/internal/ops`.
 
 ## 10. Performance budgets
 

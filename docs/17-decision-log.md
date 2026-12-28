@@ -8082,3 +8082,367 @@ Job `rls` de CI (sin Docker local, OPS-42) con la matriz completa; demostración
 ### Rollback
 
 `drop function public.ops_health_summary()` y los dos índices en una migración nueva; sin `HEALTH_OPS_TOKEN` el bloque ya no se activa.
+
+## ADR-221: Tenant QA local y sesión E2E contra Supabase local (OPS-17)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-218 (seed demo, OPS-16), OPS-15 (smoke e2e en CI), `tests/e2e/README.md` (tenant QA)
+
+### Contexto
+
+Los specs de Playwright con sesión sólo corrían a mano contra producción con el tenant QA. Para llevarlos a CI (OPS-18) hace falta un tenant QA reproducible en el Supabase local y una sesión válida que `tests/e2e/global-setup.ts` acepte (`E2E_QA_TENANT_ID` igual al `current_tenant_id` del JWT). Esta máquina no tiene Docker (OPS-42): lo valida el job `rls` de CI.
+
+### Decisión
+
+1. **Seed aparte, `supabase/seed-e2e.sql`**, en vez de una sección del demo: los specs crean, anulan y dan de baja datos, y el demo tiene conteos fijos que verifica `seed-demo.test.ts`. Mismo patrón que ADR-218 (UUIDs fijos con prefijo `e2e00000-`, `insert … where not exists`, base como `service_role`, operaciones por RPC como el owner) y mismo aplicador (`runSeed` de `scripts/seed-demo.mjs`, que ahora acepta archivo y marcador).
+2. **Contenido = lo que pide el README de e2e**: negocio "NinjaSoft QA local", owner único, `cuenta_corriente` como addon otorgado (sin suscripción), `medidas_bultos` por ser BASE, una sucursal con la "Caja QA", 3 productos, "E2E Cliente QA" con límite y saldo (venta a cuenta con `create_sale` en un turno que se cierra contando lo esperado: la caja queda cerrada y el suite la abre) y un catálogo de Tiendita de regalo con 6 productos cargados por `catalog_sync_upsert_products` (el camino real del sync a `catalog_items` / `catalog_offers`).
+3. **`scripts/e2e-local-setup.mjs`** (`pnpm e2e:local`) toma las claves de `supabase status -o env`, aplica el seed, reusa `scripts/e2e-session.mjs` (magic link admin + verify) y exporta `E2E_*` y `NEXT_PUBLIC_SUPABASE_URL` / `ANON_KEY` locales (los necesita el build de OPS-18) a `$GITHUB_ENV`, con `::add-mask::` para los tokens, o a un `.env` / `.ps1` en el temporal del SO.
+4. **Guardarraíl**: aborta si la API o la base no son `127.0.0.1` / `localhost` (mismo `isLocalUrl` que ADR-218, que rechaza query strings) y si el JWT no es del tenant QA local; descarta `E2E_SUPABASE_REF` / tokens viejos del ambiente para no mezclar una sesión de prod.
+5. **Validación en CI sin levantar la app**: al final del job `rls`, `tests/integration/e2e-local-session.test.ts` llama al global-setup (debe imprimir "sesión inyectada" con cookies `sb-127-auth-token`), consulta como el owner sólo con el access token (no rota el refresh token) las features, la caja, el cliente con saldo y `catalog_search`, y corre el seed otra vez para probar idempotencia. Con `E2E_REQUIRE_LOCAL_SESSION=1` la falta de sesión es un error, no un skip.
+6. **Edge Functions sin servir**: los specs las mockean con `support/mocks.ts` (decisión por defecto de la tarjeta).
+
+**Alternativas descartadas.** Sección QA dentro de `seed-demo.sql`: menos archivos, pero el suite ensuciaría el negocio demo y rompería sus conteos. Generar la sesión con password (`grant_type=password`): más simple, pero se aparta del camino que ya usa el suite contra prod (magic link) y obliga a otra variable.
+
+### Riesgos residuales
+
+- El catálogo de Tiendita local es global (`catalog_stores` `E2EQA`): es visible sólo para el tenant QA y el staff interno, y sólo existe en bases locales.
+- Hasta OPS-18 nadie corre los specs con esta sesión en CI; diferencias de entorno (datos faltantes, Edges) aparecen recién ahí.
+
+### Rollback
+
+Borrar `supabase/seed-e2e.sql`, `scripts/e2e-local-setup.mjs`, el script `e2e:local`, los dos tests y los pasos del job `rls`. En una base local, `pnpm db:reset` borra el tenant.
+
+## ADR-222: Guard antes de buscar en `internal_staff_delete_bank_account` y una sola firma de `internal_save_plan` (SEC-66)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203150000_sec66_plan_overload_staff_order.sql` · **Base:** ADR-219 (matriz RPC × rol, OPS-27), ADR-121 (participación del staff)
+
+### Contexto
+
+La matriz de OPS-27 marcó dos RPC internas con `viewer: "datos"` / `owner: "datos"`:
+
+- `internal_save_plan` tenía dos sobrecargas: la de 9 argumentos (`20260608110000`, reescrita por `20260608420000_email_autosend`) y la de 12 (`20260608170000_save_plan_extended`). Llamada con 9 argumentos, PostgREST contesta PGRST203 (ambigua: los 3 extra de la de 12 tienen default). El front (`modules/internal/api.ts` → `savePlan`, usado por `PlanEditorModal`) manda siempre los 12; ninguna Edge Function, script ni test llama a la de 9. En prod existen las dos con grant a `authenticated`.
+- `internal_staff_delete_bank_account` buscaba la cuenta antes del guard: cualquiera con sesión distinguía `account_not_found` de `forbidden`, un oráculo de existencia de IDs. El cuerpo en prod es el de `20261116300000_staff_participacion` (md5 de `prosrc` = `390caebd49dd364bd53e7dee8684f0ee` en los dos).
+
+### Decisión
+
+1. `drop function if exists public.internal_save_plan(uuid, text, text, text, text, numeric, integer, jsonb, boolean)`. No es destructivo de datos: es una función sin llamadores.
+2. `internal_staff_delete_bank_account` reescrita con el mismo cuerpo, salvo el orden: primero `staff_is_owner() or exists (staff_my_member_ids())` → `forbidden`; después la búsqueda filtrada por `staff_is_owner() or member_id in (staff_my_member_ids())` → `account_not_found`. Una cuenta ajena y una inexistente contestan lo mismo. Baja lógica, reasignación de la predeterminada y `staff_audit` sin cambios.
+3. Se sacan las marcas de deuda de las dos del manifiesto (`tests/fixtures/rpcRoleManifest.ts`) y la firma de 9 de `grants.expected.json` y `types/database.ts`.
+
+**Alternativas descartadas.** Mantener `forbidden` para la cuenta ajena de otra persona del staff: sigue revelando que el ID existe. Dejar la sobrecarga de 9 con `revoke`: deja código muerto que diverge (ver riesgo).
+
+### Riesgos residuales
+
+- Cambia el error que ve una persona del staff al borrar una cuenta ajena (`forbidden` → `account_not_found`); el panel no ofrece borrar cuentas ajenas.
+- **Seguimiento:** `20260608420000_email_autosend` pasó el aviso de aumento de precio a la plantilla `price_increase` (`enqueue_system_email`) sólo en la firma de 9, que nadie llamaba; la de 12 (la que usa el editor) sigue con el `insert into system_emails` de HTML armado a mano. Esta migración no lo cambia (manda emails a negocios reales): queda como tarea aparte.
+- `internal_save_plan` usa `is_internal()` y no `internal_scope()` (sin cambios acá).
+
+### Rollback
+
+Migración nueva que recree la firma de 9 desde `20260608420000_email_autosend` (con su `revoke`/`grant`) y el cuerpo anterior de `internal_staff_delete_bank_account` desde `20261116300000_staff_participacion`.
+
+### Verificación
+
+Job `rls` de CI: `rpc-matriz-roles.test.ts` (las dos ya niegan por permiso y la firma de 9 ya no está) y `rls-staff-participacion.test.ts` (sin staff → `forbidden` para cuenta propia, ajena o inexistente; staff → misma respuesta para ajena e inexistente; la propia se borra con auditoría; `internal_save_plan` con 9 argumentos contesta `forbidden`, no PGRST203). `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+## ADR-223: `catalog-stats-refresh` sólo recalcula si el catálogo cambió (OPS-34)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Migración `20270203160000_ops34_catalog_stats_refresh_guard.sql` · **Base:** ADR-201 (OPS-57, incidente de Disk IO del 2026-12-26), ADR-220 (OPS-32), `20261115300000_catalogo_kpis_cache.sql`
+
+### Contexto
+
+El job `catalog-stats-refresh` (`*/30 * * * *`) llamaba a `catalog_dedupe_stats_compute()`, que recontaba todo el catálogo maestro con 8 subconsultas: 3 recorridos secuenciales de `catalog_items` (~800k filas, ~1 GB de heap, 131k páginas) y 5 de `catalog_offers` (~950k filas, ~250 MB). Cada corrida tardaba 51–66 s (prod, 2026-12-27) y leía unos 4 GB, 48 veces por día. Pero el catálogo sólo cambia cuando corre `catalog_sync` (semanal, viernes 09:00, o a mano): 47 de cada 48 corridas recontaban lo mismo, sobre la base que acababa de agotar su presupuesto de Disk IO (ADR-201). El único consumidor es el panel interno (`catalog_dedupe_stats()` → `modules/internal/catalogSync.ts` `parseDedupeStats` → `CatalogStoresSection`), que ya muestra `computed_at`.
+
+### Decisión
+
+1. **Guarda antes de contar.** El cron llama a `catalog_dedupe_stats_refresh()`, que sólo lee `pg_stat_user_tables` y `catalog_sync_runs`:
+   - sin caché → calcula;
+   - la suma de `n_tup_ins + n_tup_upd + n_tup_del` de `catalog_items`, `catalog_offers`, `catalog_stores` y `catalog_store_map` es igual a la guardada en `catalog_stats_cache.source_changes` (columna nueva) → no calcula (`skip_unchanged`);
+   - hay una corrida de `catalog_sync` con `status = 'running'` y el último cálculo tiene menos de 6 h → no calcula (`skip_sync_running`): no se suma IO a la sync, y la caché igual se refresca cada 6 h durante una corrida larga;
+   - si no → calcula.
+   La decisión vive en `catalog_stats_refresh_decision(...)`, pura e inmutable, para testearla sin depender de estadísticas ni de otras corridas.
+2. **Cálculo en 3 recorridos en vez de 8.** `catalog_dedupe_stats_compute()` saca los tres conteos de ítems de un solo agregado con `filter`, y los totales de ofertas de la suma del agregado por `store_key` (que ya se calculaba para la tabla de tiendas). Mismo JSON, mismos valores exactos. Guarda el contador de cambios leído *antes* de contar: lo que se escriba durante el cálculo vuelve a disparar el siguiente.
+3. **`catalog_dedupe_stats()` (la RPC del panel) no cambia**; la salida conserva todas sus claves. `catalog_dedupe_stats_compute()` sigue existiendo como cálculo forzado (tests, `service_role`).
+4. **El cron sigue cada 30 min**: con la guarda, una corrida sin cambios es un SELECT a `pg_stat` (milisegundos), y la caché queda al día ≤ 30 min después de que termina una sync. El job no hace http, así que no aplica la URL de `platform_secrets` (ADR-208).
+
+**Costo estimado.** Antes: ~4 GB de lecturas × 48/día ≈ 190 GB/día y ~48 min de CPU/día. Después: ~1,5 GB por cálculo, y cálculos sólo tras cada sync (y cada 6 h mientras una corre): en una semana normal 1–2 cálculos en vez de 336, más ≤ 4/día durante una sync larga. Reducción > 95 %.
+
+**Alternativas descartadas.** Estimaciones con `pg_class.reltuples`: baratas, pero el panel muestra números exactos por tienda (ofertas de la tienda / de vendedores / disponibles) que `reltuples` no da. Contadores mantenidos por triggers en `catalog_offers`: exactos y siempre al día, pero suman una escritura por fila a cada upsert de la sync (~1M filas), justo el IO que se quiere bajar, y obligan a reescribir las RPC de la sync. Disparar el cálculo desde `catalog_sync_finalize`: acopla la sync a una consulta de un minuto dentro de su transacción; la guarda por contador cubre lo mismo y cualquier otro escritor.
+
+### Riesgos residuales
+
+- Si una sync queda colgada en `running` (sin finalizar), la caché se refresca cada 6 h en vez de 30 min, sólo si hubo cambios.
+- Los contadores de `pg_stat` no son transaccionales (cuentan también filas de transacciones abortadas o updates sin cambio real): el error es recalcular de más, nunca dejar la caché vieja. Un `pg_stat_reset` o un reinicio con pérdida de estadísticas fuerza un recálculo.
+
+### Rollback
+
+Migración nueva que vuelva a programar el job con `select public.catalog_dedupe_stats_compute()`. Las funciones y la columna nuevas pueden quedar.
+
+## ADR-224: Webhooks de Getnet, Payway, Nave y Mobbex extraídos a handlers testeables (OPS-24)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · sin migración · Edges `getnet_webhook`, `payway_webhook`, `nave_webhook`, `mobbex_webhook` (sin cambio de comportamiento) · **Hito:** F8
+
+### Contexto
+
+OPS-24 pedía el patrón de OPS-23 (`_shared/mpWebhookHandlers.ts`: lógica fuera de `Deno.serve`, dependencias inyectadas, Edge como wrapper) para Getnet, Payway, Nave, MODO y Mobbex, con fixtures por proveedor y al menos 5 casos por proveedor (firma o autenticación inválida, aprobado idempotente, rechazado, monto distinto y error transitorio). Había tests de las funciones puras (`getnet*`, `nave*`, `payway*`, `mobbexSandbox`) pero ninguno del handler HTTP. MODO ya se había extraído en SEC-63 (`_shared/modoWebhookHandler.ts`, 16 casos en `tests/unit/modoWebhook.test.ts`).
+
+### Decisión
+
+1. **Un handler por proveedor en `_shared/`:** `getnetWebhookHandler.ts`, `paywayWebhookHandler.ts`, `naveWebhookHandler.ts` y `mobbexWebhookHandler.ts`, sin imports de URL ni `Deno.*`. La base, la credencial (`loadGetnetSlot` / `getnetAuth`, `loadProviderSecret`, `loadNaveConnection`), `intentSecretScope`, `fetch`, el reloj (Payway) y `console.error` llegan por `deps`. El puerto de la base (`WebhookDbPort`) y la página de retorno del navegador (idéntica en los tres que la usaban) viven en `_shared/webhookDbPort.ts`.
+2. **El límite por IP queda en el `index.ts`** (como en `mp_webhook` y `modo_webhook`), en el mismo punto del flujo que antes: sólo los POST (Getnet, Payway, Nave) o los POST con `?intent` (Mobbex) cuentan; los guardarraíles de código de SEC-30 / SEC-32 siguen leyendo el `index.ts`.
+3. **`checkHookToken` se sigue llamando en el handler** con una clave opcional `deps.hookSecret`: en la Edge no se pasa (la toma del entorno, igual que antes) y los tests usan una fija. `sec30HookTokens.test.ts` revisa el orden "token antes de re-consultar" en el handler de Getnet y Mobbex.
+4. **Nave usa las funciones reales de `_shared/nave_server.ts`** (`verifyAndApply`, `syncIntent`, `INTENT_COLS`, `channelOf`) inyectadas desde el wrapper: el handler no las importa porque `nave_server.ts` importa `createClient` desde esm.sh. El test las carga con `import()` dinámico y mockea ese módulo de esm.sh, así se prueban las transiciones condicionales y la auditoría reales.
+5. **MODO no se toca:** ya cumple con SEC-63 (re-consulta obligatoria, 503 si falla, 16 casos).
+6. **Sin redeploy inmediato** (decisión por defecto de OPS-23): las cuatro Edges se despliegan con la próxima tanda; el comportamiento no cambia.
+
+Los tests (`tests/unit/{getnet,payway,nave,mobbex}Webhook.test.ts`, fixtures en `tests/fixtures/webhooks/<proveedor>/`, utilidades en `tests/unit/webhookTestKit.ts`) fijan el contrato **actual**, incluidas sus diferencias entre proveedores: Getnet, Payway y Mobbex responden siempre 200 (un error de la API queda en Salud de webhooks y lo cubre el poll del POS); Nave responde 503 ante fallas transitorias. Payway y Nave no firman sus avisos (URL fija por cuenta, ADR-202): el caso "firma inválida" es un aviso forjado (pago de otra operación, host fuera de los de Nave, id inexistente).
+
+### Alternativas descartadas
+
+- **Mover el límite por IP al handler:** obligaba a reescribir los guardarraíles de código de SEC-30 / SEC-32 y no agrega nada testeable (el limitador tiene sus tests).
+- **Inyectar un `verifyAndApply` falso en Nave:** no probaría la idempotencia ni el monto, que viven en `nave_server.ts`.
+
+### Riesgos
+
+- Ninguno funcional si la revisión de equivalencia es correcta. Diferencias detectadas que ya existían y quedan documentadas por los tests, sin cambiar acá: Getnet y Payway no reintentan ante un 5xx del proveedor (200); Mobbex con la API caída deja el intent como estaba y responde 200.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm vitest run tests/unit/getnetWebhook.test.ts tests/unit/paywayWebhook.test.ts tests/unit/naveWebhook.test.ts tests/unit/mobbexWebhook.test.ts tests/unit/sec30HookTokens.test.ts tests/unit/sec32IpLimits.test.ts`, `deno check` de las 4 Edges, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node scripts/deploy-check.mjs`. Revisión independiente de equivalencia contra `origin/tanda/2026-12-28-3`.
+
+## ADR-225: Webhooks de Getnet, Payway y Mobbex responden 503 ante fallas transitorias (PAY-29)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · sin migración · **Hito:** F1.5 / PAY
+
+### Contexto
+
+Los tests de OPS-24 (ADR-224) fijaron que `getnet_webhook` y `payway_webhook` respondían 200 cuando la re-consulta al proveedor daba 5xx o la red fallaba, y que `mobbex_webhook` respondía 200 dejando el intent como estaba con la API de Mobbex caída. Con 200 el proveedor no reintenta: la acreditación dependía sólo del poll del POS (y del cliente esperando en el mostrador). `mp_webhook` / `mp_orders_webhook` (PAY-27, ADR-188) y `nave_webhook` ya responden 503 en ese caso. Decisión del PM: igualar a los tres.
+
+### Qué dicen los proveedores (verificado el 2026-12-27)
+
+| Proveedor | Reintento documentado | Fuente |
+|---|---|---|
+| Mobbex | "Por cada envío en caso de no ser recibido, se realizan hasta 3 intentos." `Status: 200` = entregado, `Status: 500` = no entregado; reenvío manual desde la consola. No documenta el intervalo. | [ayuda.mobbex.com/administra-tus-webhooks](https://ayuda.mobbex.com/administra-tus-webhooks); [mobbex.dev/webhooks](https://mobbex.dev/webhooks) no habla de reintentos. |
+| Getnet | Para la notificación de Web Checkout / `webhookUrl` de la API Geopagos no hay doc pública de reintentos. En los webhooks documentados de la plataforma: "If your endpoint returns any status code other than 204, Getnet considers the delivery failed and will retry the webhook" (contracargos) y la suscripción de la Checkout API reintenta hasta 5 veces y después cada hora hasta 72 h (`docs/payments/getnet-checkout-api.md`). Política finita. | [docs.globalgetnet.com · chargeback](https://docs.globalgetnet.com/en/products/business-operations/chargeback) |
+| Payway (Decidir) | Sin doc pública de reintentos de `notifications_url` (el portal de Payway no la expone y el SDK sólo la declara obligatoria). | [payway-ar/sdk-node-ventaonline](https://github.com/payway-ar/sdk-node-ventaonline/blob/master/README.md) |
+
+Ninguno documenta una política peligrosa (reintento infinito, baja del webhook por fallas). Si Getnet o Payway no reintentaran, un 503 queda igual que el 200 de antes (el poll del POS sigue cubriendo), así que el cambio no empeora nada y gana el reintento donde existe. Por eso se aplica a los tres.
+
+### Decisión
+
+1. **503 + `Retry-After: 60`** (`_shared/webhookRetry.ts`: `retryLater`, `isTransientHttp`, `withTimeout`) cuando:
+   - la re-consulta al proveedor da **5xx, 429 o 408**, la red falla o vence el tope (**6 s**, `WEBHOOK_PROVIDER_TIMEOUT_MS`, `AbortSignal.timeout`; antes no había tope);
+   - Getnet: la autenticación falla y algún intento de token fue red o 5xx/429/408 (`getnetAuth` ya devolvía `attempts[].http_status`; ahora acepta un `fetchImpl` y `getnet_webhook` le pasa uno con el mismo tope). Si un perfil probado dio 5xx y otro 401, gana el 503: un rechazo real se confirma en el reintento y los reintentos son finitos;
+   - Mobbex: la operación no se pudo resolver **y** alguna de las dos consultas (operación o listado por reference) fue transitoria, incluido el cuerpo que se corta después de los headers (se lee bajo el tope); si el listado la resuelve, se acredita normal. Así un `checkout:expired` con Mobbex caído nunca rechaza el intent a ciegas;
+   - la base falla al leer el intent, el ambiente del medio (Payway: sin él se consultaría producción por error) o al escribir el estado (`{ error }` de supabase-js o excepción) y cualquier excepción no prevista (el `catch` general de Getnet y Mobbex pasó de 200 a 503; Payway no tenía `catch`: ahora lo tiene).
+   - Cuerpo: `retry` en Getnet / Payway (texto, como su `ok`), `{ok:false, retry:true}` en Mobbex (JSON, como su `{ok:true}`).
+2. **200 (permanente, no se reintenta):** token `t` inválido (`bad_token`), aviso de otra orden, intent desconocido / prefijo ambiguo, sin `?i` o sin id de pago, sin credencial, credencial rechazada (Getnet todos los intentos 4xx), **4xx del proveedor** (orden o pago inexistente, apikey rechazada: Getnet 404, Payway 401/404), Mobbex `result:false` (operación inexistente), operación o pago ajeno, monto distinto, orden todavía pendiente.
+3. **Idempotencia en el reintento (sin cambios, ahora con test):** Getnet sale por `status = approved` antes de re-consultar y el update es condicional (`.in("status", from)`); Mobbex igual (`neq approved` / `eq pending`); Payway sólo mira intents `pending`. Getnet: si la auditoría falla **después** del update, sólo se loguea (`step: "audit"`) y responde 200, como ADR-188 §6: el reintento saldría por "ya acreditado" y no la escribiría.
+4. **Registro:** `withWebhookLog` marca `error` todo status ≥ 500, así que cada intento transitorio queda en `webhook_events` y el reintento como fila propia.
+
+Descartado: (a) 503 sólo en Mobbex (el único con reintento documentado): deja a Getnet sin reintento aunque su plataforma reintenta en todos los webhooks documentados, a cambio de nada. (b) 503 también ante 401 del proveedor (token vencido, como MP OAuth): Getnet pide un token nuevo en cada aviso, Payway / Mobbex usan claves fijas; un 401 no se arregla reintentando.
+
+### Pendiente
+
+- Confirmar con tráfico real (o con Getnet / Payway) que reintentan ante 503 y con qué intervalo; `webhook_events` lo va a mostrar (filas `error` seguidas de la misma `payload_ref`).
+- Riesgo aceptado (heredado de ADR-188 §6): si la auditoría falla después de acreditar, la fila de `audit_logs` se pierde (queda en el log de la Edge). Para cerrarlo haría falta update + auditoría en una sola RPC.
+- Edges a redesplegar: `getnet_webhook`, `payway_webhook`, `mobbex_webhook` (`nave_webhook` no cambia en este PR).
+---
+
+## ADR-226: Job `e2e-full`: suite Playwright con sesión contra Supabase local en CI (OPS-18)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-221 (tenant QA local, OPS-17), ADR-208 (crons de prod desprogramados en bases de CI), OPS-15 (`e2e-smoke`)
+
+### Contexto
+
+Los specs con sesión (`smoke-piloto`, `pos`, `ventas`, `devoluciones`, `compras`, `clientes`, `cuentas`, `configuracion`, `conciliacion`…) sólo corrían a mano contra prod con el tenant QA. OPS-17 dejó el tenant QA local y la sesión; faltaba el job que levanta la app y corre el suite. La primera corrida real dio 18 fallas sobre 24 specs: casi todas por diferencias de entorno (plan del tenant) o por specs desactualizados respecto de la UI.
+
+### Decisión
+
+1. **Job `e2e-full` en `ci.yml`**, en paralelo a `rls`: `supabase start` → `scripts/db/unschedule-prod-crons.mjs` → URL y anon key locales a `$GITHUB_ENV` → `pnpm build` → `scripts/e2e-local-setup.mjs` (justo antes del suite: el access token local dura 1 h) → `pnpm start -p 3005` → `pnpm test:e2e --grep-invert "@external|@pwa"`. `session-end.spec.ts` sigue como proyecto teardown y consume la sesión al final. Timeout 30 min. Si falla sube reporte, trazas y log de `next start` (sin `test-results/.e2e-auth/`, que tiene la sesión).
+2. **Exclusiones por tag**: `asistente.spec.ts` lleva `@external` (servicio de IA real) y `pwa-offline.spec.ts` ya tenía `@pwa` (service worker). `pedidos-despacho.spec.ts` y `venta-offline.spec.ts`, que escriben datos y sólo corren contra un stack local, se habilitan en el job (`E2E_PEDIDOS=1`, `E2E_OFFLINE=1`).
+3. **Plan del tenant QA local**: `seed-e2e.sql` crea un plan propio `qa_e2e_full` (`plans.tenant_id` = el tenant, como un plan a medida) con todas las features de `features` prendidas salvo `asistente_ia` y sin cupos, y una suscripción activa. Las matrices de los planes públicos se editan en el panel interno de prod y en una base local casi no tienen módulos: sin esto el negocio veía el upsell en listas de precios, compras, conciliación, ficha 360, auditoría, medios de pago y terminales. Una feature nueva entra sola al plan.
+4. **Specs al día con la UI actual** (arreglos del lado del test, sin tocar la app): Ventas en lista y `Select` propio, pestañas y filtros como radios, "Limpiar" del POS (`clearCart`), medios de cobro de cuenta corriente por línea, cobros dentro del detalle de la venta, resultados del buscador de compras como opciones, secciones de Configuración por ítem de lista (los títulos de grupo pliegan), "Sucursales" del panel del dueño sólo con alertas. Helpers: `closeTicket` espera el número de venta, `closeShift` completa el motivo de cerrar con $0, el pago mixto no reintenta "Confirmar venta" si ya cobró. `compras.spec.ts` corta las Edge (`arca_padron`).
+5. **Cuándo corre** (decisión por defecto de la tarjeta, porque casi duplica el tiempo de CI: ~15 min contra ~7 de `quality`): el job `e2e-changes` lo saltea en PRs que no tocan `app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`, `supabase/`, `tests/e2e/`, los scripts de seed / e2e / db, `middleware.ts`, `next.config.mjs`, `playwright.config.ts`, `package.json`, el lockfile ni `ci.yml`. En push corre siempre. Con `git diff` sobre la base, sin acciones de terceros.
+6. **No requerido todavía**: falla en rojo (sin `continue-on-error`) pero no entra a los checks requeridos hasta OPS-04, después de unas corridas estables.
+
+**Alternativas descartadas.** `continue-on-error` al principio: esconde las regresiones que el job viene a cazar. Prender features con addons otorgados uno por uno: más filas y se desactualiza con cada feature nueva. Servir las Edge Functions en CI: más tiempo y secretos; los specs ya las mockean.
+
+### Riesgos residuales y seguimiento
+
+- **Venta offline**: abrir la hoja de cobro por primera vez ya sin conexión, sin service worker activo, cae en "Hay una versión nueva" (ChunkLoadError del chunk diferido). El spec la abre una vez con conexión antes de cortar; el bug queda como tarjeta.
+- **Expedición**: contra el stack local, `parent:dispatches!dispatches_parent_dispatch_id_fkey(number)` responde 400 PGRST200 aunque la FK existe; el flujo termina igual. El spec permite sólo ese 400; hay que ver si pasa en prod y corregir el embed.
+- **Seguridad y auditoría** (menor): sin la feature `auditoria`, la sección llama igual a `audit_log_search` y deja un 400 `feature_not_in_plan` en la consola.
+- `pos.spec.ts` "Directo" se saltea: el tenant QA local no tiene Directo configurado.
+- Los specs dependen de copys de la UI (no hay `data-testid`): un rediseño los rompe y ahora se entera el PR, no la corrida manual.
+
+### Rollback
+
+Borrar los jobs `e2e-changes` y `e2e-full` de `ci.yml`. El plan `qa_e2e_full` sólo existe en bases locales (`pnpm db:reset` lo borra).
+
+## ADR-227: Simulacro de backup y restore en CI contra el Supabase local (OPS-29)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-098 (procedimiento de backup y restore), ADR-218 (seed demo), ADR-208 (crons de prod desprogramados en bases de CI)
+
+### Contexto
+
+`docs/security-reviews/disaster-recovery.md` §Backup y restore tenía el procedimiento escrito pero "**Todavía no se ejecutó**", y el roadmap F1.5 lo pedía probado en un entorno descartable. Esta máquina no tiene Docker; CI sí. El repo es público: el simulacro no puede usar un dump ni credenciales de producción.
+
+### Decisión
+
+1. **Workflow `.github/workflows/restore-drill.yml`**, aparte de `ci.yml`: corre el día 3 de cada mes (lo que pide la tarjeta), a mano (`workflow_dispatch`) y además en los PR que tocan `supabase/migrations/`, el simulacro, el seed demo, `deploy-check`, `scripts/db/` o `supabase/config.toml`: las corridas tardaron ~1,5 min de job (~70 s de `supabase start`, 9-15 s de simulacro), así que una migración que no sobrevive un dump/restore se ve en su PR y no un mes después. No en todos los PR (los de front no cambian nada de lo que verifica) y no es check requerido. Pasos: `supabase start` (CLI 2.122.0 fijada, sin studio / imgproxy / edge-runtime / logflare / vector / postgres-meta) → `scripts/db/unschedule-prod-crons.mjs` (ADR-208) → `scripts/seed-demo.mjs` → `scripts/restore-drill.mjs`. Resultado en `$GITHUB_STEP_SUMMARY` y en el artefacto `restore-drill` (90 días).
+2. **`scripts/restore-drill.mjs`**, sólo por `docker exec` al contenedor `supabase_db_<project_id>` del daemon local (rechaza `DOCKER_HOST` remoto, un `DOCKER_CONTEXT` que no sea `default` y un contexto actual de Docker cuyo endpoint no sea el socket local; no acepta URLs). Pausa los jobs de `pg_cron` del origen mientras dura (los SQL puros, como `audit-chain-seal` cada 5 min, escriben en `audit_logs` y separarían origen y dump) y los reactiva al final; el reporte se escribe siempre, aunque el simulacro se corte a mitad: `pg_dump -Fc` de la base `postgres` → `create database restore_drill` (template0, misma codificación y collation) → `pg_restore` **conservando los dueños** (los roles existen en el mismo cluster: así `SECURITY DEFINER`, dueños de tabla y RLS quedan como en el origen; la tarjeta decía `--no-owner`, que en el mismo cluster dejaría todo a nombre de `supabase_admin`).
+3. **Qué verifica, origen contra restaurada** (falla con cualquier diferencia):
+   - errores de `pg_restore`: sólo se aceptan los de `pg_cron` (la extensión sólo se puede crear en la base `postgres`, la de `cron.database_name`), y una salida distinta de 0 sin errores reconocibles también falla;
+   - los conteos de la doc (tenants, sales, payments, cash_shifts, stock_movements, audit_logs, con su máximo de fecha);
+   - **conteo y md5 del contenido de todas las tablas** salvo `cron.*` y las tablas propias de extensiones que no se marcan para el dump (`net._http_response`: cola de pg_net);
+   - **huella del esquema por objeto**: funciones (`SECURITY DEFINER`, ACL ordenada y definición), policies, triggers, índices, constraints, RLS activa / forzada por tabla, grants a `anon` / `authenticated` / `service_role` / `PUBLIC`, vistas y extensiones. Las expresiones (CHECK, WHEN, vistas, policies) se comparan sin paréntesis ni espacios: Postgres las guarda como árbol y al restaurar `(a AND b) AND c` vuelve como `a AND b AND c`. En las vistas también se ignoran los alias `AS x` (en las ramas de un UNION aparecen al re-imprimir), pero la firma de columnas de la vista (nombre y tipo) se compara exacta;
+   - `supabase_migrations.schema_migrations` igual y `deploy-check --applied` sobre la restaurada con 0 pendientes y 0 errores;
+   - `audit_chain_verify` de cada negocio (`ok` y los mismos números en las dos bases; con el seed las 212 filas quedan sin sellar, así que valida el hash propio de cada fila, no la cadena sellada: el sellado lo hace el cron);
+   - **RLS en acción**: con `set local role` y `request.jwt.claims`, la dueña demo, un usuario ajeno y anon cuentan filas de 8 tablas de negocio; las dos bases tienen que dar lo mismo, la dueña tiene que ver sus ventas y el ajeno y anon nada (anon recibe `permission denied` o 0).
+4. **Informativo, no falla:** las funciones de extensiones que difieren (Supabase pone `SECURITY DEFINER` a `net.http_get` / `net.http_post` después de instalar pg_net, y eso no viaja en el dump) y los `ALTER DATABASE … SET` de la base (sólo los nombres: `app.settings.jwt_secret` / `jwt_exp` en local), que tampoco viajan.
+5. **Datos sólo del seed** (decisión por defecto de la tarjeta). Primera corrida registrada en `docs/security-reviews/restore-2026-12-27.md`.
+
+**Alternativas descartadas.** Restaurar sobre la propia base `postgres` (con `db reset` o rename): corta Auth, REST y Storage del stack y no deja comparar contra el origen. Un segundo contenedor de Postgres: hay que replicar los roles y extensiones de la imagen de Supabase a mano. Correrlo en todos los PR: los de front no cambian nada de lo que verifica. `pnpm test:rls` contra la restaurada: PostgREST apunta a `postgres`, no a `restore_drill`; la prueba de RLS se hace en SQL.
+
+### Riesgos residuales y seguimiento
+
+- **No es un restore de prod (OPS-30, humano):** no prueba PITR, la retención del plan, el tamaño real ni el tiempo con datos de prod; tampoco el `--no-owner --no-privileges` de un restore en un proyecto nuevo.
+- **Storage:** sólo viaja la metadata (`storage.objects`); los archivos no están en el dump.
+- **Vault / secretos:** `vault.secrets` vuelve cifrado con la clave del mismo servidor; en otro proyecto la clave es otra. `platform_secrets` / `payment_secrets` vuelven como estaban, pero en un restore real hay que recargar los secretos de las Edge (no están en la base) y los crons de `pg_cron` (los jobs quedan en `cron.job` de la base `postgres`).
+- **Configuración por base** (`ALTER DATABASE … SET`) y extensiones con estado propio no viajan: el simulacro las lista.
+- La normalización sin paréntesis (fuera de los literales `'…'`, que se comparan exactos) no distinguiría `a OR b AND c` de `(a OR b) AND c`; un restore no produce ese cambio, pero un diff así no lo vería.
+
+### Rollback
+
+Borrar `.github/workflows/restore-drill.yml` y `scripts/restore-drill.mjs` (con su test). No toca la base ni el resto de CI.
+
+---
+
+## ADR-228: Retención de 14 días de `cron.job_run_details` en lotes nocturnos (OPS-33)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270203170000_ops33_cron_history_retention.sql` · **Base:** ADR-201 / ADR-223 (incidente de Disk IO del 2026-12-26), ADR-220 (`ops_health_summary()` lee las últimas 5000 corridas por `runid`), ADR-208 (URL de crons; no aplica: el job no hace http)
+
+### Contexto
+
+En prod (2026-12-27, consultas de sólo lectura por índice): `cron.job_run_details` tiene ~960k filas y 1457 MB, la corrida más vieja es del 2026-06-08 y entran ~530 por hora (~12.500 por día). Ningún job la purga y sólo tiene el índice pkey (`runid`). La tarjeta proponía un `delete … where end_time < now() - interval '14 days'` diario más una purga inicial a mano en lotes de 50.000: sin índice por fecha, cada corrida sería un seq scan de 1,4 GB, y la primera borraría ~785k filas en una transacción, justo el tipo de pico de IO y WAL que agotó el presupuesto de Disk IO el 2026-12-26.
+
+### Decisión
+
+1. **Retención de 14 días** (decisión por defecto de la tarjeta). No son datos de negocio: no aplica la baja lógica ni el guardrail de DELETE.
+2. **`public.cron_history_purge(p_keep interval default '14 days', p_batch int default 5000) returns int`**: SECURITY DEFINER, `search_path = ''`, `statement_timeout` 30 s, `lock_timeout` 2 s, EXECUTE sólo para `service_role` (el cron corre como `postgres`, dueño). Un advisory lock evita dos purgas a la vez. Lee la corrida de `runid` más bajo; si ya está dentro de la retención, sale (una lectura de índice). Si no, mira las `p_batch` de `runid` más bajo y borra, por rango de `runid` y con SQL dinámico, desde la primera hasta la anterior a la primera que arrancó después del corte (la ventana entera si no hay ninguna; así las corridas sin `start_time` no traban la purga) (se planifica con los valores reales, así que siempre usa el índice). El `runid` sale de una secuencia al insertar la corrida, así que crece con el tiempo: las de `runid` menor son anteriores, incluidas las que no tienen `start_time`. Valida `p_keep ≥ 1 día` y `1 ≤ p_batch ≤ 50.000`. pg_cron 1.6.4 tiene RLS en la tabla (`username = current_user`); `postgres` tiene BYPASSRLS en Supabase (verificado en prod), así que el DELETE ve todas las corridas.
+3. **Job `cron-history-retention`: `3-58/5 5-8 * * *`** (UTC; `cron.timezone = GMT`). Son 48 llamadas por noche entre las 02 y las 06 h de Argentina, en minutos sin otros jobs y fuera de la franja 04:13-04:50 UTC de las otras retenciones.
+4. **El backlog inicial se vacía solo, sin script manual**: hasta 240k filas por noche, unas 4 noches para ~785k. Después borra ~12.500 por noche en unas 3 llamadas; las otras ~45 salen enseguida. Cada lote son ~5000 filas, unos 7 MB de heap.
+
+**Alternativas descartadas.** (a) Un DELETE diario por `end_time` (el de la tarjeta): un seq scan de toda la tabla cada día. (b) Un índice por `start_time` / `end_time`: más escritura en cada corrida (530 por hora) en una tabla de pg_cron que no es nuestra (dueño `supabase_admin`). (c) La purga inicial a mano en lotes de 50.000: más IO concentrado y un paso humano; el job hace lo mismo repartido. (d) `TRUNCATE`: pierde el historial reciente que usan OPS-32 y el diagnóstico.
+
+### Riesgos y seguimiento
+
+- El archivo no se achica: autovacuum marca el espacio libre y las corridas nuevas lo reutilizan, así que la tabla deja de crecer en ~1,4 GB. Devolver ~1,2 GB al disco con `VACUUM FULL` / `pg_repack` bloquea y reescribe la tabla, y queda como decisión humana aparte.
+- Durante el backlog, autovacuum va a pasar unas 4 veces por la tabla (umbral ~20 % de filas muertas). Es IO limitado por el cost limit de autovacuum.
+- Si el ritmo de corridas se multiplicara por más de 19 (más de 240k por día), el job no alcanzaría. Se ve en `ops_health_summary` / OPS-37, y la salida es subir `p_batch`.
+- Aceptación (tarjeta): `select count(*) from cron.job where jobname = 'cron-history-retention'` = 1; terminado el backlog, `select start_time from cron.job_run_details order by runid limit 1` ≥ now() − 15 días.
+
+### Rollback
+
+`select cron.unschedule('cron-history-retention');` (la función puede quedar: sin el job no corre).
+
+---
+
+## ADR-229: Incidentes de operación en `ops_incidents` con un recolector barato cada 5 minutos (OPS-35)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270203180000_ops35_ops_incidents.sql` · **Base:** ADR-070 (sin servicios externos), ADR-052 (`internal_scope()`), ADR-220 (OPS-32, patrón de ventana por `runid`), ADR-228 (OPS-33), ADR-201 / ADR-223 (incidente de Disk IO del 2026-12-26), ADR-208 (no aplica: el job no hace http)
+
+### Contexto
+
+No había ninguna tabla de errores ni de incidentes: los fallos de crons quedaban en `cron.job_run_details`, los de webhooks en `webhook_events`, el dead-letter de ARCA en `fiscal_documents` y los errores del front sólo en los logs de Vercel (`event: "client_error"`). Nadie se enteraba si un cron fallaba durante días. OPS-36 (alertas por email) necesita una fuente única con deduplicación.
+
+### Decisión
+
+1. **Tabla `public.ops_incidents`** (uuid; `source` ∈ cron | webhook | arca | client_error | edge; `key` ≤ 200; `severity` ∈ low | medium | high | critical; `count`; `first_seen` / `last_seen`; `sample` ≤ 500 sin PII; `tenant_id` nullable; `acknowledged_at` / `acknowledged_by`; `resolved_at`; `deleted_at`). Índice único parcial `(source, key) where resolved_at is null and deleted_at is null`: **un solo incidente abierto por clave**. Una recurrencia después de resuelto abre una fila nueva (para OPS-36, "reabierto").
+2. **RLS**: tabla de plataforma, `select` sólo con `(select public.internal_scope())` (staff desde el panel interno). No `is_internal()` suelto: tiene `tenant_id` y `rls_internal_scope_leaks()` la vigila. Sin policies de escritura; `authenticated` sólo tiene `SELECT`. Baja lógica por `acknowledged_at` / `resolved_at` / `deleted_at`.
+3. **`ops_incident_upsert(source, key, severity, sample, tenant, count = 1, seen_at = now())`**, SECURITY DEFINER, sólo `service_role`. Suma `count`, mueve `last_seen`, la severidad sólo sube y **si sube borra el reconocimiento** (OPS-36 vuelve a avisar ante una escalada); si llega un evento de otro negocio, `tenant_id` queda NULL (uno sin negocio no lo borra). `sample` pasa siempre por **`ops_redact()`** (el mismo tachado de `lib/errors/clientError.ts#redact`: emails, JWT, tokens, CUIT, DNI), así ninguna fuente guarda PII aunque se olvide de limpiar.
+4. **Recolector `ops_collect_incidents()` + job `ops-collector` (`1-56/5 * * * *`)**, SECURITY DEFINER, `statement_timeout` 5 s, `lock_timeout` 2 s, advisory lock (dos corridas no se apilan). Señales:
+   - `cron/<jobname>`: corridas `failed` nuevas desde la marca de agua (`ops_collector_state.last_runid`). high; critical con 3+ en una pasada. Se resuelve con una corrida `succeeded` posterior o tras 24 h sin fallos.
+   - `cron/stale:<jobname>`: jobs activos de cada minuto sin corridas en 10 min (el `crons_stale` de OPS-32). high. Se resuelve cuando vuelve a correr.
+   - `webhook/<provider>`: 3+ errores en la pasada (1+ si ya hay uno abierto). high; critical con 10+. Se resuelve tras 30 min sin errores.
+   - `arca/dead_letter`: comprobantes en dead-letter. high. Se resuelve con la cola en 0.
+   - `client_error/…` (lo abre el front, punto 6): se resuelve tras 24 h sin repetirse.
+5. **Costo**: sólo lecturas por índice. `cron.job_run_details` (~1M filas, sólo pkey): las últimas **300** corridas por `runid` (~35 min). Medido en prod con 1000: 139 ms en frío y ~900 buffers; con 300 y la caché caliente, pocos ms. `webhook_events` por `webhook_events_created_idx`; `fiscal_documents` por el índice parcial `fiscal_documents_dead_letter_idx` (mismo nombre y definición que OPS-32, `if not exists`). 288 corridas por día.
+6. **`/api/client-error`**: si el mismo error (digest de Next, o nombre + path) se repite **5 veces en 10 min** en la instancia, llama a `ops_incident_upsert` (`client_error`, medium) desde el server con `SUPABASE_SERVICE_ROLE_KEY`, con un tope de 20 upserts por instancia y ventana (el endpoint es público y la clave la arma el cliente). El digest sólo se usa si es alfanumérico de hasta 32; el path pierde los segmentos con números / uuid (`:id`) para no abrir un incidente por registro; la muestra **no lleva el mensaje** (texto libre del cliente): nombre del error, boundary, path normalizado y digest. Sin la env queda dormido. Siempre responde 204.
+7. **Auditoría**: los upserts son del sistema, no acciones humanas: no escriben `audit_logs`. El reconocimiento humano (`ops_incident_ack`, OPS-36) sí lo va a escribir.
+
+**Alternativas descartadas.** (a) Llamar a `ops_health_summary()` (lo pedía la tarjeta como fuente): devuelve sólo conteos, sin nombres de jobs ni proveedores (por diseño, para el healthcheck), y el incidente necesita la clave; además OPS-32 viaja en otra tanda (`tanda/2026-12-28-2`) y no está en prod ni en esta base. Se reusan su patrón y sus umbrales. (b) Sentry u otro servicio externo: ADR-070; Sentry es complementario (OPS-39). (c) Escanear `cron.job_run_details` por `start_time`: seq scan de 1,4 GB.
+
+### Riesgos y seguimiento
+
+- La marca de agua avanza hasta la última corrida terminada sin pasar por encima de una en curso; una en curso hace más de 10 min ya no la frena (si después falla, no se cuenta). Con el job pausado más de ~35 min, los fallos de cron de ese hueco se pierden. Webhooks miran hasta 1 min antes de la pasada (margen para filas confirmadas tarde).
+- `return_message` de pg_cron pasa por `ops_redact` (emails, JWT, tokens, CUIT, DNI); otro dato personal dentro de un mensaje de error de SQL (un teléfono, un nombre) no se detecta.
+- El contador del front es por instancia de Vercel: es una señal, no un conteo exacto.
+- **Para OPS-36**: leer los abiertos (`resolved_at is null and deleted_at is null`) con `severity = 'critical'` y `acknowledged_at is null`; "nuevo o reabierto" = `first_seen` posterior a la última alerta de esa clave. La página `/internal/ops` y `ops_incident_ack` (con `audit_logs`) son de OPS-36.
+- Deploy: la migración es aditiva y compatible hacia atrás. Para los incidentes del front hace falta `SUPABASE_SERVICE_ROLE_KEY` en Vercel (la usa también OPS-32); sin ella sólo funciona el recolector.
+
+### Rollback
+
+`select cron.unschedule('ops-collector');` (la tabla y las funciones pueden quedar: sin el job nadie escribe salvo el server de Next).
+
+## ADR-230: Alertas por email al staff ante incidentes de operación y `/internal/ops` (OPS-36)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270203210000_ops36_incident_alerts.sql` · **Base:** ADR-229 (OPS-35, `ops_incidents`), ADR-052 (`internal_scope()`), ADR-070 (sin servicios externos), H13 (cola `system_emails` + `process_pending_emails`), ADR-208 (no aplica: el job no hace http)
+
+### Contexto
+
+OPS-35 junta los incidentes de operación en `ops_incidents`, pero nadie se enteraba si no miraba la base. `docs/14-observability.md` §6.4 hablaba de Slack, que no existe. Ya hay una cola de emails del sistema (`system_emails` + `system_email_templates`) que despacha `process_pending_emails` cada 5 min (job `dispatch-system-emails`) con la cadena de proveedores de `/internal/emails`.
+
+### Decisión
+
+1. **Canal = email al staff interno**, por la cola existente: `ops_alerts_run()` encola con `enqueue_system_email` (kind `system`); sin Edge nueva ni cambios de Edge. Plantillas `ops_incident_alert` y `ops_incident_digest` en el catálogo TS (`lib/email/templates.ts`) y sembradas en la migración (`on conflict do nothing`), editables en `/internal/emails`. `render_system_email` no escapa: las variables se escapan con `_ops_html()` antes (la clave y la muestra vienen de jobs, proveedores y del front).
+2. **Qué dispara** (hook de ADR-229): incidentes abiertos (`resolved_at is null and deleted_at is null`), `severity = 'critical'` y `acknowledged_at is null`, **sin aviso previo de ese incidente** (`ops_incident_alerts.incident_id`). Cubre "nuevo", "reabierto" (una recurrencia es una fila nueva: `first_seen` posterior al último aviso) y "escalado" (high → critical borra el reconocimiento y nunca se avisó como critical). Se usa el id del incidente en vez de comparar `first_seen` con el último aviso de la clave porque también cubre la escalada.
+3. **Throttle y tormenta:** como mucho **1 aviso por `(source, key)` cada 60 min** (un incidente que flapea queda pendiente y avisa cuando pasa la hora, si sigue abierto y sin reconocer). Con **más de 3** críticos en una pasada, **un solo** `ops_incident_digest` por destinatario con la lista (hasta 20 filas). **Resumen diario** de los `high` abiertos sin reconocer, una vez por día entre las 9:00 y las 9:59 de Argentina, en el mismo job (sin segundo cron). Constantes en la función (`c_throttle`, `c_storm`), no configurables por ahora.
+4. **Destinatarios** (default de la tarjeta: sólo staff interno): tabla de una fila `ops_alert_settings.recipient_user_ids` (**ids** de usuarios, hasta 20) en vez de una lista de emails en `platform_settings`: así no se puede cargar un email suelto (de un negocio o de afuera) y un staff dado de baja (`is_internal = false` o con ban) deja de recibir solo. Sin elegidos vigentes → los `super_admin`. Se edita desde `/internal/ops` con `ops_alert_settings_save` (staff no support, `internal_scope()`, valida `not_internal_user`, `audit_logs` `ops_alert_recipients_saved`). Sin policies: sólo por RPC.
+5. **Reconocer:** `ops_incident_ack(id)`, SECURITY DEFINER, `search_path = ''`, `internal_scope()` y nivel distinto de support (support es sólo lectura, como en el resto del panel); idempotente (`already`), escribe `audit_logs` `ops_incident_acknowledged` con **tenant NULL** (es una acción de plataforma: no tiene que aparecer en la auditoría del negocio aunque el incidente tenga `tenant_id`).
+6. **`/internal/ops`:** lista de `ops_incidents` por RLS (`internal_scope()`), filtros por fuente, severidad y estado (abiertos / sin reconocer / todos de 7 días) por query string, botón "Reconocer" y la tarjeta de destinatarios. Entrada "Incidentes" en el menú interno.
+7. **Job `ops-alerts`** (`2-57/5 * * * *`, un minuto después de `ops-collector`), SQL puro, advisory lock, `statement_timeout` 5 s; purga `ops_incident_alerts` de más de 30 días. `p_now` sólo para tests.
+
+**Alternativas descartadas.** (a) La Edge `alerts_email` (H162 / SEC-39, `alert_email_pending` / `alert_email_mark`): es la cola de avisos a **negocios** (alertas del dueño, PIN del supervisor); mezclar avisos de plataforma ahí arriesga mandarlos a un negocio. (b) Destinatarios como emails libres en `platform_settings`: `authenticated` staff (también support) puede escribir esa tabla por RLS y un email suelto no se da de baja con el staff. (c) Slack / PagerDuty: ADR-070.
+
+### Riesgos y seguimiento
+
+- El email sale cuando corre `dispatch-system-emails` (hasta ~5 min después de encolarse) y depende de que haya un proveedor configurado en `/internal/emails`; si no, queda `pending` en `system_emails`.
+- Si no hay ningún `super_admin` con email ni elegidos, el job no avisa (`skipped: no_recipients`); `/internal/ops` lo muestra en la tarjeta de destinatarios.
+- El resumen diario sale sólo si el job corre entre las 9:00 y las 9:59 (12 pasadas); con el job pausado toda esa hora, ese día no hay resumen.
+- Las alertas de §6.1–6.3 sin señal en `ops_incidents` (latencia, error rate de Edges, rechazos de AFIP) siguen pendientes; las corridas de Edges de cron llegan con OPS-38.
+
+### Rollback
+
+`select cron.unschedule('ops-alerts');` (las tablas, funciones y plantillas pueden quedar; sin el job nadie encola).
+
+---
+
+## ADR-239: El drift nocturno publica sólo códigos y conteos (SEC-68)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Base:** ADR-098 (`deploy-check`), SEC-04 (drift.yml), ADR-209 (SEC-49, barrido de superficie), ADR-227 (OPS-29, simulacro de restore)
+
+### Contexto
+
+`ninja-soft-pos` es un repo **público**. `.github/workflows/drift.yml` corría `deploy-check --remote --advisors` contra producción y volcaba la salida completa al log del job, a `$GITHUB_STEP_SUMMARY` y al cuerpo de un issue `drift`: nombres de migraciones pendientes y huecos, Edge Functions desplegadas con su `verify_jwt` y los lints de los advisors de seguridad con sus objetos (funciones SECURITY DEFINER ejecutables por anon, `search_path` mutable, tablas sin RLS). Junto, eso es un mapa de ataque de prod legible por cualquiera. Los artefactos de Actions de un repo público también los baja cualquier usuario con sesión en GitHub.
+
+### Decisión
+
+1. **`deploy-check --summary`**: una sola línea, `deploy-check: OK|FAIL · errores: N · avisos: M · <código>: <n>, …, ADV-security: <total de lints>`. Sin `object`, `detail`, nombres de lints ni el plan. Un código que no tenga la forma `<letra><1-2 dígitos>` sale como `??`. Ante una excepción imprime un mensaje genérico: sólo pasan tal cual los de forma fija (`Management API (<x>) <status>`, faltan secrets). `summarize()` y `publicError()` son puras y tienen tests (`tests/unit/deployCheckSummary.test.ts`).
+2. **drift.yml** corre siempre con `--summary`. El log, el resumen y el issue llevan sólo esa línea, el código de salida y el link a la corrida (el ref se tapa igual, por las dudas). **No se sube el detalle como artefacto.**
+3. **El detalle se mira localmente**: `node --env-file=.env.local scripts/deploy-check.mjs --remote --advisors` (equivale a `pnpm deploy:check --remote --advisors` con las env cargadas). Documentado en `docs/13-deployment.md` §6.1.
+4. **Regla general para Actions en este repo:** lo derivado de prod (Management API, health de prod, smoke contra prod) se publica sólo como conteos o booleanos. Lo que sale de una base descartable de CI (Supabase local del runner: barrido de superficie `surface-sweep`, `rpc-role-matrix`, `restore-drill`, reportes de Playwright contra el stack local) puede ir completo al resumen o como artefacto, porque describe el esquema del repo, que ya es público, y no el estado de prod. Revisados: `ci.yml`, `restore-drill.yml` y `ci-cli-canary.yml` sólo publican datos del stack local y quedan como están.
+
+**Alternativas descartadas.** (a) Subir el detalle como artefacto con retención corta: en un repo público lo baja cualquiera con cuenta. (b) Cifrar el reporte con una clave pública del maintainer y subirlo: agrega manejo de claves para algo que se resuelve corriendo el script local en segundos.
+
+### Riesgos y seguimiento
+
+- El issue ya no dice *qué* migración o Edge falló: hay que correr el chequeo local para actuar. Es el costo aceptado.
+- Los conteos siguen siendo públicos (p. ej. "A2: 1" dice que hay una SECURITY DEFINER anon fuera de la allowlist, sin decir cuál). Es lo mínimo para que la alerta sirva.
+- Las corridas e issues `drift` anteriores a este cambio pueden tener el detalle completo: limpiarlos es manual (borrar las corridas y editar o borrar los issues).
+- `nightly.yml` (OPS-19, en otra tanda) llama a drift.yml por `workflow_call`; hereda este comportamiento. Su resumen del healthcheck de prod imprime `status`, `version`, `commit` y los nombres de los checks con su `ok`: revisar con esta regla cuando se junten las tandas.
+
+### Rollback
+
+Sacar `--summary` del paso de drift.yml (vuelve a publicar el detalle; no recomendado mientras el repo sea público).

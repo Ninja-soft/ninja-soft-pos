@@ -4,6 +4,7 @@ import { AUTH_STATE_PATH, RUN_PREFIX } from "./support/env";
 import {
   addToCart,
   appears,
+  clearCart,
   createSimpleProduct,
   deleteProduct,
   dialog,
@@ -55,11 +56,7 @@ async function fakeMercadoPago(page: Page) {
 }
 
 async function emptyCart(page: Page) {
-  const clear = page.getByRole("button", { name: "Vaciar carrito" });
-  if (await appears(clear, 2_000)) {
-    await clear.click();
-    await page.getByRole("button", { name: "Vaciar", exact: true }).click();
-  }
+  await clearCart(page);
 }
 
 test.describe("cobros en espera", () => {

@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.8",
+    "date": "2026-12-28",
+    "time": "09:07",
+    "title": "Monitoreo de la operación y cobros más confiables",
+    "changes": [
+      "Getnet, Payway y Mobbex reintentan los avisos de pago ante fallas momentáneas",
+      "El cierre de caja avisa si quedan ventas offline en revisión",
+      "Alertas al equipo de NinjaSoft ante incidentes de operación"
+    ]
+  },
+  {
     "version": "0.2.7",
     "date": "2026-12-28",
     "time": "07:27",

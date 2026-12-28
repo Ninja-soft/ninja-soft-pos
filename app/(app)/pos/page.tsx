@@ -167,6 +167,10 @@ import { PosDrawerButton } from "@/components/hardware/PosDrawerButton";
 // precargan en idle tras el primer render.
 const loadPosModals = () => import("@/components/pos/PosModals");
 const loadCheckout = () => import("@/components/pos/checkout/CheckoutSheetConnected");
+// Bloques que la hoja de cobro monta apenas se abre (PRD-67): sin precargarlos,
+// abrirla por primera vez ya sin conexión no encuentra el chunk.
+const loadCheckoutItems = () => import("@/components/pos/checkout/CheckoutItemsBlock");
+const loadCheckoutDelivery = () => import("@/components/pos/checkout/CheckoutDeliveryBlock");
 const loadQrCheckout = () => import("@/components/pos/QrCheckoutModal");
 const loadPointCheckout = () => import("@/components/pos/PointCheckoutModal");
 const loadVariantPicker = () => import("@/components/pos/VariantPickerModal");
@@ -216,15 +220,9 @@ const OrderFromCartModal = dynamic(() => import("@/components/orders/OrderFromCa
 // ADR-136: entregas de la venta (chunk aparte, se baja al abrirlo).
 const FulfillmentModal = dynamic(() => import("@/components/pos/fulfillment/FulfillmentModal").then((m) => m.FulfillmentModal), { ssr: false });
 // ADR-146: entrega dentro de la hoja de cobro y remito después de cobrar.
-const CheckoutDeliveryBlock = dynamic(
-  () => import("@/components/pos/checkout/CheckoutDeliveryBlock").then((m) => m.CheckoutDeliveryBlock),
-  { ssr: false },
-);
+const CheckoutDeliveryBlock = dynamic(() => loadCheckoutDelivery().then((m) => m.CheckoutDeliveryBlock), { ssr: false });
 // Pestaña "Ítems" de la hoja de cobro (cantidad, precio y comentario por renglón).
-const CheckoutItemsBlock = dynamic(
-  () => import("@/components/pos/checkout/CheckoutItemsBlock").then((m) => m.CheckoutItemsBlock),
-  { ssr: false },
-);
+const CheckoutItemsBlock = dynamic(() => loadCheckoutItems().then((m) => m.CheckoutItemsBlock), { ssr: false });
 const RemitoIssueModal = dynamic(() => import("@/components/remitos/RemitoIssueModal").then((m) => m.RemitoIssueModal), { ssr: false });
 const RemitoDetailModal = dynamic(() => import("@/components/remitos/RemitoDetailModal").then((m) => m.RemitoDetailModal), { ssr: false });
 const PosShortcutsHelp = dynamic(() => loadShortcutsHelp().then((m) => m.PosShortcutsHelp), { ssr: false });
@@ -235,9 +233,11 @@ const PendingChargesPanel = dynamic(
 );
 
 function preloadPosModals() {
-  for (const load of [
+  const loads = [
     loadPosModals,
     loadCheckout,
+    loadCheckoutItems,
+    loadCheckoutDelivery,
     loadQrCheckout,
     loadPointCheckout,
     loadVariantPicker,
@@ -251,9 +251,12 @@ function preloadPosModals() {
     loadPausedDialogs,
     loadPausedPanel,
     loadShortcutsHelp,
-  ]) {
-    void load().catch(() => {});
-  }
+  ];
+  // PRD-67: marca en <html> cuando terminó la precarga (data-pos-preload),
+  // así se puede saber que el POS ya está listo para cobrar sin conexión.
+  void Promise.allSettled(loads.map((load) => load())).then(() => {
+    document.documentElement.dataset.posPreload = "ready";
+  });
 }
 
 type PendingProduct = {
@@ -269,11 +272,13 @@ function PosPageInner() {
   const { toast } = useToast();
   useEffect(() => {
     const w = window as Window & {
-      requestIdleCallback?: (cb: () => void) => number;
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
     if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(preloadPosModals);
+      // Tope de 2 s (PRD-67): si se corta internet enseguida, la hoja de cobro
+      // ya tiene que estar bajada para vender offline.
+      const id = w.requestIdleCallback(preloadPosModals, { timeout: 2000 });
       return () => w.cancelIdleCallback?.(id);
     }
     const t = setTimeout(preloadPosModals, 1500);
@@ -461,6 +466,20 @@ function PosPageInner() {
   }, [categories, categoryFilter]);
 
   const { data: shift, isFetched: shiftFetched } = useOpenShift();
+  // PRD-69: ventas offline del turno retenidas en este dispositivo (el servidor
+  // las rechazó de forma dura), para el aviso del cierre. Las pendientes de
+  // enviar no llegan acá: ya frenan el cierre (ADR-077).
+  const [closeOfflineLocal, setCloseOfflineLocal] = useState(0);
+  const offlineShiftCounts = offline.shiftCounts;
+  useEffect(() => {
+    if (!closeShiftModal || !shift?.id) return;
+    let alive = true;
+    setCloseOfflineLocal(0);
+    void offlineShiftCounts(shift.id).then((c) => alive && setCloseOfflineLocal(c.hold));
+    return () => {
+      alive = false;
+    };
+  }, [closeShiftModal, shift?.id, offlineShiftCounts]);
   // F17 · H99: señal de esta caja para el monitor de sucursales.
   // Arranca con el turno ya resuelto: antes salía una señal sin turno y otra
   // apenas llegaba (dos RPC en el arranque).
@@ -2444,6 +2463,8 @@ function PosPageInner() {
           pending={closePending}
           shiftId={shift?.id ?? null}
           opening={shift?.opening_amount ?? 0}
+          offlineLocal={closeOfflineLocal}
+          canReview={role === "owner" || role === "manager"}
         />
       </MountWhenOpened>
 

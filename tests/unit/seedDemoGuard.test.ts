@@ -2,8 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   isLocalDockerHost,
   isLocalUrl,
+  psqlEnv,
   resolveTarget,
 } from "@/scripts/seed-demo.mjs";
+
+describe("seed-demo · psql y docker no se desvían por el ambiente", () => {
+  it("psqlEnv saca PGHOSTADDR / PGSERVICE / PGHOST", () => {
+    const env = psqlEnv({ PATH: "/bin", PGHOSTADDR: "10.0.0.1", PGSERVICE: "prod", PGHOST: "x" });
+    expect(env).toEqual({ PATH: "/bin" });
+  });
+
+  it("aborta con un DOCKER_CONTEXT que no es default", () => {
+    expect(() => resolveTarget({ DOCKER_CONTEXT: "remoto" })).toThrow(/DOCKER_CONTEXT/);
+    expect(resolveTarget({ DOCKER_CONTEXT: "default" })).toEqual({ kind: "docker" });
+  });
+});
 
 describe("seed-demo · guardarraíl de base local (OPS-16)", () => {
   it("acepta 127.0.0.1, localhost y ::1", () => {

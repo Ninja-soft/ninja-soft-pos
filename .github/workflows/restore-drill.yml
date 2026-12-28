@@ -1,0 +1,76 @@
+name: Simulacro de restore
+
+# OPS-29 (ADR-227) · Simulacro de backup y restore contra el Supabase LOCAL del
+# runner: supabase start + seed demo → pg_dump -Fc → pg_restore en otra base
+# del mismo Postgres → verificación (conteos y md5 de todas las tablas,
+# esquema, schema_migrations + deploy-check --applied, audit_chain_verify y
+# RLS en acción). Nunca usa un dump ni credenciales de producción (el repo es
+# público): sólo datos del seed (supabase/seed-demo.sql).
+#
+# Corre una vez por mes, a mano, y en los PR que tocan migraciones, el
+# simulacro, el seed demo o las herramientas que usa (~1,5 min: casi todo es
+# `supabase start`). No es check requerido.
+on:
+  schedule:
+    - cron: "0 10 3 * *" # día 3 de cada mes, 07:00 ART
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - supabase/migrations/**
+      - .github/workflows/restore-drill.yml
+      - scripts/restore-drill.mjs
+      - scripts/seed-demo.mjs
+      - scripts/deploy-check.mjs
+      - scripts/db/**
+      - supabase/seed-demo.sql
+      - supabase/config.toml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-drill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  restore-drill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Misma versión fijada que el job `rls` de ci.yml (SEC-03).
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+
+      # Sólo la base hace falta para el simulacro: se apagan los servicios
+      # que no usa para ahorrar tiempo (Auth, Storage, REST y Realtime quedan:
+      # crean sus esquemas al arrancar, igual que en prod).
+      - name: Start Supabase local (aplica migraciones)
+        run: supabase start -x studio,imgproxy,edge-runtime,logflare,vector,postgres-meta
+
+      # OPS-58 / ADR-208: la base de CI nunca le pega a las Edge de producción.
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
+      - name: Seed demo (OPS-16)
+        run: node scripts/seed-demo.mjs
+
+      - name: Simulacro dump → restore → verificación
+        run: node scripts/restore-drill.mjs
+
+      - name: Subir resultado
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: restore-drill
+          path: tmp/restore-drill.*
+          if-no-files-found: ignore
+          retention-days: 90

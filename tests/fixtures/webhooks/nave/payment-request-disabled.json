@@ -1,0 +1,26 @@
+{
+  "description": "Baja de una intención (payment_request): la Edge re-consulta GET /integrations/payment_requests/{id}; DISABLED cancela el intent pendiente.",
+  "intent": {
+    "id": "2e4c6a8b-0d1f-4b3c-9e5a-7f9b1d3c5e7a",
+    "amount": 12500,
+    "preference_id": "5c0f2a44-8d1e-4f6b-a3c7-9e2b4d6f8a10",
+    "provider_key": "nave"
+  },
+  "request": {
+    "method": "POST",
+    "body": {
+      "payment_request_id": "5c0f2a44-8d1e-4f6b-a3c7-9e2b4d6f8a10",
+      "status": "DISABLED",
+      "disabled_reason": "EXPIRED_BY_TIME",
+      "external_payment_id": "2e4c6a8b-0d1f-4b3c-9e5a-7f9b1d3c5e7a"
+    }
+  },
+  "naveResponse": {
+    "id": "5c0f2a44-8d1e-4f6b-a3c7-9e2b4d6f8a10",
+    "status": "DISABLED",
+    "disabled_reason": "EXPIRED_BY_TIME",
+    "payment_attempts": {
+      "payments": []
+    }
+  }
+}

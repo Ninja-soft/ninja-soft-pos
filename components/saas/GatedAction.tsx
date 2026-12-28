@@ -140,6 +140,10 @@ export function useFeatureGate(feature: string, featureLabel: string) {
 
   return {
     locked,
+    // true sólo con el plan ya cargado y la feature incluida. Usalo como
+    // `enabled` de las queries a RPCs gateadas: mientras carga el gating
+    // `locked` es false y la RPC respondería 400 feature_not_in_plan (PRD-68).
+    allowed: allowed === true,
     // Ejecuta `fn` si la feature está disponible; si no, abre el UpgradeModal.
     run(fn: () => void) {
       if (locked) setOpen(true);

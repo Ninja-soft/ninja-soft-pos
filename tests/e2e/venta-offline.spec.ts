@@ -31,18 +31,29 @@ test.describe("venta offline", () => {
     await page.close();
   });
 
-  test("sin conexión cobra en efectivo, deja ticket provisorio y sincroniza al volver", async ({ page, context }) => {
+  test("sin conexión cobra en efectivo, deja ticket provisorio y sincroniza al volver", async ({
+    page,
+    context,
+    allowConsole,
+  }) => {
+    // Sin conexión, las imágenes que no estaban en caché fallan: es lo esperado.
+    allowConsole(/net::ERR_INTERNET_DISCONNECTED/);
     await gotoClean(page, "/pos");
     await ensureShiftOpen(page);
     await addToCart(page, PRODUCT);
     // Dar tiempo a la foto local del catálogo.
     await page.waitForTimeout(1500);
+    // PRD-67: la hoja de cobro se abre por PRIMERA vez ya sin conexión y sin
+    // service worker activo. Sus chunks se precargan al montar el POS; si no,
+    // cae en "Hay una versión nueva" (ChunkLoadError).
+    await expect(page.locator("html")).toHaveAttribute("data-pos-preload", "ready", { timeout: 15_000 });
 
     await context.setOffline(true);
     const banner = page.getByTestId("pos-offline-banner");
     await expect(banner).toContainText("Sin conexión: vendiendo offline, 0 ventas por sincronizar");
 
     const sheet = await openCheckout(page);
+    await expect(page.getByText(/versión nueva/)).toHaveCount(0);
     // Sólo medios manuales: nada de QR ni link.
     await expect(sheet.getByRole("button", { name: /QR/ })).toHaveCount(0);
     await sheet.getByRole("button", { name: new RegExp(`^${escapeRe("Efectivo")}`) }).first().click();
@@ -57,7 +68,7 @@ test.describe("venta offline", () => {
 
     // Al volver la conexión se envía sola.
     await context.setOffline(false);
-    await expect(page.getByText("Ventas offline sincronizadas")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Ventas offline sincronizadas", { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(banner).toHaveCount(0);
   });
 });

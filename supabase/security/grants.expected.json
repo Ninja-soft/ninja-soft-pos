@@ -1459,6 +1459,20 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": true,
+      "sig": "_ops_alert_recipients()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "_ops_html(p_text text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_order_assert(p_store_id uuid)"
@@ -4943,6 +4957,13 @@
       "sig": "catalog_dedupe_stats_compute()"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "catalog_dedupe_stats_refresh()"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -5039,6 +5060,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "catalog_search(p_catalog_id uuid, p_query text, p_limit integer, p_offset integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "catalog_stats_refresh_decision(p_has_cache boolean, p_stored_changes bigint, p_current_changes bigint, p_sync_running boolean, p_cache_age interval)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "catalog_stats_source_changes()"
     },
     {
       "anon": false,
@@ -5368,6 +5403,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "create_sale(p_items jsonb, p_payments jsonb, p_discount_total numeric, p_customer_id uuid, p_notes text, p_extras jsonb, p_table_order_id uuid, p_delivery_order_id uuid, p_promo_discount numeric, p_promo_id uuid, p_promo_name text, p_coupon_id uuid, p_cash_shift_id uuid, p_service jsonb, p_client_request_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=30s,lock_timeout=2s",
+      "secdef": true,
+      "sig": "cron_history_purge(p_keep interval, p_batch integer)"
     },
     {
       "anon": true,
@@ -7006,13 +7048,6 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "internal_save_catalog(p_id uuid, p_key text, p_name text, p_description text, p_cover_url text, p_price_ars numeric, p_dedupe_by_ean boolean, p_is_active boolean, p_store_keys text[])"
-    },
-    {
-      "anon": false,
-      "authenticated": true,
-      "config": "search_path=public, pg_temp",
-      "secdef": true,
-      "sig": "internal_save_plan(p_id uuid, p_key text, p_name text, p_description text, p_icon text, p_monthly_price numeric, p_trial_days integer, p_limits jsonb, p_is_active boolean)"
     },
     {
       "anon": false,
@@ -8791,6 +8826,55 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "operational_risk_signals(p_from timestamp with time zone, p_to timestamp with time zone, p_store_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=\"\"",
+      "secdef": true,
+      "sig": "ops_alert_settings_get()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=\"\"",
+      "secdef": true,
+      "sig": "ops_alert_settings_save(p_user_ids uuid[])"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=5s,lock_timeout=2s",
+      "secdef": true,
+      "sig": "ops_alerts_run(p_now timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=5s,lock_timeout=2s",
+      "secdef": true,
+      "sig": "ops_collect_incidents()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=\"\"",
+      "secdef": true,
+      "sig": "ops_incident_ack(p_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": true,
+      "sig": "ops_incident_upsert(p_source text, p_key text, p_severity text, p_sample text, p_tenant uuid, p_count integer, p_seen_at timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "ops_redact(p_text text)"
     },
     {
       "anon": false,
@@ -15959,6 +16043,42 @@
       "columns": {},
       "kind": "r",
       "name": "onboarding_tours",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_alert_settings",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_collector_state",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_incident_alerts",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_incidents",
       "policies": 1,
       "rls": true
     },

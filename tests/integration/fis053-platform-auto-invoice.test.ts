@@ -107,7 +107,7 @@ select 'done=' || platform_auto_invoice_complete((i ->> 'id')::uuid, jsonb_build
   'bucket', 'system-email-attachments', 'path', '${T}/platform-billing/' || (i ->> 'id') || '.pdf',
   'filename', 'comprobante.pdf', 'content_type', 'application/pdf'))::text from _it;
 select 'emails=' || count(*) from system_emails where tenant_id = '${T}' and attachments is not null;
-select 'att=' || (attachments -> 0 ->> 'path') like '${T}/platform-billing/%' from system_emails where tenant_id = '${T}' limit 1;
+select 'att=' || ((attachments -> 0 ->> 'path') like '${T}/platform-billing/%') from system_emails where tenant_id = '${T}' limit 1;
 select 'subject=' || subject from system_emails where tenant_id = '${T}' limit 1;
 select 'escaped=' || (html_content like '%FIS053 &lt;Kiosco&gt;%') from system_emails where tenant_id = '${T}' limit 1;
 select 'audit=' || count(*) from audit_logs where tenant_id = '${T}' and action in ('platform_auto_document_scheduled', 'platform_auto_document_sent');

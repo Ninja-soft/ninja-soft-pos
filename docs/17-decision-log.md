@@ -8451,6 +8451,45 @@ Borrar `scripts/arca-record-fixtures.mjs`, `scripts/arca/`, `tests/fixtures/arca
 
 ---
 
+## ADR-234: Reversa proporcional de percepciones en devoluciones: registro, reporte del mes y asiento (FIS-014)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar con contador) · **Migración:** `20270204130000_fis014_reversa_percepciones_devolucion.sql` · **Base:** ADR-068 (percepciones, resto mayor), ADR-072 (NC con `Tributos` escalados), ADR-171 / H158 (asiento con percepciones a su pasivo), ADR-076 (Libro IVA Digital)
+
+### Contexto
+
+La NC de una devolución ya escalaba los `Tributos` al total devuelto (`scaleBreakdown` en `supabase/functions/_shared/arca/comprobante.ts`), pero el registro de percepciones practicadas no: `report_iva_ventas` (base de la DDJJ de percepciones de IIBB e IVA y, más adelante, de SICORE / ARBA / e-ARCIBA, FIS-035 y FIS-036) sumaba sólo `sales.perception_total` y `sale_tax_lines`. Una factura A con $30 de percepción ARBA y una devolución del 50 % seguía declarando $30. El asiento de la devolución (H158) mandaba todo el total devuelto a "Devoluciones" + IVA, sin bajar el pasivo de percepciones.
+
+### Decisión
+
+1. **Tabla `sale_return_tax_lines`** (uuid, `tenant_id`, `return_id`, `sale_id`, `sale_tax_line_id`, impuesto, jurisdicción, régimen, `base` y `amount` **negativos**; único por devolución × línea de percepción). RLS de lectura igual a `sale_tax_lines` (negocio actual o `internal_scope()`); `authenticated` sólo `SELECT`; la escribe un trigger.
+2. **Proporcional al total devuelto, nunca por ítem** (default de la tarjeta). `_sale_return_perception_split(return)` replica en SQL `breakdownFromSale` + `scaleBreakdown`: mismos componentes (no gravado, exento, base e IVA por alícuota ascendente, cada tributo en orden `created_at, id`, neto suelto), mismos atajos (letra C, venta sin desglose al 21 %), y el resto mayor de `_tax_allocate` (el de ADR-068). Así la reversa de cada percepción es **la misma que lleva el `Tributos` de la NC**, al centavo. Devolución ≥ total de la venta → cada percepción entera.
+3. **Trigger `sale_return_tax_lines_sync`** (after insert / update of `total` en `sale_returns`): arma o corrige las líneas en la misma transacción, para `return_sale`, `return_sale_v2` y cualquier otro camino. No depende de la feature `percepciones_retenciones` ni de `facturacion_afip`: si la venta tuvo percepción, la reversa se registra igual (corrección fiscal aunque el addon se haya dado de baja después). Backfill de las devoluciones existentes (en prod hoy no hay percepciones practicadas: 0 filas).
+4. **`report_iva_ventas`**: `perception_total` y `perceptions[]` = ventas del período − reversas de las devoluciones **con fecha (AR) en el período**, de ventas vigentes (`completed`; una venta anulada sale entera, con sus devoluciones). Claves nuevas `perception_returned` y, por régimen, `returned` / `returns`. `by_store` sigue siendo de las ventas (sin cambio). El resto del reporte (IVA, totales) no cambia: fuera de alcance.
+5. **Asiento de la devolución (`acc_sync_sale_return`)**: con `vat_mode <> 'none'` y reversas, debita "Percepciones practicadas a depositar" (IIBB / IVA, las cuentas de H158) y separa el IVA sobre `total − percepciones`. Asientos ya generados no se tocan.
+6. **Auditoría**: las líneas son derivadas de la devolución (que ya queda registrada); no escriben `audit_logs`.
+
+**Alternativas descartadas.** (a) Líneas negativas en `sale_tax_lines`: el worker de ARCA y el Libro IVA leen esas líneas para armar la factura; mezclar reversas rompería la factura original. (b) Prorrateo por ítem devuelto o sólo entre percepciones: no coincide al centavo con el `Tributos` de la NC.
+
+### A revisar con un contador (decidido por agente)
+
+- La reversa se imputa al **mes de la devolución** (fecha de la NC), no al de la factura.
+- La reversa se registra aunque el negocio no emita la NC electrónica (sin `facturacion_afip`), porque el reintegro al cliente incluye la percepción.
+- Proporción por el total devuelto (con la percepción incluida, como `return_sale` calcula el reintegro).
+
+### Riesgos
+
+- El resto mayor en SQL es exacto y el de TS usa `number`: en un empate de restos muy improbable podrían diferir en 1 centavo de una percepción. El total de la NC no cambia.
+- Varias devoluciones parciales: cada una escala por separado (como cada NC), así que su suma podría pasar la percepción facturada por 1 centavo. El registro **tiene tope**: una devolución no revierte más de lo que queda sin revertir de esa percepción. En ese caso puntual el registro difiere en 1 centavo del `Tributos` de la última NC. **Seguimiento:** el worker (`planDocument`, `scaleBreakdown`) tiene el mismo efecto en la NC y conviene escalar por el acumulado devuelto en TS y SQL a la vez.
+- `allocate` en TS usa `number`: con ventas muy grandes (desde unos $2M) el producto pasa 2^53 y la NC puede diferir en 1 centavo del cálculo exacto en SQL. Seguimiento: pasar `allocate` a BigInt.
+- `by_store[].perceptions` del reporte sigue siendo bruto (sólo ventas); el total y el detalle por régimen son netos.
+- El asiento de la devolución sigue separando el IVA por alícuota de producto (`acc_vat_split`, H161), no con el `ImpIVA` de la NC; cuadra, pero puede diferir en centavos del Libro IVA (deuda previa).
+
+### Rollback
+
+`drop trigger sale_return_tax_lines_sync on public.sale_returns;` y restaurar `report_iva_ventas` (20261028100200) y `acc_sync_sale_return` (20270112100000). La tabla puede quedar.
+
+---
+
 ## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270204140000_fis046_platform_run_guard.sql` · **Base:** ADR-229 (OPS-35, recolector de incidentes), ADR-131 (H136, conciliación de MP), ADR-208 (no aplica: el job no hace http)

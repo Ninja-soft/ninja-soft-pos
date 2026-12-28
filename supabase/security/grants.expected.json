@@ -2350,6 +2350,20 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_sale_return_perception_split(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_sale_return_tax_lines_sync(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_sale_salon_take(p_store uuid, p_product uuid, p_variant uuid, p_qty numeric, p_from_reserve boolean)"
     },
     {
@@ -11097,6 +11111,13 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "sale_return_tax_lines_trg()"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -17169,6 +17190,15 @@
       "kind": "r",
       "name": "sale_return_items",
       "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "sale_return_tax_lines",
+      "policies": 1,
       "rls": true
     },
     {

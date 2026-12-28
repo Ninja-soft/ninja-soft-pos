@@ -114,10 +114,11 @@ export function IvaVentasReport() {
             {r.perceptions.length > 0 && (
               <SettingsCard title="Percepciones practicadas" padded>
                 <Table
-                  head={["Régimen", "Base", "Percibido", "Ventas"]}
+                  head={["Régimen", "Base neta", "Devuelto", "Percibido neto", "Ventas"]}
                   rows={r.perceptions.map((p) => [
                     `${p.tax.toUpperCase()}${p.jurisdiction ? ` · ${jurisdictionName(p.jurisdiction)}` : ""}`,
                     formatCurrency(p.base),
+                    Number(p.returned ?? 0) !== 0 ? formatCurrency(p.returned ?? 0) : "",
                     formatCurrency(p.amount),
                     String(p.sales),
                   ])}

@@ -8462,6 +8462,44 @@ El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encol
 ### Rollback
 
 Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
+---
+
+## ADR-240: Banco de caos de la cola fiscal y número incierto ya aprobado por otro (FIS-008)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205100000_fis008_snapshot_nro_taken.sql` · **Edge:** `arca_wsfe` (worker) · **Base:** ADR-072 (cola fiscal y CAEA), ADR-233 (ARCA falso), FIS-001 (`last_fch`)
+
+### Contexto
+
+`tests/unit/arcaWorker.test.ts` prueba `processDocument` de a un intento. Faltaba lo que pasa entre corridas: el mismo comprobante varias veces, con el reloj avanzando, la base guardando lo de la vez anterior y otras ventas de la serie en el medio. El criterio de F3 pide recuperación automática ante errores transitorios.
+
+### Decisión
+
+1. **`tests/unit/arcaChaos.test.ts`.** El worker real (`processDocument`, `informCaeaDocument`, cliente SOAP real) contra:
+   - una base en memoria que copia la semántica de las RPC de prod: `arca_claim` (uno por serie, lease de 3 min), `arca_mark_sending`, `arca_apply_result` (dead-letter al llegar a `max_attempts`, `keep_number`), `arca_caea_issue`, `arca_caea_inform_result`, `arca_snapshot` (`last_fch`, `nro_taken`) y el índice único `fiscal_documents_number_uq`. Las md5 de prod de esas funciones se verificaron de solo lectura;
+   - un reloj falso que salta al próximo vencimiento;
+   - el ARCA falso de FIS-004 (`enqueue`) con timeouts de 30 ms.
+   La auth copia `authFor` de `arca_wsfe/index.ts` (ticket cacheado, `coe.alreadyAuthenticated` → `ta_ya_emitido`).
+2. **Invariante después de cada corrida, por serie:** ningún número aprobado dos veces; ningún CAE local que ARCA no haya dado; lo autorizado por ARCA es correlativo y cada número es de un aprobado o de uno que lo guarda para recuperarlo. Al asentarse, cada número autorizado queda aprobado en un único comprobante. CAEA: correlativo por serie e informado una sola vez.
+3. **ARCA falso:** `{ timeout: true, commit: true }` (ARCA procesa y autoriza, la respuesta se pierde: el incierto real), FECAEARegInformativo, `issued` e `informed` expuestos.
+4. **Bug encontrado y corregido.** A pide N, timeout sin autorización, queda pendiente con N y backoff de 1 min. B (misma serie, mismo importe, consumidor final) sale antes, ARCA dice último N-1, B queda aprobada con N. A se reintenta: ARCA tiene N, coincide importe y receptor, el worker lo "recupera" con el CAE de B y `arca_apply_result` choca con el índice único. La Edge loguea el error, A queda `enviando`, `arca_claim` la vuelve a tomar cada 3 min (sumando intentos sin pasar nunca por `arca_apply_result`, así que no llega al dead-letter) y la venta no se factura. **Fix:** `arca_snapshot` devuelve `nro_taken` (el número del comprobante ya está aprobado en otro de la serie) y el worker en ese caso no lo trata como incierto (no recupera, no guarda ese número y puede salir por CAEA): ARCA no da un número dos veces, así que N no es de A, y A pide el siguiente. Cuerpo de prod copiado (md5 `d5baddcb…`) + la clave. Compatible hacia atrás en los dos sentidos. En prod: 0 comprobantes en ese estado.
+5. **`scripts/arca/chaos.ts`:** timeouts de `--chaos` (consultas 4 s, pedido de CAE 250 ms, `--chaos-emit-ms=N` entre 50 y 30 000) para que el runner de homologación de FIS-006 provoque incertidumbre real. El runner todavía no existe: FIS-006 lo engancha.
+
+**Alternativas descartadas.**
+- (a) Serializar la serie en `arca_claim` mientras haya un incierto: frena la contingencia CAEA de toda la serie durante una caída, justo cuando más hace falta.
+- (b) Asignar `max(último, retenidos) + 1`: si el retenido no se autorizó, B recibe 10016 en loop y llega al dead-letter antes que A.
+- (c) Mover `authFor` a `_shared` para que el banco use el de la Edge: obligaba a redeployar por un refactor. Queda la copia, con el comentario.
+
+### Riesgos y seguimiento
+
+- La base en memoria es una copia: si cambian `arca_claim` o `arca_apply_result`, actualizar el banco. El caso de `nro_taken` también tiene test de integración en `tests/integration/rls-arca.test.ts` (job `rls`).
+- Con dos inciertos con el mismo número (A y B con timeout, uno autorizado), el primero que se reprocesa adopta el comprobante de ARCA y el otro pide el siguiente: dos ventas, dos números, sin saltos. El adoptado coincide en importe total y, si no es consumidor final, en documento del receptor; con consumidor final (DocTipo 99) puede diferir el desglose de IVA o la fecha. Mejora posible: comparar también el desglose antes de adoptar. El banco es secuencial: la exclusión por serie depende del lease de 3 min de `arca_claim` (sin casos de dos workers en paralelo).
+- Pasos: aplicar `20270205100000` y desplegar `arca_wsfe`, en ese orden o al revés: los dos son compatibles.
+
+### Rollback
+
+Recrear `arca_snapshot` desde `20270128100000_fis001_offline_cbte_date.sql` y revertir el `&& !snap.nro_taken` de `worker.ts`. El banco y el ARCA falso son sólo tests.
+
+---
 
 ## ADR-242: Los crons viejos leen la URL de las Edge de `platform_secrets.internal_cron` (OPS-61)
 

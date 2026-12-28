@@ -9,12 +9,21 @@
 // tests; FIS-006 (runner) y FIS-008 (caos) lo extienden con enqueue(): la
 // próxima llamada a una operación devuelve lo encolado (otro XML, un HTTP 5xx
 // o un timeout). Nunca sale a la red.
+//
+// FIS-008 (ADR-240): `{ timeout: true, commit: true }` es el caso incierto
+// real: ARCA procesa el pedido (autoriza el número) y la respuesta no llega.
+// `issued` y `informed` dejan ver lo que ARCA tiene, para la invariante de
+// numeración del banco de caos (tests/unit/arcaChaos.test.ts).
 // =============================================================================
 import type { FetchLike } from "../../../supabase/functions/_shared/arca/client.ts";
 import * as F from "../arcaSoap.ts";
 import * as P from "../padronA5.ts";
 
-export type FakeReply = { xml: string; status?: number } | { status: number; body: string } | { timeout: true };
+export type FakeReply =
+  | { xml: string; status?: number }
+  | { status: number; body: string }
+  /** Sin respuesta hasta el abort del cliente. commit: ARCA procesó el pedido igual. */
+  | { timeout: true; commit?: boolean };
 
 export interface FakeArcaCall {
   url: string;
@@ -27,6 +36,10 @@ export interface FakeArca {
   calls: FakeArcaCall[];
   /** Último número autorizado por "pv-tipo". */
   last: Map<string, number>;
+  /** CAE que ARCA autorizó, por "pv-tipo-nro". */
+  issued: Map<string, { cae: string; total: string }>;
+  /** Comprobantes CAEA informados (FECAEARegInformativo aprobado), por "pv-tipo-nro" → veces. */
+  informed: Map<string, number>;
   /** La próxima llamada a `op` (FECAESolicitar, loginCms, getPersona_v2…) devuelve esto. */
   enqueue(op: string, reply: FakeReply): void;
 }
@@ -47,6 +60,7 @@ export function createFakeArca(opts: { initialLast?: Record<string, number> } = 
   const calls: FakeArcaCall[] = [];
   const last = new Map<string, number>(Object.entries(opts.initialLast ?? {}));
   const issued = new Map<string, { cae: string; total: string }>();
+  const informed = new Map<string, number>();
   const queue = new Map<string, FakeReply[]>();
   let caeSeq = 0;
 
@@ -87,6 +101,12 @@ export function createFakeArca(opts: { initialLast?: Record<string, number> } = 
         return F.CAEA_CONSULTA(tagNum(body, "Periodo") ?? 202610, tagNum(body, "Orden") ?? 1);
       case "FECAEASolicitar":
         return F.CAEA_OTORGADO(tagNum(body, "Periodo") ?? 202610, tagNum(body, "Orden") ?? 1);
+      case "FECAEARegInformativo": {
+        const nro = tagNum(body, "CbteDesde") ?? 0;
+        const k = `${key}-${nro}`;
+        informed.set(k, (informed.get(k) ?? 0) + 1);
+        return F.CAEA_INFORMADO(nro);
+      }
       default:
         return "";
     }
@@ -99,6 +119,8 @@ export function createFakeArca(opts: { initialLast?: Record<string, number> } = 
     const reply = q?.shift();
     if (reply) {
       if ("timeout" in reply) {
+        // ARCA lo procesó (autorizó el número) pero la respuesta se pierde.
+        if (reply.commit) answer(op, init.body);
         // Como un servidor que no contesta: espera al abort del cliente.
         await new Promise<void>((_, reject) => {
           const err = Object.assign(new Error("aborted"), { name: "AbortError" });
@@ -117,6 +139,8 @@ export function createFakeArca(opts: { initialLast?: Record<string, number> } = 
     fetch,
     calls,
     last,
+    issued,
+    informed,
     enqueue(op, reply) {
       const q = queue.get(op) ?? [];
       q.push(reply);

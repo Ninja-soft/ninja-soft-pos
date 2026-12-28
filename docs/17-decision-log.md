@@ -8462,3 +8462,34 @@ El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encol
 ### Rollback
 
 Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
+
+## ADR-238: anon sólo tiene SELECT por el Data API en las tablas de la allowlist (SEC-67)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270204170000_sec67_anon_select_allowlist.sql` · **Base:** ADR-184 (SEC-07, grants explícitos), ADR-211 (SEC-49c, `anon-public-tables.json`)
+
+### Contexto
+
+SEC-07 le dejó a anon el SELECT que ya tenía en casi todas las tablas de `public` ("RLS decide las filas"). En prod, 245 tablas/vistas (241 en `grants.expected.json` + los 4 catálogos de SEC-49c, todavía sin aplicar en prod), entre ellas `offline_sales`, `sales`, `customers`, `tenants`, `users`, `audit_logs`, `payments`. RLS le devuelve 0 filas a anon en todas salvo `plans` y `features`, pero el grant es superficie: un error en una policy o en un helper (`is_internal`, `current_tenant_id`) se vuelve una fuga por `/rest/v1`.
+
+### Decisión
+
+1. **`revoke select … from anon` en 239 tablas/vistas**, una línea por tabla (sin `on all tables`, como SEC-07): todas las que tenían `s` para anon en `grants.expected.json` salvo `plans` y `features`. Incluye la vista `acc_journal_lines`. authenticated y service_role no cambian.
+2. **Allowlist sin cambios: `plans` y `features`** (alta y login sin sesión, ADR-211). Nada más tiene lector anon.
+3. **Guardas:** `tests/unit/anonAllowlist.test.ts` exige que el SELECT de anon en `grants.expected.json` sea exactamente la allowlist (ni por columna), con tope de 2 tablas (agrandarla obliga a tocar el test y justificarlo en un ADR), y que la migración revoque cada tabla que SEC-07 dejó abierta. La paridad estricta del job `rls` (`GRANTS_PARITY_STRICT=1`) hace que una tabla con SELECT de anon fuera del esperado rompa CI, y `tests/integration/rls-sec67-anon-select.test.ts` recorre con la anon key cada tabla/vista del esperado: la allowlist responde, el resto da `42501 permission denied`; las RPC públicas siguen andando. Las tablas nuevas nacen sin grants para anon (default privileges de `postgres` no incluyen anon). `grantsMigration.test.ts` deshace SEC-67 al comparar contra el objetivo de SEC-07.
+4. El barrido de superficie (`scripts/security/surface-sweep.mjs`) no cambia: ya toma la allowlist de `anon-public-tables.json`; las tablas revocadas pasan de `ok` (vacío) a `ok` (denegado).
+
+### Evidencia de que nada anónimo se rompe (prod, sólo lectura, 2026-12-27)
+
+- Policies SELECT/ALL de `public` que aplican a anon/public y no dependen de sesión: sólo `features`, `feature_flags`, `payment_providers`, `plan_addons`, `shipping_providers` (`using (true)`); `plans_select` deja ver `tenant_id is null`. Las policies de `plans` y `features` no consultan otras tablas; `is_internal()` sale en `false` sin claim antes de leer `system_settings`.
+- Páginas públicas: `/c/[slug]` (`public_catalog`), `/c/[slug]/pedido/[token]` (`public_catalog_order_status`), `/p/[slug]/[code]` (`public_product_sheet`), `/presupuesto/[token]` (`quote_public_get`), `/pagar` y `/developers` (Edges), alta y login (`plans`, `features`, `ai_public_config`): todas SECURITY DEFINER o la allowlist. `/customer-display`, `(app)`, `(kds)` y `(reparto)` exigen sesión. `lib/health.ts` sondea `plans`.
+- Edges que usan la anon key crean el cliente con el `Authorization` del usuario (authenticated); las públicas usan service_role. Sin policies de `storage` para anon ni Realtime anónimo en páginas públicas.
+- Funciones INVOKER ejecutables por anon que leen tablas (`tax_param`, `acc_tenant_gone`, `adjust_product_stock`, `register_stock_waste`): no tienen llamador anónimo; los que las usan son DEFINER o autenticados. Llamadas directas de anon pasan de NULL/vacío a `42501`, sin fuga. Deuda (no bloquea): revocar EXECUTE de anon en esas INVOKER, o un test que detecte INVOKER ejecutables por anon que lean tablas fuera de la allowlist.
+
+### Alternativas descartadas
+
+- **`revoke select on all tables in schema public from anon` + grant a la allowlist:** más corto, pero barrería en silencio tablas que otra migración de la tanda abra a propósito; la lista explícita queda auditada y la paridad del esperado ya detecta la deriva.
+- **Dejar el SELECT y confiar en RLS:** es el estado que esta tarea cierra.
+
+### Deploy y rollback
+
+Compatible hacia atrás (el código de `main` no lee esas tablas como anon). Se aplica después de SEC-49c (`20270202150000`). Rollback: `grant select on table public.<t> to anon;` por tabla.

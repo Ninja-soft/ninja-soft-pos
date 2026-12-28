@@ -8533,6 +8533,56 @@ El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encol
 
 Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
 
+## ADR-237: Botón de arrepentimiento con pedido por RPC, aprobación en Cobranzas y reintegro idempotente (FIS-055)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar con abogado) · **Migración:** `20270204160000_fis055_boton_arrepentimiento.sql` · **Edge:** `platform_withdrawal_refund` · **Hito:** H133 · **Base:** ADR-115 (ledger), ADR-128 (NC pendiente de H130), ADR-205 / ADR-216 (rate limit público e IP confiable), ADR-215 (tope en el middleware), ADR-052 (`internal_scope()`), ADR-067 (reintegro por MP)
+
+### Contexto
+
+El dueño decidió sumar el botón de arrepentimiento (spec cobranza §22 #14). Requisitos verificados en las fuentes oficiales el 2026-12-27:
+
+- **Res. 424/2020 SCI** (B.O. 05/10/2020, `boletinoficial.gob.ar/detalleAviso/primera/235729/20201005`): link "BOTÓN DE ARREPENTIMIENTO" de "acceso fácil y directo desde la página de inicio", en "un lugar destacado, en cuanto a visibilidad y tamaño" (art. 2); "el proveedor no podrá requerir al consumidor registración previa ni ningún otro trámite" (art. 2); "dentro de las VEINTICUATRO (24) horas y por el mismo medio" se informa el "código de identificación de arrepentimiento o revocación" (art. 1).
+- **Ley 24.240 art. 34** (`argentina.gob.ar/normativa/nacional/ley-24240-638/actualizacion`): "DIEZ (10) días corridos contados a partir de la fecha en que se entregue el bien o se celebre el contrato, lo último que ocurra, sin responsabilidad alguna"; la facultad "no puede ser dispensada ni renunciada"; los gastos de devolución son del proveedor. El art. 34 no dice expresamente cómo se reintegra el precio (eso está en el art. 1110 y ss. del Código Civil y Comercial, que no se leyó).
+
+Antes de esto sólo existía la baja a fin de período (`cancel_at_period_end`). No hay landing: `/` redirige a `/pos` y, sin sesión, a `/login`, que es la página de inicio real del sitio.
+
+### Decisión
+
+1. **Dónde está el link:** en el pie del layout de auth (`/login`, `/signup`, `/recover`…), con el texto exacto "Botón de arrepentimiento", tamaño `text-sm` y subrayado; lleva a `/arrepentimiento` (pública en el middleware, con tope de 60 por minuto por IP en el borde). En el panel del dueño, una tarjeta en Suscripción mientras corre el plazo o hay un pedido. La tarjeta pedía `components/landing`, que no existe.
+2. **Contratación y plazo** (`platform_withdrawal_contract`): la fecha más tardía entre el alta de la suscripción y el primer pago (análogo de "celebración o entrega, lo último que ocurra"); plazo hasta esa fecha de Argentina + 10 días, inclusive. Se mide a la **fecha del pedido**, no a la de la resolución. Vitalicios: no aplica. Default de la tarjeta: aplica a todo cliente dentro del plazo, sin preguntar si es consumidor final.
+3. **Tabla `platform_withdrawal_requests`** con código `ARR-AAMMDD-XXXXXX`, origen (`public` | `owner`), negocio opcional, email, CUIT o DNI, motivo, estado (`received`, `approved`, `refunded`, `rejected_out_of_term` y, además de los de la tarjeta, `rejected_no_contract` para pedidos de la web que no corresponden a ninguna contratación), plan de reintegro congelado y quién resolvió. Sin baja física (registro legal). RLS: SELECT sólo operadores de cobranza (`internal_scope()` y rol Cobranzas, admin o super_admin: hay datos personales); anon sin ningún privilegio; nadie escribe por el Data API.
+4. **Web pública `public_withdrawal_request`** (anon, SECURITY DEFINER): honeypot, validación (email; documento de 7 a 11 dígitos), `_public_rate_hit` 5 por IP (`cf-connecting-ip`), 3 por email y 300 global cada 10 minutos, dedupe 24 h por email + documento. Vincula el negocio sólo si el email es del dueño activo de exactamente uno (no lo revela). El código vuelve en la respuesta (mismo medio, en el acto) y se encola por email (`withdrawal_received`); las variables que escribe el usuario van escapadas.
+5. **Dueño** (`owner_withdraw_subscription`): dentro del plazo crea el pedido `received` y marca `cancel_at_period_end` (frena el próximo cobro; la UI pausa el preapproval); fuera de plazo queda `rejected_out_of_term` con el motivo, y también recibe código. Un pedido vigente se devuelve en vez de duplicarse.
+6. **Staff en Cobranzas › Arrepentimientos** (operador de cobranza: Cobranzas, admin o super_admin). Aprobar: la suscripción y el negocio pasan a `cancelled` ya (mismo criterio que `internal_set_subscription_status`), la UI cancela el preapproval, y se congela el plan: pagos aprobados desde la contratación, los cargos que pagaron y los cargos abiertos desde la contratación. Un pedido fuera de término no se aprueba (`out_of_term`) y uno en término no se rechaza por plazo (`in_term`).
+7. **Reintegro** (`_withdrawal_apply_refund`, idempotente): anula los cargos (`charge_void`, clave `wdr-void:`), revierte los pagos (`refund` al debe, clave `wdr-rev:`, pago `refunded`), deja la NC en `platform_fiscal_pending` (`credit_note`, concept nuevo `withdrawal`, clave `wdr-nc:`, `pending_h130`) y marca el pedido `refunded`. Repetirlo devuelve el pedido sin tocar nada. Por Mercado Pago, la Edge `platform_withdrawal_refund` devuelve el total de cada pago de MP del plan con la credencial de plataforma y `X-Idempotency-Key` fija por pedido y pago (`classifyMpRefund` de ADR-067) y marca el pedido sólo si MP devolvió todo y no quedan pagos para registrar a mano; si no, el staff lo registra (transferencia, efectivo u otro, con referencia). Sin nada pagado, aprobar cierra el pedido directamente. **No aplica el tope de condonación de ADR-128**: es una obligación legal, no plata que se resigna.
+8. **`audit_logs`** en cada paso: `withdrawal_requested`, `withdrawal_cancel_scheduled`, `withdrawal_rejected`, `withdrawal_approved`, `withdrawal_refunded` y el intento de MP de la Edge.
+9. **No es una feature de plan**: es una obligación legal para todo negocio. No entra en `features` ni en `plans.limits.modules` (no se puede apagar por plan).
+10. **Texto legal en un solo archivo** (`lib/legal/arrepentimiento.ts`) más dos plantillas de email, marcado "a validar" para FIS-056.
+
+**Alternativas descartadas.** (a) Aprobar solo, sin staff: el reintegro por MP mueve plata real y los pedidos de la web pueden no tener negocio; la cancelación queda igual inmediata al aprobar y el pedido frena el próximo cobro desde el momento en que se hace. (b) INSERT de anon con RLS: la tarjeta lo prohíbe y no permite el rate limit ni el dedupe. (c) Medir el plazo a la fecha de resolución: perjudica al cliente si el staff tarda.
+
+### Puntos a revisar con un abogado (FIS-056)
+
+- Si "lo último que ocurra" se interpreta como el primer pago (como se implementó) o como el alta; qué pasa con un cambio de plan o una recontratación dentro de la misma suscripción (hoy no abre un plazo nuevo).
+- Si corresponde aplicarlo a clientes empresa (hoy se aplica a todos, opción más segura).
+- Si alcanza con el link en el pie de `/login` como "página de inicio" y con su tamaño actual.
+- El plazo de reintegro y el medio: hoy por el mismo medio de pago (MP) o el que registre el staff, sin plazo automático.
+- Si el código entregado en pantalla al instante y por email cumple "por el mismo medio".
+- Redacción de la página, del panel del dueño y de los dos emails.
+
+### Riesgos y seguimiento
+
+- La aprobación cancela el negocio (`tenants.status = 'cancelled'`) como la baja del staff: el dueño pierde el acceso al aprobar. FIS-059 (espejo `tenants.status`) puede reemplazar ese update.
+- Pedidos de la web sin negocio vinculado: el staff pega el ID del negocio al aprobar.
+- **Revisión independiente (corregido en el PR):** la tabla y la bandeja tienen datos personales, así que sólo las leen operadores de cobranza (no todo el staff); un pedido de la web pública sin resolver no bloquea el botón del dueño (lo puede haber hecho un tercero con su email) y el staff verifica la identidad antes de aprobarlo (la UI lo avisa); el pedido del dueño no se puede rechazar "sin contratación"; dos clics del dueño dejan un solo pedido (advisory lock por negocio); la NC sólo se encola por cargos cobrados (lo abierto nunca se facturó); si entra un pago después de aprobar, reintegrar falla con `plan_outdated` y aprobar de nuevo recongela el plan; la Edge contesta `ok: false` si MP devolvió pero no se pudo registrar.
+- **Aceptado, sin cambio:** sin `cf-connecting-ip` (llamada directa a la API sin pasar por Cloudflare, que en prod no ocurre) no hay tope por IP, como decidió SEC-34; quedan el de email (3 cada 10 min) y el global. Al anular los cargos, un crédito que no es pago (bonificación, condonación) que los cubría queda como saldo a favor del negocio cancelado, como en `internal_billing_void_charge`. Registrar a mano un reintegro que además se hizo por MP es error humano: la UI pide usar el botón de MP para pagos de MP.
+- La Edge necesita deploy; sin ella, el reintegro se registra a mano. La NC espera a H130.
+- El tope por email limita el relay de emails a terceros; el global corta una inundación (con riesgo de bloquear pedidos legítimos durante 10 minutos en un ataque).
+
+### Rollback
+
+La migración es aditiva: sin la Edge ni el front, las tablas y RPC quedan sin uso. El check ampliado de `platform_fiscal_pending` es compatible.
+
 ## ADR-238: anon sólo tiene SELECT por el Data API en las tablas de la allowlist (SEC-67)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270204170000_sec67_anon_select_allowlist.sql` · **Base:** ADR-184 (SEC-07, grants explícitos), ADR-211 (SEC-49c, `anon-public-tables.json`)

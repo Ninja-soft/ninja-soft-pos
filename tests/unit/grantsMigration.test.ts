@@ -114,6 +114,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270204130000_fis014_reversa_percepciones_devolucion.sql",
     sql: "grant select on table public.sale_return_tax_lines to authenticated;",
   },
+  // FIS-055 (ADR-237): pedidos del botón de arrepentimiento; staff lee por RLS (internal_scope), escribe sólo por RPC.
+  platform_withdrawal_requests: {
+    migration: "20270204160000_fis055_boton_arrepentimiento.sql",
+    sql: "grant select on table public.platform_withdrawal_requests to authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

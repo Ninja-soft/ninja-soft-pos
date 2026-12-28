@@ -1512,7 +1512,8 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] NC y ND con `CbtesAsoc` y tope de montos.
   - [ ] Refacturación, también por letra equivocada.
   - [ ] Bonificaciones: sobre el próximo cargo, crédito a cuenta, meses sin cargo y condonación. Todas con topes por nivel y aprobación.
-  - [ ] Baja con devolución y botón de arrepentimiento.
+  - [ ] Baja con devolución.
+  - [x] Botón de arrepentimiento (FIS-055 · [ADR-237](./17-decision-log.md), Res. 424/2020 SCI y Ley 24.240 art. 34): link en el pie de `/login` (página de inicio), página pública `/arrepentimiento` sin registro con código de identificación en pantalla y por email, botón del dueño durante los 10 días corridos, bandeja en Cobranzas › Arrepentimientos (aprobar cancela ya; reintegro por Mercado Pago con la Edge `platform_withdrawal_refund` o registrado por el staff; NC pendiente de H130). Migración `20270204160000_fis055_boton_arrepentimiento`. Tests `tests/unit/withdrawal.test.ts`, `tests/integration/rls-arrepentimiento.test.ts`, `tests/e2e/arrepentimiento.spec.ts`. Texto legal a validar con un abogado (FIS-056).
 - [ ] **H134 · F20-8: suscripción por cuenta corriente.** En producción desde el 14/10 ([ADR-120](./17-decision-log.md), #420): migración `20261116100000_cobranza_cuenta_corriente` aplicada y Edges `mp_billing_webhook` y `mp_subscription_checkout` desplegadas (webhook en `hooks.soft.ninja`).
   - [x] Avisos de cobro periódicos (`statement_frequency`): una vez por cuota, cada N días hasta que pague o resumen mensual, días antes del vencimiento y destinatarios por negocio; cron diario `platform-payment-notices` y envío manual.
   - [x] Cuentas bancarias con CBU validado, cargadas con el editor de Transferencia (logos de bancos), y email y WhatsApp para comprobantes.

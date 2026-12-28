@@ -18,6 +18,7 @@
     { "sig": "public_catalog_order_status(p_token text)", "group": "catalogo", "reason": "Estado del pedido público por token secreto; rate limit 60/min por token y 300/min por IP (SEC-34)." },
     { "sig": "public_plans()", "group": "landing", "reason": "Planes y precios públicos de la landing." },
     { "sig": "public_product_sheet(p_slug text, p_product uuid)", "group": "catalogo", "reason": "Ficha pública de un producto del catálogo publicado. Sin rate limit en SQL (lectura de alto tráfico): freno en el borde (ADR-205)." },
+    { "sig": "public_withdrawal_request(p_email text, p_doc text, p_name text, p_reason text, p_website text)", "group": "legal", "reason": "Botón de arrepentimiento (Res. 424/2020 SCI): la norma prohíbe pedir registración previa. Sólo inserta el pedido y encola el email con el código; honeypot, rate limit 5/10 min por IP (cf-connecting-ip), 3/10 min por email y 300/10 min global, dedupe 24 h (FIS-055 · ADR-237)." },
     { "sig": "quote_public_get(p_token text)", "group": "presupuesto", "reason": "Presupuesto público (/p/...) por token secreto; rate limit 60/min por IP (SEC-34)." },
     { "sig": "quote_public_respond(p_token text, p_accept boolean, p_name text, p_comment text)", "group": "presupuesto", "reason": "El cliente acepta o rechaza el presupuesto por token; rate limit 5/min por token y 20/min por IP (SEC-34)." }
   ]

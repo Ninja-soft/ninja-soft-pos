@@ -142,7 +142,7 @@ export interface NextStep {
 export interface FiscalPendingRow {
   id: string;
   kind: "debit_note" | "credit_note";
-  concept: "interest_collected" | "interest_month" | "interest_waiver";
+  concept: "interest_collected" | "interest_month" | "interest_waiver" | "withdrawal";
   amount_cents: number;
   period_month: string | null;
   status: "pending_h130" | "cancelled" | "issued";

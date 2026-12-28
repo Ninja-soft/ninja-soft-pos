@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import type { Route } from "next";
+import { Undo2 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { LogoNinjaPos, LogoNinjaSoft } from "@/components/brand/Logo";
 import { ValuePanel } from "@/components/auth/ValuePanel";
 import { RememberedBusinessChip } from "@/components/auth/RememberedBusinessChip";
 import { cn } from "@/lib/utils/cn";
 import { LAST_BUSINESS_KEY } from "@/lib/auth/rememberedBusiness";
+import { WITHDRAWAL_LINK_LABEL, WITHDRAWAL_PATH } from "@/lib/legal/arrepentimiento";
 
 // Layout de auth (login, signup, recuperar, blanquear, login interno).
 // Desktop (lg+): dos columnas, panel de marca fijo a la izquierda y el
@@ -70,21 +73,32 @@ export default function AuthLayout({
 
         <footer
           className={cn(
-            "mx-auto flex w-full items-center justify-center gap-2 border-t border-border text-xs text-muted-foreground lg:justify-start",
+            "mx-auto flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-3 border-t border-border text-xs text-muted-foreground lg:justify-between",
             width,
             isSignup ? "py-5" : "py-6",
           )}
         >
-          <span>Un producto de</span>
-          <a
-            href="https://soft.ninja"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Ninja Soft (se abre en una pestaña nueva)"
-            className="inline-flex rounded-sm opacity-80 outline-none transition hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          {/* Res. 424/2020 SCI: link "Botón de arrepentimiento" de acceso
+              directo desde la página de inicio, sin registro (FIS-055). */}
+          <Link
+            href={WITHDRAWAL_PATH as Route}
+            className="inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-sm font-semibold text-foreground underline underline-offset-4 outline-none transition hover:text-ninja-flameSoft focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <LogoNinjaSoft className="h-4 w-auto" />
-          </a>
+            <Undo2 size={15} aria-hidden />
+            {WITHDRAWAL_LINK_LABEL}
+          </Link>
+          <span className="inline-flex items-center gap-2">
+            <span>Un producto de</span>
+            <a
+              href="https://soft.ninja"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Ninja Soft (se abre en una pestaña nueva)"
+              className="inline-flex rounded-sm opacity-80 outline-none transition hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <LogoNinjaSoft className="h-4 w-auto" />
+            </a>
+          </span>
         </footer>
       </div>
     </div>

@@ -6,7 +6,9 @@
 //   1. Cron (pg_cron + pg_net cada minuto si arca_any_due()): header
 //      X-Cron-Secret == platform_secrets('internal_cron').token. Procesa la
 //      cola de los negocios con trabajo (arca_due_tenants) y sus tareas de
-//      CAEA, dentro de un presupuesto de tiempo.
+//      CAEA, dentro de un presupuesto de tiempo. En los minutos 7-8 y 37-38
+//      además concilia la numeración por serie con FECompUltimoAutorizado
+//      (FIS-009 · ADR-243): sólo informa, nunca corrige números.
 //   2. Usuario (JWT; arca_edge_guard):
 //      cualquier miembro activo con la feature:
 //        { action: "emitir_venta", sale_id }      la factura de la venta recién hecha
@@ -44,6 +46,7 @@ import { cuitIsValid } from "../_shared/arca/padron.ts";
 import { processDocument, type AuthOutcome, type Snapshot, type WorkerDeps } from "../_shared/arca/worker.ts";
 import { runCaeaTasks, type CaeaTasks } from "../_shared/arca/caeaTasks.ts";
 import { isTransientWsaaCode, withRetry } from "../_shared/arca/retry.ts";
+import { runSeriesChecks, seriesCheckWindow, type SeriesRecordStatus, type SeriesToCheck } from "../_shared/arca/seriesCheck.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -333,6 +336,48 @@ function caeaDb(admin: SupabaseClient, tenantId: string) {
       await admin.rpc("arca_caea_checked", { p_tenant: tenantId, p_next: next.toISOString(), p_message: message });
     },
   };
+}
+
+// -----------------------------------------------------------------------------
+// Conciliación de numeración por serie (FIS-009 · ADR-243)
+// -----------------------------------------------------------------------------
+async function runSeriesCron(admin: SupabaseClient, deadline: number) {
+  const { data, error } = await admin.rpc("arca_series_to_check", { p_limit: 20 });
+  if (error) throw new Error(`arca_series_to_check: ${error.message}`);
+  const series = (data ?? []) as SeriesToCheck[];
+  if (!series.length) return { checked: 0 };
+  // Un ticket por negocio y ambiente (cacheado 12 h en arca_tickets).
+  const authCache = new Map<string, Promise<AuthOutcome>>();
+  const summary = await runSeriesChecks(
+    {
+      auth: (s) => {
+        const k = `${s.tenant_id}:${s.environment}`;
+        let p = authCache.get(k);
+        if (!p) {
+          p = emitterOf(admin, s.tenant_id).then((e) => authFor(admin, s.tenant_id, s.environment, s.auth_mode, e.cuit));
+          authCache.set(k, p);
+        }
+        return p;
+      },
+      wsfe: (env) => createWsfeClient({ fetch: fetcher, endpoints: endpointsFor(env, envVars()), queryTimeoutMs: 10_000 }),
+      record: async (s, arcaLast, err) => {
+        const { data: st, error: e } = await admin.rpc("arca_series_check_record", {
+          p_tenant: s.tenant_id,
+          p_env: s.environment,
+          p_pto_vta: s.pto_vta,
+          p_cbte_tipo: s.cbte_tipo,
+          p_arca_last: arcaLast,
+          p_error: err,
+        });
+        if (e) throw new Error(`arca_series_check_record: ${e.message}`);
+        return st as SeriesRecordStatus;
+      },
+      deadline,
+    },
+    series,
+  );
+  console.log(JSON.stringify({ fn: "arca_wsfe", task: "series_check", ...summary }));
+  return summary;
 }
 
 // -----------------------------------------------------------------------------
@@ -672,7 +717,25 @@ Deno.serve(async (req: Request) => {
         out.push({ tenant: d.tenant_id, error: "failed" });
       }
     }
-    return json({ ok: true, tenants: out, ms: Date.now() - t0 });
+    // FIS-009: conciliación de numeración por serie, con lo que quede del presupuesto.
+    // Una serie puede tardar WSAA + 10 s de ARCA: no se empieza ninguna
+    // pasados los 28 s, así el tick no se pasa de los 40 s del presupuesto.
+    let series: unknown = null;
+    const seriesDeadline = t0 + CRON_BUDGET_MS - 12_000;
+    if (seriesCheckWindow(new Date())) {
+      if (Date.now() >= seriesDeadline) {
+        console.log(JSON.stringify({ fn: "arca_wsfe", task: "series_check", skipped: "presupuesto" }));
+        series = { skipped: "presupuesto" };
+      } else {
+        try {
+          series = await runSeriesCron(admin, seriesDeadline);
+        } catch (e) {
+          console.error(JSON.stringify({ fn: "arca_wsfe", task: "series_check", error: String(e) }));
+          series = { error: "failed" };
+        }
+      }
+    }
+    return json({ ok: true, tenants: out, series, ms: Date.now() - t0 });
   }
 
   // --- Usuario ----------------------------------------------------------------

@@ -151,7 +151,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [x] Almacenamiento de XML de request/response. *(sin Token ni Sign, por comprobante y por intento)*
   - [x] Cola fiscal robusta: pendientes, reintentos, bloqueados, rechazados, dead-letter y reproceso manual.
   - [x] Idempotencia fiscal por venta/tipo de comprobante/punto de venta. *(más recuperación con FECompConsultar ante un resultado incierto)*
-  - [x] Conciliación contra AFIP (`FECompUltimoAutorizado`) para detectar drift de numeración.
+  - [x] Conciliación contra AFIP (`FECompUltimoAutorizado`) para detectar drift de numeración. *(al emitir y, desde FIS-009 / ADR-243, periódica por serie cada 6 h en el tick del cron `arca-wsfe`: `arca_series_checks` con ok / drift_ahead / drift_behind / error, aviso al dueño, `audit_logs` `arca_series_drift` e incidente `arca`; sólo informa, nunca corrige números)*
 - [~] **Prerrequisitos fiscales (2026-10-12, ADR-043):** alícuotas IVA con exento y no gravado e impuestos internos (F18/H103), condición fiscal del receptor y padrones (F18/H104), punto de venta por sucursal (F17/H98). Comprobantes completos (tributos, M, FCE MiPyME, E, Transparencia Fiscal) en F18/H107. *Base fiscal hecha (ADR-068: alícuotas con exento y no gravado, internos, condición fiscal y padrones) y punto de venta por sucursal `stores.afip_pos_number` (ADR-072); faltan razón social y CUIT por sucursal (H98) y comprobantes completos (H107).*
 - [x] Gestión de certificados AFIP por tenant (almacenados encriptados). *(clave y CSR generados en la Edge, AES-256-GCM con `ARCA_KEY_ENC`; el front sólo ve metadata; delegación en NinjaSoft modelada y apagada hasta tener CUIT)*
 - [x] Panel de monitoreo de facturación electrónica:

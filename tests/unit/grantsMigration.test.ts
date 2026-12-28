@@ -93,6 +93,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270203180000_ops35_ops_incidents.sql",
     sql: "revoke all on table public.ops_collector_state from public, anon, authenticated;",
   },
+  // FIS-009 (ADR-243): conciliación de numeración por serie; dueño/encargado lee por RLS, escribe service_role.
+  arca_series_checks: {
+    migration: "20270205130000_fis009_arca_series_checks.sql",
+    sql: "grant select on table public.arca_series_checks to authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

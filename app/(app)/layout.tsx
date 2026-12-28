@@ -4,6 +4,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { homePath } from "@/lib/auth/redirect";
 import { businessDisplayNameOrNull } from "@/lib/branding/businessName";
 import { fetchTradeName } from "@/lib/branding/tradeName";
+import { APP_VERSION, baseReport } from "@/lib/health";
 import type { Metadata } from "next";
 
 // ADR-124: el nombre del negocio en la pestaña ("Kiosco Juan · NinjaSoft POS"),
@@ -52,5 +53,12 @@ export default async function AppLayout({
   }
   if (isDriver === true) redirect(homePath({ isInternal: false, hasTenant: true, isDriver: true }));
 
-  return <AppShell email={user.email ?? ""}>{children}</AppShell>;
+  // PRD-71: versión y commit del build al pie del menú (lo mismo que /api/health).
+  const build = { version: APP_VERSION, commit: baseReport(process.env).commit };
+
+  return (
+    <AppShell email={user.email ?? ""} build={build}>
+      {children}
+    </AppShell>
+  );
 }

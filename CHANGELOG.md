@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Acerca de más completo, como en NovoFlow (PRD-71 · ADR-246).** La versión queda siempre a la vista al pie del menú lateral (`NinjaSoft POS · v0.2.8 · d0fcdc7`, link a Acerca de; en la barra finita del POS sólo `v0.2.8`), en el POS, el panel del dueño y el panel interno. El historial de versiones tiene buscador "Buscar en las versiones" (sin tildes ni mayúsculas; abre las coincidencias y muestra sólo los cambios que coinciden) y páginas de 6 versiones. La fila "Dirección" muestra el dominio oficial y, si se entró por otro host, "Entraste por <host>". Los valores largos hacen wrap en vez de cortarse. Sin migración ni Edges.
+
 ---
 
 ## [0.2.8] - 2026-12-28

@@ -5,14 +5,19 @@ import pkg from "@/package.json";
 import history from "@/lib/releases/history.json";
 import {
   RELEASES,
+  RELEASES_PAGE_SIZE,
   changesLabel,
   compareVersions,
   environmentInfo,
   formatPublishedAt,
+  filterReleases,
   formatReleaseDate,
+  normalizeSearch,
+  paginate,
   releaseTimeline,
   sortReleases,
   technicalRecordUrl,
+  versionLabel,
   type ReleaseEntry,
 } from "@/lib/releases/history";
 import { addReleaseNote, localTime, parseNotesFile, technicalLeak } from "@/scripts/release.mjs";
@@ -38,6 +43,10 @@ describe("historial de versiones", () => {
     expect(tl[0]?.version).toBe(pkg.version);
     expect(tl[0]?.isCurrent).toBe(true);
     expect(tl.filter((r) => r.isCurrent)).toHaveLength(1);
+  });
+
+  it("la primera entrada de history.json es la versión de package.json", () => {
+    expect((history as ReleaseEntry[])[0]?.version).toBe(pkg.version);
   });
 
   it("marca la actual y oculta las que todavía no se desplegaron", () => {
@@ -81,6 +90,55 @@ describe("historial de versiones", () => {
     expect(environmentInfo("").label).toBe("Desconocido");
     expect(technicalRecordUrl("0.1.0")).toBeNull();
     expect(technicalRecordUrl("0.2.1")).toBe("https://github.com/Ninja-soft/ninja-soft-pos/blob/main/docs/releases/v0.2.1.md");
+  });
+});
+
+describe("historial · búsqueda y paginación (PRD-71)", () => {
+  const list = [
+    { ...entry("0.3.0", ["Cobrás con QR más rápido", "Tickets más claros"]), title: "Facturación más simple" },
+    { ...entry("0.2.9", ["Mejoras en la facturación electrónica", "Nuevo reporte de caja"]), title: "Caja y reportes" },
+    { ...entry("0.2.8", ["Promociones por día"]), title: "Promos" },
+  ];
+
+  it("normaliza sin tildes, mayúsculas ni espacios de más", () => {
+    expect(normalizeSearch("  FACTURACIÓN   Electrónica ")).toBe("facturacion electronica");
+    expect(normalizeSearch("Ñandú")).toBe("nandu");
+  });
+
+  it("sin búsqueda devuelve todo, sin mutar", () => {
+    expect(filterReleases(list, "   ")).toEqual(list);
+    expect(filterReleases(list, "")).not.toBe(list);
+  });
+
+  it("si coincide el título o la versión quedan todos sus cambios", () => {
+    const [r] = filterReleases(list, "FACTURACION MAS");
+    expect(r?.version).toBe("0.3.0");
+    expect(r?.changes).toHaveLength(2);
+    expect(filterReleases(list, "v0.2.8").map((x) => x.version)).toEqual(["0.2.8"]);
+    expect(filterReleases(list, "0.2.9")[0]?.changes).toHaveLength(2);
+  });
+
+  it("si no, sólo los cambios que coinciden (y descarta versiones sin ninguno)", () => {
+    const out = filterReleases(list, "facturación");
+    expect(out.map((r) => r.version)).toEqual(["0.3.0", "0.2.9"]);
+    expect(out[1]?.changes).toEqual(["Mejoras en la facturación electrónica"]);
+    expect(list[1]?.changes).toHaveLength(2); // no muta
+    expect(filterReleases(list, "inexistente")).toEqual([]);
+  });
+
+  it("pagina de a 6 y acota la página pedida", () => {
+    expect(RELEASES_PAGE_SIZE).toBe(6);
+    const nums = Array.from({ length: 14 }, (_, i) => i + 1);
+    expect(paginate(nums, 1)).toEqual({ items: [1, 2, 3, 4, 5, 6], page: 1, pageCount: 3 });
+    expect(paginate(nums, 3).items).toEqual([13, 14]);
+    expect(paginate(nums, 9).page).toBe(3);
+    expect(paginate(nums, 0).page).toBe(1);
+    expect(paginate([], 2)).toEqual({ items: [], page: 1, pageCount: 1 });
+  });
+
+  it("etiqueta de versión para el pie del menú", () => {
+    expect(versionLabel("0.2.8", "d0fcdc7")).toBe("NinjaSoft POS · v0.2.8 · d0fcdc7");
+    expect(versionLabel("0.2.8", null)).toBe("NinjaSoft POS · v0.2.8");
   });
 });
 

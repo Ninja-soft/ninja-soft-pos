@@ -1,8 +1,18 @@
 "use client";
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { arcaApi, type DocFilter } from "./api";
 import type { ArcaEnv } from "@/lib/arca/labels";
+import {
+  CAE_REPRINT_EVENT,
+  docHasCae,
+  fiscalPollDelay,
+  FISCAL_POLL_MAX_MS,
+  FISCAL_POLL_MS,
+  getProvisionalMarks,
+  type ProvisionalPrintMark,
+} from "@/lib/tickets/caeReprint";
 
 // Facturación electrónica ARCA (F3 · ADR-072).
 const KEY = ["arca"] as const;
@@ -48,6 +58,94 @@ export function useSaleFiscalDocuments(saleId: string | null, opts: { fastPoll?:
       return opts.fastPoll ? 2_000 : 8_000;
     },
   });
+}
+
+/**
+ * Estado del comprobante fiscal de una venta (FIS-002 · ADR-232). Lee
+ * `fiscal_documents` por RLS (nunca service_role). Mientras el comprobante
+ * está en camino se consulta cada 5 s (o `fastMs` los primeros `fastForMs`,
+ * ticket recién cobrado) hasta 2 min; después queda `refresh()` manual.
+ * Comparte la caché con useSaleFiscalDocuments.
+ */
+export function useFiscalDocStatus(
+  saleId: string | null,
+  opts: { enabled?: boolean; intervalMs?: number; fastMs?: number; fastForMs?: number; maxMs?: number } = {},
+) {
+  const enabled = (opts.enabled ?? true) && Boolean(saleId);
+  const intervalMs = opts.intervalMs ?? FISCAL_POLL_MS;
+  const maxMs = opts.maxMs ?? FISCAL_POLL_MAX_MS;
+  const startedAt = useRef(Date.now());
+  const [timedOut, setTimedOut] = useState(false);
+  useEffect(() => {
+    startedAt.current = Date.now();
+    setTimedOut(false);
+    if (!enabled) return;
+    const t = setTimeout(() => setTimedOut(true), maxMs);
+    return () => clearTimeout(t);
+  }, [saleId, enabled, maxMs]);
+
+  const q = useQuery({
+    queryKey: [...KEY, "sale", saleId],
+    queryFn: () => arcaApi.saleDocuments(saleId!),
+    enabled,
+    retry: false,
+    refetchInterval: (query) =>
+      fiscalPollDelay({
+        docs: query.state.data,
+        elapsedMs: Date.now() - startedAt.current,
+        intervalMs,
+        fastMs: opts.fastMs,
+        fastForMs: opts.fastForMs,
+        maxMs,
+      }),
+  });
+  const docs = q.data ?? [];
+  const doc = docs.find((d) => d.origin === "sale") ?? null;
+  const inFlight = doc != null && (doc.status === "pendiente" || doc.status === "enviando");
+  const { refetch } = q;
+  const refresh = useCallback(() => refetch(), [refetch]);
+  return {
+    ...q,
+    docs,
+    doc,
+    approved: docHasCae(doc),
+    /** Se dejó de consultar solo: el comprobante sigue en camino. */
+    pollingStopped: enabled && inFlight && timedOut,
+    refresh,
+  };
+}
+
+/** FIS-002: ventas de una lista que ya tienen CAE (sale_id → aprobado). */
+export function useSalesCaeStatus(saleIds: string[], enabled = true) {
+  const ids = [...new Set(saleIds)].sort();
+  return useQuery({
+    queryKey: [...KEY, "sales-cae", ids],
+    queryFn: async () => {
+      const rows = await arcaApi.salesCaeStatus(ids);
+      const out: Record<string, boolean> = {};
+      for (const r of rows) out[r.sale_id] = out[r.sale_id] || docHasCae(r);
+      return out;
+    },
+    enabled: enabled && ids.length > 0,
+    staleTime: 10_000,
+    retry: false,
+  });
+}
+
+/** FIS-002: marcas locales de tickets impresos sin CAE (se actualizan solas). */
+export function useProvisionalMarks(): Record<string, ProvisionalPrintMark> {
+  const [marks, setMarks] = useState<Record<string, ProvisionalPrintMark>>({});
+  useEffect(() => {
+    const sync = () => setMarks(getProvisionalMarks());
+    sync();
+    window.addEventListener(CAE_REPRINT_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(CAE_REPRINT_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+  return marks;
 }
 
 export function useFiscalEvents(enabled = true) {

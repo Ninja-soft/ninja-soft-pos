@@ -10,7 +10,11 @@
 // Sin dependencias de Supabase ni de red: la cola, el mailer y el cierre se
 // inyectan (los tests usan un mailer falso). El PDF se arma en el navegador,
 // así que este email no lo adjunta: lleva los datos de la factura y el enlace
-// de verificación de ARCA (adjuntarlo queda de seguimiento).
+// de verificación de ARCA.
+// TODO(FIS-053 · ADR-245): cuando exista el helper de PDF de factura del
+// servidor, sumar el adjunto en `send` (arca_wsfe/caeEmailDeps): SendArgs ya
+// acepta `attachments` (sendTenantEmail) y FIS-052 (ADR-236) dejó la cola con
+// adjuntos (_shared/emailAttachments.ts). La idempotencia y la cola no cambian.
 // =============================================================================
 
 export interface CaeEmailPayload {

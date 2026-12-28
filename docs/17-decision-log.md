@@ -8812,7 +8812,7 @@ Si el cajero manda el comprobante por email (`send_receipt_email`) antes de que 
 
 ### Riesgos y seguimiento
 
-- **Adjuntar el PDF con CAE:** necesita generar el PDF en el servidor (o la cola con adjuntos de FIS-052 + un render server-side). Queda de seguimiento.
+- **Adjuntar el PDF con CAE:** lo resuelve FIS-053 (ADR-245, helper de PDF de factura del servidor). El punto de enganche es `send` en `caeEmailDeps` de `arca_wsfe` (TODO en `_shared/arca/caeEmail.ts`): `sendTenantEmail` ya acepta `attachments` y la cola de FIS-052 (ADR-236) soporta adjuntos.
 - **Reintento de un envío fallido:** hoy queda `failed` con su evento y no se reintenta (la idempotencia lo bloquea). Un barrido de los `email_cae` `fallido` es el próximo paso si hace falta.
 - **Carreras sin barrido:** (i) `send_receipt_email` graba `receipt_emailed_at` después del SMTP: si el CAE llega mientras se manda el provisorio, el reenvío no sale; (ii) si la Edge muere entre `arca_apply_result` y el encolado, o entre el encolado y el cierre (email `pending` para siempre), nadie lo retoma. El seguimiento es un barrido de aprobados con CAE sin evento `email_cae` y de `receipt` `pending` viejos, bajo la misma idempotencia.
 - La venta anulada (`voided_at`) no recibe el reenvío; la dirección tiene que ser una sola (sin `,;<>"`).

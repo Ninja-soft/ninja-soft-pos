@@ -24,6 +24,9 @@
 //   --cf-threshold <$>   tope de identificación a consumidor final (por defecto 10000000).
 //   --max-retries <n>    reintentos por comprobante, transitorios y 10016 (por defecto 3).
 //   --out <dir>          carpeta del reporte (por defecto junto al certificado; nunca dentro del repo).
+//   --chaos              timeouts muy cortos (FIS-008, scripts/arca/chaos.ts): el
+//                        FECAESolicitar se corta antes de la respuesta para provocar
+//                        casos inciertos reales; --chaos-emit-ms=N ajusta el corte.
 //   --dry-run            ARCA falso en proceso (sin red ni certificado); reporte en una
 //                        carpeta temporal salvo --out.
 // Variables: ARCA_CUIT (si el certificado no la trae), ARCA_TA_PATH_DIR (tickets
@@ -55,6 +58,7 @@ export function parseArgs(argv) {
     cfThreshold: null,
     maxRetries: null,
     out: null,
+    chaos: false,
   };
   const int = (a, v, min, max) => {
     const n = Number(v);
@@ -69,6 +73,9 @@ export function parseArgs(argv) {
       return v;
     };
     if (a === "--dry-run") o.dryRun = true;
+    else if (a === "--chaos") o.chaos = true;
+    else if (/^--chaos-emit-ms=\d+$/.test(a)) continue; // lo valida wsfeTimeoutsFromArgs
+    else if (a.startsWith("--chaos-emit-ms")) throw new Error("Usá --chaos-emit-ms=N (milisegundos)");
     else if (a === "--count") o.count = int(a, next(), 1, 1000);
     else if (a === "--pv") o.pv = int(a, next(), 1, 99998);
     else if (a === "--seed") o.seed = int(a, next(), 0, 2 ** 31);
@@ -106,8 +113,11 @@ export function writeReport(dir, report, markdown) {
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const args = parseArgs(argv);
   const { runHomologacion, reportMarkdown } = await import("./arca/runner.ts");
+  const { wsfeTimeoutsFromArgs } = await import("./arca/chaos.ts");
+  const timeouts = wsfeTimeoutsFromArgs(argv);
   const { HOMO_ENDPOINTS } = await import("./arca/recorder.ts");
   const log = (l) => console.log(l);
   let deps;
@@ -158,6 +168,7 @@ async function main() {
       tickets: fileTickets(taDir),
     };
   }
+  if (timeouts.chaos) console.log(`  CAOS: FECAESolicitar con timeout de ${timeouts.emitTimeoutMs} ms (consultas ${timeouts.queryTimeoutMs} ms)`);
   // Antes de emitir nada: la carpeta del reporte tiene que estar fuera del repo.
   if (isInside(ROOT, path.resolve(out))) throw new Error("El reporte va fuera del repo (junto al certificado): elegí otra carpeta con --out");
 
@@ -173,6 +184,7 @@ async function main() {
     dni: args.dni ?? undefined,
     cfThreshold: args.cfThreshold ?? undefined,
     maxRetries: args.maxRetries ?? undefined,
+    ...(timeouts.chaos ? { chaos: true, queryTimeoutMs: timeouts.queryTimeoutMs, emitTimeoutMs: timeouts.emitTimeoutMs } : {}),
     log,
   });
   const base = writeReport(out, report, reportMarkdown(report));

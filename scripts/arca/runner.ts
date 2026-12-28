@@ -276,6 +276,8 @@ export interface RunnerDeps {
   retryDelayMs?: number;
   queryTimeoutMs?: number;
   emitTimeoutMs?: number;
+  /** Modo caos (FIS-008, --chaos): sólo se informa en el reporte; los timeouts llegan arriba. */
+  chaos?: boolean;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
@@ -333,6 +335,7 @@ export interface RunReport {
   pv: number;
   emisor: Emisor;
   seed: number;
+  chaos: boolean;
   mix: CaseKind[];
   requested: number;
   approved: number;
@@ -659,6 +662,7 @@ export async function runHomologacion(deps: RunnerDeps): Promise<RunReport> {
     pv,
     emisor,
     seed,
+    chaos: deps.chaos ?? false,
     mix,
     requested: deps.count,
     approved,
@@ -684,7 +688,7 @@ export function reportMarkdown(r: RunReport): string {
     "",
     `**${r.summary}**`,
     "",
-    `- Fuente: ${r.source} · punto de venta ${r.pv} · emisor ${r.emisor} · semilla ${r.seed}`,
+    `- Fuente: ${r.source} · punto de venta ${r.pv} · emisor ${r.emisor} · semilla ${r.seed}${r.chaos ? " · modo caos (timeouts cortos)" : ""}`,
     `- Inicio ${r.startedAt} · fin ${r.finishedAt}`,
     `- Aprobados: ${r.approved} de ${r.requested} · con observaciones: ${r.withObservations}`,
     `- Reintentos: transporte ${r.retries.transport} · transitorios ${r.retries.transient} · numeración (10016) ${r.retries.numbering} · reconciliados con FECompConsultar ${r.retries.reconciled}`,

@@ -15,6 +15,7 @@ import {
   type RunnerDeps,
 } from "@/scripts/arca/runner";
 import { HOMO_HOSTS } from "@/scripts/arca/recorder";
+import { wsfeTimeoutsFromArgs } from "@/scripts/arca/chaos";
 import { parseArgs, reportBase, writeReport } from "@/scripts/arca-homo-runner.mjs";
 import { createFakeArca, type FakeArca } from "../fixtures/arca/fakeArca";
 import * as F from "../fixtures/arcaSoap";
@@ -190,6 +191,22 @@ describe("reintentos y reconciliación", () => {
     expect(r.summary).toBe("10/10 consecutivos");
     expect(r.items[0]).toMatchObject({ nro: 1, reconciled: true, msSolicitar: -1 });
     expect(solicitudes(fake)).toHaveLength(10);
+  });
+
+  it("--chaos: timeouts cortos de FIS-008 y un timeout con commit se reconcilia sin duplicar", async () => {
+    const t = wsfeTimeoutsFromArgs(["--count", "5", "--chaos", "--chaos-emit-ms=60"]);
+    expect(t).toMatchObject({ chaos: true, emitTimeoutMs: 60 });
+    expect(parseArgs(["--chaos", "--chaos-emit-ms=60"]).chaos).toBe(true);
+    expect(() => parseArgs(["--chaos-emit-ms", "60"])).toThrow(/--chaos-emit-ms=N/);
+    const fake = createFakeArca({ approveA: true, echoConsulta: true });
+    fake.enqueue("FECAESolicitar", { timeout: true, commit: true });
+    const { d } = deps({ count: 5, chaos: true, emitTimeoutMs: t.emitTimeoutMs, queryTimeoutMs: t.queryTimeoutMs }, fake);
+    const r = await runHomologacion(d);
+    expect(r.summary).toBe("5/5 consecutivos");
+    expect(r.chaos).toBe(true);
+    expect(r.retries.reconciled).toBe(1);
+    expect(solicitudes(fake)).toHaveLength(5);
+    expect(reportMarkdown(r)).toContain("modo caos");
   });
 
   it("sin respuesta más allá de los reintentos: corta como transporte", async () => {

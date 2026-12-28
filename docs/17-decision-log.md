@@ -8712,7 +8712,7 @@ El criterio de cierre de F3 pide "100 comprobantes consecutivos en homologación
 - La B identificada usa un DNI de prueba (`--dni`, por defecto `20111222`) y la A la CUIT del certificado como receptor: si homologación los rechaza, se cambian por opción sin tocar código.
 - Consume ~100 números de las series de homologación del punto de venta y emite B de más de $10.000.000 (tope de identificación): es homologación, no tiene efecto fiscal.
 - Si otro proceso emite en el mismo punto de venta durante la corrida, corta: conviene un `--pv` exclusivo.
-- FIS-008 suma `--chaos` (timeouts muy cortos): `queryTimeoutMs` / `emitTimeoutMs` ya se inyectan en el núcleo.
+- `--chaos` (FIS-008, ADR-240) usa los timeouts de `scripts/arca/chaos.ts`; con un corte demasiado corto todos los pedidos quedan inciertos y la corrida puede agotar `--max-retries`: subir `--chaos-emit-ms`.
 
 ### Rollback
 

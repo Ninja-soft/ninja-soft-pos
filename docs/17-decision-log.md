@@ -8388,3 +8388,33 @@ OPS-35 junta los incidentes de operación en `ops_incidents`, pero nadie se ente
 ### Rollback
 
 `select cron.unschedule('ops-alerts');` (las tablas, funciones y plantillas pueden quedar; sin el job nadie encola).
+
+---
+
+## ADR-239: El drift nocturno publica sólo códigos y conteos (SEC-68)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Base:** ADR-098 (`deploy-check`), SEC-04 (drift.yml), ADR-209 (SEC-49, barrido de superficie), ADR-227 (OPS-29, simulacro de restore)
+
+### Contexto
+
+`ninja-soft-pos` es un repo **público**. `.github/workflows/drift.yml` corría `deploy-check --remote --advisors` contra producción y volcaba la salida completa al log del job, a `$GITHUB_STEP_SUMMARY` y al cuerpo de un issue `drift`: nombres de migraciones pendientes y huecos, Edge Functions desplegadas con su `verify_jwt` y los lints de los advisors de seguridad con sus objetos (funciones SECURITY DEFINER ejecutables por anon, `search_path` mutable, tablas sin RLS). Junto, eso es un mapa de ataque de prod legible por cualquiera. Los artefactos de Actions de un repo público también los baja cualquier usuario con sesión en GitHub.
+
+### Decisión
+
+1. **`deploy-check --summary`**: una sola línea, `deploy-check: OK|FAIL · errores: N · avisos: M · <código>: <n>, …, ADV-security: <total de lints>`. Sin `object`, `detail`, nombres de lints ni el plan. Un código que no tenga la forma `<letra><1-2 dígitos>` sale como `??`. Ante una excepción imprime un mensaje genérico: sólo pasan tal cual los de forma fija (`Management API (<x>) <status>`, faltan secrets). `summarize()` y `publicError()` son puras y tienen tests (`tests/unit/deployCheckSummary.test.ts`).
+2. **drift.yml** corre siempre con `--summary`. El log, el resumen y el issue llevan sólo esa línea, el código de salida y el link a la corrida (el ref se tapa igual, por las dudas). **No se sube el detalle como artefacto.**
+3. **El detalle se mira localmente**: `node --env-file=.env.local scripts/deploy-check.mjs --remote --advisors` (equivale a `pnpm deploy:check --remote --advisors` con las env cargadas). Documentado en `docs/13-deployment.md` §6.1.
+4. **Regla general para Actions en este repo:** lo derivado de prod (Management API, health de prod, smoke contra prod) se publica sólo como conteos o booleanos. Lo que sale de una base descartable de CI (Supabase local del runner: barrido de superficie `surface-sweep`, `rpc-role-matrix`, `restore-drill`, reportes de Playwright contra el stack local) puede ir completo al resumen o como artefacto, porque describe el esquema del repo, que ya es público, y no el estado de prod. Revisados: `ci.yml`, `restore-drill.yml` y `ci-cli-canary.yml` sólo publican datos del stack local y quedan como están.
+
+**Alternativas descartadas.** (a) Subir el detalle como artefacto con retención corta: en un repo público lo baja cualquiera con cuenta. (b) Cifrar el reporte con una clave pública del maintainer y subirlo: agrega manejo de claves para algo que se resuelve corriendo el script local en segundos.
+
+### Riesgos y seguimiento
+
+- El issue ya no dice *qué* migración o Edge falló: hay que correr el chequeo local para actuar. Es el costo aceptado.
+- Los conteos siguen siendo públicos (p. ej. "A2: 1" dice que hay una SECURITY DEFINER anon fuera de la allowlist, sin decir cuál). Es lo mínimo para que la alerta sirva.
+- Las corridas e issues `drift` anteriores a este cambio pueden tener el detalle completo: limpiarlos es manual (borrar las corridas y editar o borrar los issues).
+- `nightly.yml` (OPS-19, en otra tanda) llama a drift.yml por `workflow_call`; hereda este comportamiento. Su resumen del healthcheck de prod imprime `status`, `version`, `commit` y los nombres de los checks con su `ok`: revisar con esta regla cuando se junten las tandas.
+
+### Rollback
+
+Sacar `--summary` del paso de drift.yml (vuelve a publicar el detalle; no recomendado mientras el repo sea público).

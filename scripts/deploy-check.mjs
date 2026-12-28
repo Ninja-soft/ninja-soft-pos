@@ -53,7 +53,14 @@
 //   node --env-file=.env.local scripts/deploy-check.mjs --remote
 //   node --env-file=.env.local scripts/deploy-check.mjs --remote --advisors
 //   node scripts/deploy-check.mjs --json
-//   (CI nocturno: .github/workflows/drift.yml)
+//   node scripts/deploy-check.mjs --remote --advisors --summary
+//   (CI nocturno: .github/workflows/drift.yml, siempre con --summary)
+//
+// --summary (SEC-68 · ADR-239): imprime sólo OK/FAIL y la cantidad de
+// hallazgos por código ("M3: 1, A1: 2, ADV-security: 40"), sin nombres de
+// migraciones, Edge Functions, lints ni objetos. Es la única salida apta para
+// lugares públicos (logs, resumen e issues de Actions: el repo es público).
+// El detalle se mira localmente, sin --summary.
 //
 // Sale con 1 si hay errores (los avisos no cortan). La lógica es pura y se
 // exporta para los tests (tests/unit/deployCheck.test.ts).
@@ -367,6 +374,44 @@ export function allowlistNames(json) {
   return (json?.functions ?? []).map((f) => String(f.sig ?? f.name ?? "").replace(/\(.*$/, "").trim()).filter(Boolean);
 }
 
+/**
+ * SEC-68 (ADR-239): resumen sin identificadores para salidas públicas. Sólo
+ * códigos de hallazgo con su cantidad, totales y el total de lints de
+ * advisors; nunca `object`, `detail`, nombres de lints ni del plan.
+ */
+export function summarize(res) {
+  const findings = res?.findings ?? [];
+  const errors = findings.filter((f) => f.severity === "error").length;
+  const warnings = findings.length - errors;
+  const byCode = {};
+  for (const f of findings) {
+    const code = /^[A-Z]\d{1,2}$/.test(String(f.code)) ? f.code : "??";
+    byCode[code] = (byCode[code] ?? 0) + 1;
+  }
+  const codes = Object.entries(byCode)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([c, n]) => `${c}: ${n}`);
+  if (res?.advisors) {
+    const total = Object.values(res.advisors).reduce((a, n) => a + (Number(n) || 0), 0);
+    codes.push(`ADV-security: ${total}`);
+  }
+  const status = errors ? "FAIL" : "OK";
+  const line = `deploy-check: ${status} · errores: ${errors} · avisos: ${warnings} · ${codes.length ? codes.join(", ") : "sin hallazgos"}`;
+  return { status, errors, warnings, codes, line };
+}
+
+/**
+ * Mensaje de error apto para salidas públicas: sólo los errores de forma fija
+ * de la Management API (con su HTTP status); cualquier otro queda genérico
+ * (puede traer rutas, URLs o el ref del proyecto).
+ */
+export function publicError(e) {
+  const msg = e instanceof Error ? e.message : String(e);
+  if (/^Management API \((migraciones|functions|advisors)\) \d{3}$/.test(msg)) return `deploy-check: ERROR · ${msg}`;
+  if (/necesita SUPABASE_ACCESS_TOKEN y SUPABASE_PROJECT_REF$/.test(msg)) return "deploy-check: ERROR · faltan SUPABASE_ACCESS_TOKEN / SUPABASE_PROJECT_REF";
+  return "deploy-check: ERROR · no se pudo completar (correr localmente sin --summary para ver la causa)";
+}
+
 // ---------------------------------------------------------------------------
 // IO
 // ---------------------------------------------------------------------------
@@ -478,10 +523,12 @@ export async function run(argv, root) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const summary = process.argv.includes("--summary");
   try {
     const res = await run(process.argv, root);
     const errors = res.findings.filter((f) => f.severity === "error");
-    if (process.argv.includes("--json")) console.log(JSON.stringify(res, null, 2));
+    if (summary) console.log(summarize(res).line);
+    else if (process.argv.includes("--json")) console.log(JSON.stringify(res, null, 2));
     else {
       console.log(`Migraciones: ${res.migrations} · Edge Functions: ${res.functions} · públicas (verify_jwt = false): ${res.publicFunctions.length}`);
       if (res.plan) {
@@ -498,7 +545,7 @@ if (isMain) {
     }
     process.exit(errors.length ? 1 : 0);
   } catch (e) {
-    console.error(e instanceof Error ? e.message : String(e));
+    console.error(summary ? publicError(e) : e instanceof Error ? e.message : String(e));
     process.exit(2);
   }
 }

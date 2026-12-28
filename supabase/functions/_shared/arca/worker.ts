@@ -255,6 +255,12 @@ export interface WorkerDeps {
   wsfe(env: ArcaEnv, opts?: { queryTimeoutMs?: number }): WsfeClient;
   /** CUIT que factura en ese ambiente (para el QR cuando ARCA no responde). */
   cuitFor(env: ArcaEnv, snap: Snapshot): string | null;
+  /**
+   * FIS-003: después de que arca_apply_result aprueba con CAE (también una
+   * recuperación). El Edge reenvía el comprobante con CAE (caeEmail.ts). Un
+   * error acá nunca afecta la factura.
+   */
+  afterApproved?(id: string, snap: Snapshot): Promise<unknown>;
 }
 
 export type DocOutcome =
@@ -324,6 +330,14 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
       qr_url: url,
       ...extra,
     });
+    // FIS-003: reenvío del comprobante con CAE (la base decide si corresponde).
+    if (deps.afterApproved && doc.origin === "sale") {
+      try {
+        await deps.afterApproved(id, snap);
+      } catch {
+        // informativo: se ignora
+      }
+    }
     return { outcome };
   };
 

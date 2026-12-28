@@ -79,6 +79,8 @@ export interface ArcaSettings {
   contingency_since: string | null;
   /** ADR-155: qué propone la hoja de cobro (sin la migración no viene). */
   ticket_mode?: TicketMode;
+  /** FIS-003 (ADR-244): reenviar el comprobante con CAE por email (sin la migración no viene). */
+  email_on_cae?: boolean;
 }
 
 export interface ArcaCertificate {
@@ -273,7 +275,7 @@ const DOC_COLS =
 export const arcaApi = {
   config: () => rpc<ArcaConfig>("arca_config_get"),
   status: () => rpc<ArcaStatus>("arca_status"),
-  saveSettings: (p: Partial<Pick<ArcaSettings, "enabled" | "auth_mode" | "max_attempts" | "homo_min_approved" | "caea_enabled" | "caea_pto_vta" | "caea_timeout_seconds">>) =>
+  saveSettings: (p: Partial<Pick<ArcaSettings, "enabled" | "auth_mode" | "max_attempts" | "homo_min_approved" | "caea_enabled" | "caea_pto_vta" | "caea_timeout_seconds" | "email_on_cae">>) =>
     rpc<ArcaSettings>("arca_settings_save", { p }),
   setEnvironment: (env: ArcaEnv, reason?: string) =>
     rpc<{ ok: boolean }>("arca_set_environment", { p_environment: env, p_reason: reason ?? null }),

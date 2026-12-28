@@ -237,6 +237,44 @@ describe.skipIf(!enabled)("facturación ARCA · RLS, gating, cola y contingencia
     const { data: doc } = await ctx.cashier.client.from("fiscal_documents" as never).select("status, cae, cbte_nro").eq("id", ctx.docId).single();
     expect(doc).toMatchObject({ status: "aprobado", cae: "76412345678901", cbte_nro: 12 });
 
+    // FIS-003 (ADR-244): reenvío con CAE. Producción, flag, envío provisorio previo e idempotencia cae:{doc}.
+    const enq = () => rpc(ctx.admin, "arca_cae_email_enqueue", { p_doc: ctx.docId });
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "homologacion" });
+    await ctx.admin.from("fiscal_documents" as never).update({ environment: "produccion" } as never).eq("id", ctx.docId);
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "flag_apagado" });
+    expect((await rpc(ctx.cashier.client, "arca_settings_save", { p: { email_on_cae: true } })).error).not.toBeNull();
+    const flagOn = await rpc(ctx.owner.client, "arca_settings_save", { p: { email_on_cae: true } });
+    expect(flagOn.error).toBeNull();
+    expect(flagOn.data).toMatchObject({ email_on_cae: true });
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "sin_envio_previo" });
+    await ctx.admin
+      .from("sales")
+      .update({ receipt_email_to: "Cliente@Test.local", receipt_emailed_at: "2020-01-01T00:00:00Z" } as never)
+      .eq("id", ctx.saleId);
+    expect((await enq()).data).toMatchObject({
+      queued: true,
+      to: "cliente@test.local",
+      idempotency_key: `cae:${ctx.docId}`,
+      cae: "76412345678901",
+      cbte_nro: 12,
+    });
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "duplicado" });
+    expect((await rpc(ctx.owner.client, "arca_cae_email_enqueue", { p_doc: ctx.docId })).error).not.toBeNull();
+    const { data: queued } = await ctx.admin
+      .from("system_emails")
+      .select("recipient, kind, status")
+      .eq("tenant_id", ctx.tenant)
+      .eq("kind", "receipt");
+    expect(queued).toEqual([{ recipient: "cliente@test.local", kind: "receipt", status: "pending" }]);
+    const { data: caeEv } = await ctx.admin
+      .from("fiscal_document_events" as never)
+      .select("outcome, error_code")
+      .eq("document_id", ctx.docId)
+      .eq("action", "email_cae");
+    expect(caeEv).toEqual([{ outcome: "encolado", error_code: `cae:${ctx.docId}` }]);
+    await ctx.admin.from("fiscal_documents" as never).update({ environment: "homologacion" } as never).eq("id", ctx.docId);
+    await rpc(ctx.owner.client, "arca_settings_save", { p: { email_on_cae: false } });
+
     // Devolución → NC pendiente; se agotan los reintentos → dead-letter.
     const { data: ret } = await ctx.admin
       .from("sale_returns")

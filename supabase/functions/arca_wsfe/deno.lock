@@ -1,11 +1,15 @@
 {
   "version": "5",
   "specifiers": {
-    "npm:node-forge@1.5.0": "1.5.0"
+    "npm:node-forge@1.5.0": "1.5.0",
+    "npm:nodemailer@6.9.16": "6.9.16"
   },
   "npm": {
     "node-forge@1.5.0": {
       "integrity": "sha512-tgu4P1sZf7VLoFb6MYApMTG1R2wEItBN7GFtY180fgwO7ePGH7yIzRK97YsRiRJJZZTwEFOHnz+naCvz8DJgMQ=="
+    },
+    "nodemailer@6.9.16": {
+      "integrity": "sha512-psAuZdTIRN08HKVd/E8ObdV6NO7NTBY3KsC30F7M4H1OnmLCUNaS56FpYxyb26zWLSyYF9Ozch9KYHhHegsiOQ=="
     }
   },
   "remote": {

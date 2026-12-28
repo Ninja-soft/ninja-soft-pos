@@ -8560,3 +8560,39 @@ drop function public.cron_edge_urls_from_secret(boolean);
 ### Verificación
 
 `tests/integration/ops61-cron-urls-from-secret.test.ts` (job `rls`): después de las migraciones ningún cron tiene `https://`, y los que llaman a `/functions/v1/` leen `internal_cron`. Con `url`, reescribe sólo la URL, conserva `jobid`, horario, `active` y headers, y la segunda corrida da 0. Sin `url` y con `p_require_url`, aborta y no toca nada. Sin `url` en una base nueva, reescribe y la URL queda `null`. Una `url` inválida y un host de Supabase no reconocido abortan; una URL de un tercero no se toca. Ningún rol del Data API la ejecuta. También pasan `tests/unit/cronMigrationsLint.test.ts` y la paridad de grants (`grants.expected.json`).
+---
+
+## ADR-243: Conciliación periódica de numeración por serie dentro del tick de `arca-wsfe` (FIS-009)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205130000_fis009_arca_series_checks.sql` · **Base:** ADR-072 (cola fiscal ARCA), ADR-229 (OPS-35, `ops_incidents`), ADR-233 (FIS-004, ARCA falso para tests), ADR-208 (no aplica: no se programa ni reprograma ningún cron)
+
+### Contexto
+
+La numeración se concilia con ARCA sólo al emitir (`worker.ts`, pasos 3 y 4). Si alguien factura con el mismo punto de venta por fuera de NinjaSoft (otro sistema, la web de ARCA) y la serie está quieta, nadie lo ve hasta la próxima venta. La acción `ultimo_autorizado` de `arca_wsfe` existe, pero es manual. Verificado en prod el 2026-12-27 (sólo lectura): 24 comprobantes aprobados, todos de homologación, en 4 series; ningún comprobante de producción todavía (FIS-011).
+
+### Decisión
+
+1. **`arca_series_checks`**: una fila por serie (negocio, ambiente, PV, tipo) con `local_last`, `arca_last`, `status` (`ok`, `drift_ahead`, `drift_behind`, `error`), `message`, `drift_since` y `checked_at`. Es estado vigente, no historial: el historial de los desfasajes queda en `audit_logs`. RLS de lectura `tenant_id = (select current_tenant_id()) and (select arca_can_manage())` o `internal_scope()`. Escritura sólo `service_role`.
+2. **`arca_series_to_check(p_limit)`** (`service_role`): series con un aprobado CAE en los últimos 60 días (o con un desfasaje abierto, para que su incidente pueda resolverse aunque la serie quede quieta), sin chequear hace 6 h (1 h si el último dio error) y sin números en vuelo (`pendiente` / `enviando` con `cbte_nro`). Excluye el PV de CAEA, que tiene su propia numeración (`arca_caea_series`), y homologación con `auth_mode = 'delegado'`, porque usa la CUIT de la plataforma, compartida entre negocios, y el "desfasaje" sería ruido. La enumeración es un skip-scan recursivo sobre el índice parcial `fiscal_documents_number_uq`: una bajada de índice por serie, no un barrido de comprobantes.
+3. **`arca_series_check_record(...)`** (`service_role`): recalcula el último aprobado local en la misma transacción y clasifica. Si hay un número en vuelo o un aprobado de hace menos de 2 minutos, devuelve `busy` y no graba (carrera con el worker). Al **pasar** a desfasaje: `audit_logs` `arca_series_drift`. En producción, además, incidente `ops_incidents` (`arca`, `series_drift:<negocio>:<ambiente>:<pv>:<tipo>`, high) y, si es `drift_ahead`, aviso al dueño (`notifications`, tipo `afip`, 7 días). El mismo desfasaje en chequeos siguientes no repite el aviso. Un error de ARCA conserva el desfasaje detectado; al volver a `ok` se resuelve el incidente.
+4. **Sin cron nuevo.** `arca_any_due()` (cuerpo anterior copiado, md5 prod `5e64fefe…`) suma `or (minuto % 30 = 7 and exists (select 1 from arca_series_to_check(1)))`, así el job `arca-wsfe` existente despierta 2 veces por hora sólo si hay algo para chequear. La Edge, en modo cron, chequea hasta 20 series si está en la ventana de los minutos 7-8 / 37-38 (por si pg_net entrega tarde) y le quedan al menos 10 s del presupuesto, después de la cola. No se empieza una serie pasados los 28 s del tick (WSAA + 10 s de ARCA entran en los 40 s del presupuesto); si no hay tiempo se loguea `skipped: presupuesto`. Una respuesta sin `CbteNro` es error, no 0. Lógica pura en `_shared/arca/seriesCheck.ts`.
+5. **Sólo informa** (decisión por defecto de la tarjeta): nunca corrige números. La próxima emisión ya toma el último de ARCA.
+
+**Costo.** Por ventana: una enumeración por índice + hasta 20 `FECompUltimoAutorizado` (timeout 10 s, ticket WSAA cacheado). Cada serie se consulta a ARCA cada 6 h, unas 4 veces por día. En prod hoy: 0 series elegibles (las 4 de homologación tienen el último aprobado del 2026-12-05 y salen hasta 60 días después; con delegación no salen).
+
+**Alternativas descartadas.**
+- (a) Un cron nuevo cada 30 min: la tarjeta pide reutilizar el tick, y un job más es otra URL que mantener (ADR-208).
+- (b) Corregir la numeración local: el worker ya concilia al emitir; tocar números sin una venta es riesgo fiscal sin beneficio.
+- (c) Sumar el chequeo al flujo de cada tenant en `runTenant`: sólo correría para negocios con cola, justo lo contrario de "serie quieta".
+
+### Riesgos y seguimiento
+
+- FIS-010 suma la tarjeta "Numeración" en `ArcaMonitor` con "Chequear ahora".
+- Hasta que no haya negocios en producción (FIS-011), sólo homologación con certificado propio produce filas.
+- Si la ventana de la Edge y la de `arca_any_due` se desfasan (cambio de `SERIES_WAKE_MINUTE`), cambiar las dos.
+- En producción con delegación se chequea: la Edge usa la CUIT del negocio (no la de la plataforma), así que la serie es propia.
+- `drift_behind` no avisa al dueño: es más bien una mala configuración (CUIT, certificado o ambiente cruzados) y la ve el staff por el incidente.
+
+### Rollback
+
+Restaurar `arca_any_due()` con el cuerpo de `20261101100100_arca_facturacion.sql` y `drop function public.arca_series_check_record(uuid, text, integer, integer, bigint, text); drop function public.arca_series_to_check(integer); drop table public.arca_series_checks;`. La Edge sin la tabla sólo loguea el error del chequeo y sigue con la cola.

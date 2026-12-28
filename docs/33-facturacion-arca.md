@@ -57,9 +57,20 @@ Antes: Configuración > Impuestos con **condición frente al IVA y CUIT** del ne
 | Estado para el POS | `arca_status()` |
 | Worker y acciones | Edge `arca_wsfe` |
 | Lógica pura | `supabase/functions/_shared/arca/` (`wsaa`, `wsfe`, `comprobante`, `qr`, `pki`, `crypto`, `caea`, `errors`, `client`, `worker`, `caeaTasks`) |
-| Cron | `arca-wsfe`, cada minuto si `arca_any_due()` |
+| Conciliación de numeración (FIS-009) | `arca_series_checks`, `arca_series_to_check`, `arca_series_check_record`; lógica en `_shared/arca/seriesCheck.ts` |
+| Cron | `arca-wsfe`, cada minuto si `arca_any_due()` (también en los minutos 7 y 37 si hay series para conciliar) |
 
 Un comprobante en el worker: foto de la venta → importes (`sale_tax_lines`) → ticket WSAA (cacheado) → si tenía número de un intento incierto, recuperación con `FECompUltimoAutorizado` + `FECompConsultar` → `FECompUltimoAutorizado` → número siguiente guardado antes de mandar → `FECAESolicitar` → aprobado con CAE y QR, rechazado con observaciones, reintento con backoff (1, 2, 4 ... 60 minutos, dead-letter a los 10 intentos) o requiere acción.
+
+**Conciliación periódica de numeración (FIS-009, ADR-243).** Si alguien emite con el mismo punto de venta por fuera de NinjaSoft (otro sistema, la web de ARCA), la serie puede quedar desfasada sin que nadie lo vea hasta la próxima venta. En los minutos 7-8 y 37-38 de cada hora el tick de `arca_wsfe` pide `FECompUltimoAutorizado` de hasta 20 series (`arca_series_to_check`: emisión CAE en los últimos 60 días o con un desfasaje abierto, sin chequear hace 6 h o 1 h si dio error, sin números en vuelo; excluye el PV de CAEA y homologación con delegación) y lo graba con `arca_series_check_record`, que compara contra el último aprobado local:
+
+- `ok`: coinciden. Si venía en desfasaje, se resuelve el incidente.
+- `drift_ahead`: ARCA tiene más números. En producción: aviso al dueño (`notifications` tipo `afip`), `audit_logs` `arca_series_drift` e incidente `ops_incidents` `arca` / `series_drift:<negocio>:<ambiente>:<pv>:<tipo>`.
+- `drift_behind`: NinjaSoft tiene aprobados que ARCA no tiene (otra CUIT o certificado, ambiente cruzado). Audita e incidente, sin aviso al dueño.
+- `error`: ARCA no respondió o no hubo acceso; conserva el último desfasaje detectado.
+- `busy` (no graba): un número en vuelo o un aprobado de hace menos de 2 minutos.
+
+Sólo informa: nunca corrige la numeración. La próxima emisión ya toma el último de ARCA. En homologación se graba el estado, sin aviso ni incidente.
 
 ## 5. Contingencia CAEA
 

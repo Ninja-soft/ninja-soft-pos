@@ -1,13 +1,15 @@
 // ADR-111: la ventana del ticket espera el CAE en ventas fiscales y, con
 // "Imprimir ticket al cobrar", imprime sola sin abrir la ventana salvo error.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 const toast = vi.fn();
 let docs: { data: unknown[]; isSuccess: boolean; isError: boolean };
 let profilePaper = "80";
+let pollingStopped = false;
+const refresh = vi.fn();
 
 const sale = {
   sale: {
@@ -61,7 +63,14 @@ vi.mock("@/modules/promotions/hooks", () => ({ useSalePromotions: () => ({ data:
 vi.mock("@/modules/tenants/hooks", () => ({ useMyTenant: () => ({ data: { role: "cashier" } }) }));
 vi.mock("@/modules/arca/hooks", () => ({
   useArcaStatus: () => ({ data: { enabled: true } }),
-  useSaleFiscalDocuments: () => docs,
+  useFiscalDocStatus: () => ({
+    ...docs,
+    docs: docs.data,
+    doc: (docs.data as { origin?: string }[]).find((d) => d.origin === "sale") ?? null,
+    pollingStopped,
+    refresh,
+    isFetching: false,
+  }),
 }));
 vi.mock("@/modules/arca/api", () => ({ arcaApi: { emitirVenta: vi.fn(async () => ({ ok: true })) } }));
 vi.mock("@/components/arca/FiscalStatus", () => ({ FiscalStatus: () => <div>detalle fiscal</div> }));
@@ -69,14 +78,30 @@ vi.mock("@/components/sales/SalePayments", () => ({ SalePayments: () => <div>cob
 // ADR-119: todo comprobante sale del motor; acá sólo importa qué formato y
 // qué modelo se dibuja (vista previa, nodo que se imprime y nodo del email).
 vi.mock("@/components/invoices/InvoiceDocument", () => ({
-  InvoiceDocument: ({ format, style }: { format: string; style: { ticketModel: string; a4Model: string } }) => (
-    <div data-testid="ticket" data-format={format} data-invoice-model={format === "a4" ? style.a4Model : style.ticketModel}>
+  InvoiceDocument: ({
+    format,
+    style,
+    doc,
+  }: {
+    format: string;
+    style: { ticketModel: string; a4Model: string };
+    doc: { authorization: { code: string; due: string } | null; qrUrl: string | null };
+  }) => (
+    <div
+      data-testid="ticket"
+      data-format={format}
+      data-invoice-model={format === "a4" ? style.a4Model : style.ticketModel}
+      data-cae={doc.authorization?.code ?? ""}
+      data-cae-due={doc.authorization?.due ?? ""}
+      data-qr={doc.qrUrl ?? ""}
+    >
       TICKET
     </div>
   ),
 }));
 
 import { TicketModal } from "@/components/sales/TicketModal";
+import { markOfflineTicketPrinted, offlineSaleSynced } from "@/lib/tickets/caeReprint";
 
 const fiscalDoc = (d: Record<string, unknown>) => ({
   id: "d1",
@@ -115,6 +140,23 @@ beforeEach(() => {
   toast.mockReset();
   docs = { data: [], isSuccess: true, isError: false };
   profilePaper = "80";
+  pollingStopped = false;
+  refresh.mockReset();
+  // Storage en memoria: igual en jsdom y en Node con localStorage propio.
+  const mem = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, String(v)),
+      removeItem: (k: string) => void mem.delete(k),
+      clear: () => mem.clear(),
+      key: (i: number) => [...mem.keys()][i] ?? null,
+      get length() {
+        return mem.size;
+      },
+    },
+  });
 });
 afterEach(() => {
   vi.clearAllMocks();
@@ -213,5 +255,76 @@ describe("TicketModal · ventana visible", () => {
     expect(print).not.toHaveBeenCalled();
     btn.click();
     expect(print).toHaveBeenCalledTimes(1);
+  });
+});
+
+// FIS-002 · ADR-232: el ticket se actualiza solo con el CAE y, si lo impreso
+// era provisorio, se ofrece "Reimprimir con CAE" (nunca se reimprime solo).
+describe("TicketModal · reimpresión con CAE (FIS-002)", () => {
+  const approved = () =>
+    fiscalDoc({
+      status: "aprobado",
+      cae: "75123456789012",
+      cbte_nro: 45,
+      cae_vto: "2026-10-23",
+      qr_url: "https://www.afip.gob.ar/fe/qr/?p=x",
+    });
+
+  it("pendiente → aprobado: el provisorio pasa a la factura con CAE, vencimiento y QR sin recargar", async () => {
+    docs = { data: [fiscalDoc({ last_error_code: "wsaa_timeout" })], isSuccess: true, isError: false };
+    const { rerender } = setup({});
+    fireEvent.click(await screen.findByRole("button", { name: /Imprimir provisorio/ }));
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("Comprobante provisorio")).toBeInTheDocument();
+    expect(screen.getAllByTestId("ticket")[0]).toHaveAttribute("data-cae", "");
+    expect(screen.queryByText("Llegó el CAE")).toBeNull();
+
+    docs = { data: [approved()], isSuccess: true, isError: false };
+    rerender();
+    expect(await screen.findByText("Llegó el CAE")).toBeInTheDocument();
+    expect(screen.queryByText("Comprobante provisorio")).toBeNull();
+    const t = screen.getAllByTestId("ticket")[0]!;
+    expect(t).toHaveAttribute("data-cae", "75123456789012");
+    expect(t.getAttribute("data-cae-due")).not.toBe("");
+    expect(t).toHaveAttribute("data-qr", "https://www.afip.gob.ar/fe/qr/?p=x");
+    expect(screen.getByText(/Factura B N° 00003-00000045/)).toBeInTheDocument();
+    // No reimprime solo: sólo ofrece el botón.
+    await new Promise((r) => setTimeout(r, 400));
+    expect(print).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Reimprimir con CAE/ }));
+    expect(print).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.queryByText("Llegó el CAE")).toBeNull());
+  });
+
+  it("el botón aparece sólo con un CAE nuevo: sin provisorio impreso no se ofrece", async () => {
+    docs = { data: [approved()], isSuccess: true, isError: false };
+    setup({});
+    expect(await screen.findAllByTestId("ticket")).not.toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Reimprimir con CAE/ })).toBeNull();
+  });
+
+  it("provisorio impreso pero todavía sin CAE: no se ofrece", async () => {
+    docs = { data: [fiscalDoc({ last_error_code: "wsaa_timeout" })], isSuccess: true, isError: false };
+    setup({});
+    fireEvent.click(await screen.findByRole("button", { name: /Imprimir provisorio/ }));
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: /Reimprimir con CAE/ })).toBeNull();
+  });
+
+  it("venta offline con su ticket OFF-… impreso acá: con CAE se ofrece reimprimir", async () => {
+    markOfflineTicketPrinted("client-off");
+    offlineSaleSynced("client-off", sale.sale.id);
+    docs = { data: [approved()], isSuccess: true, isError: false };
+    setup({});
+    expect(await screen.findByRole("button", { name: /Reimprimir con CAE/ })).toBeInTheDocument();
+  });
+
+  it("después de 2 min sin CAE: botón manual Actualizar estado", async () => {
+    pollingStopped = true;
+    docs = { data: [fiscalDoc({ last_error_code: "wsaa_timeout" })], isSuccess: true, isError: false };
+    setup({});
+    fireEvent.click(await screen.findByRole("button", { name: /Actualizar estado/ }));
+    expect(refresh).toHaveBeenCalled();
   });
 });

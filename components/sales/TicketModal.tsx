@@ -24,7 +24,7 @@ import { printTargetLabel } from "@/lib/print/printers";
 import { SalePayments } from "@/components/sales/SalePayments";
 import { useSaleTaxLines } from "@/modules/tax/hooks";
 import { saleTaxTicket } from "@/lib/tax/ticket";
-import { useArcaStatus, useSaleFiscalDocuments } from "@/modules/arca/hooks";
+import { useArcaStatus, useFiscalDocStatus } from "@/modules/arca/hooks";
 import { arcaApi } from "@/modules/arca/api";
 import { ticketFiscal } from "@/lib/arca/ticket";
 import { arcaErrorMessage } from "@/lib/arca/labels";
@@ -47,6 +47,14 @@ import { InvoicePreview, ticketStyle } from "@/components/invoices/InvoicePrevie
 import { docOptions, invoiceFromTicket } from "@/lib/invoices/fromTicket";
 import { serviceOfItem, serviceOfSale } from "@/lib/invoices/serviceFields";
 import { warrantyOfItem } from "@/lib/warranty/ticket";
+import {
+  CAE_REPRINT_EVENT,
+  getProvisionalMark,
+  markCaeReprint,
+  markProvisionalPrint,
+  needsCaeReprint,
+  type ProvisionalPrintMark,
+} from "@/lib/tickets/caeReprint";
 
 export type { DetailTab };
 
@@ -80,9 +88,10 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
   // ADR-068: percepciones como líneas aparte y transparencia fiscal (B).
   const taxLines = useSaleTaxLines(open ? saleId : null);
   // F3 · ADR-072: factura electrónica de la venta (CAE + QR en el ticket).
-  // Mientras se espera el CAE se refresca seguido (ADR-111).
-  const fiscalDocs = useSaleFiscalDocuments(open ? saleId : null, { fastPoll: true });
-  const saleFiscalDoc = (fiscalDocs.data ?? []).find((d) => d.origin === "sale") ?? null;
+  // Mientras se espera el CAE se refresca seguido (ADR-111) y después cada
+  // 5 s hasta 2 min; pasado eso, "Actualizar estado" (FIS-002 · ADR-232).
+  const fiscalDocs = useFiscalDocStatus(open ? saleId : null, { fastMs: 2_000, fastForMs: AUTHORIZING_SLOW_MS });
+  const saleFiscalDoc = fiscalDocs.doc;
   // ADR-074: promociones aplicadas, una línea por promo en el ticket.
   const salePromos = useSalePromotions(open ? saleId : null);
   // Marca efectiva de la sucursal de la venta (logo y datos propios, ADR-049).
@@ -214,11 +223,34 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
   const autoPrintEnabled = reprint || Boolean(autoPrint) || Boolean(silent) || Boolean(saleProfile?.auto);
   const saleCopies = saleProfile?.copies ?? 1;
 
+  // FIS-002: marca local "el último ticket impreso no tenía CAE".
+  const [printMark, setPrintMark] = useState<ProvisionalPrintMark | null>(null);
+  useEffect(() => {
+    if (!open || !saleId) return;
+    const sync = () => setPrintMark(getProvisionalMark(saleId));
+    sync();
+    window.addEventListener(CAE_REPRINT_EVENT, sync);
+    return () => window.removeEventListener(CAE_REPRINT_EVENT, sync);
+  }, [open, saleId]);
+  const caeReprint = needsCaeReprint({ mark: printMark, doc: saleFiscalDoc });
+  const printCtx = useRef({ ready: false, fiscal: false, mark: false });
+  printCtx.current = {
+    ready: phase.kind === "ready",
+    fiscal: phase.kind === "ready" && phase.fiscal !== "none",
+    mark: Boolean(printMark),
+  };
+
   const printNow = useCallback((): boolean => {
     const ok = printTicketIsolated(printRef.current, saleCopies);
     setPrintFailed(!ok);
+    if (ok && saleId) {
+      const c = printCtx.current;
+      // Sin CAE todavía: provisorio impreso. Con CAE: ya no hace falta sugerir.
+      if (!c.ready) markProvisionalPrint(saleId);
+      else if (c.fiscal && c.mark) markCaeReprint(saleId);
+    }
     return ok;
-  }, [saleCopies]);
+  }, [saleCopies, saleId]);
 
   // Modo silencioso: si ARCA falla o tarda, o la impresión falló, se abre.
   const step = silent && !shown ? silentStep(phase, { printFailed }) : null;
@@ -589,6 +621,13 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
         errorText={errorText}
         nextAttemptLabel={nextAttemptLabel}
         canFix={canFix}
+        caeReprint={caeReprint}
+        onReprintCae={() => {
+          if (!printNow()) toast({ title: "No se pudo imprimir el ticket", variant: "error" });
+        }}
+        pollingStopped={fiscalDocs.pollingStopped}
+        onRefreshFiscal={() => void fiscalDocs.refresh()}
+        refreshBusy={fiscalDocs.isFetching}
       />
     </>
   );

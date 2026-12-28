@@ -43,6 +43,7 @@ import { PlanCards, type PlanCardModel } from "@/components/saas/PlanCards";
 import { PaymentHistory, type PaymentRecord } from "@/components/saas/PaymentHistory";
 import { useMyPaymentHistory } from "@/modules/saas/paymentHistory";
 import { SpinnerBlock } from "@/components/ui/Spinner";
+import { WithdrawalCard } from "@/components/dashboard-team/WithdrawalCard";
 import { appOrigin } from "@/lib/site";
 
 // Tipos de los RPC (no están en los tipos generados → cast laxo).
@@ -749,6 +750,9 @@ export function SubscriptionCard() {
           </CardContent>
         </div>
       </Card>
+
+      {/* ── Botón de arrepentimiento (FIS-055): visible durante los 10 días ── */}
+      {!planComped && <WithdrawalCard />}
 
       {/* ── Asistente IA (addon) ── */}
       <Card className="mt-3">

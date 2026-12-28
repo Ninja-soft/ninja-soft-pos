@@ -478,6 +478,54 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
     }),
     migration: "supabase/migrations/20261116300000_staff_participacion.sql",
   },
+  // FIS-055 (ADR-237): botón de arrepentimiento. Código de identificación
+  // dentro de las 24 h (Res. 424/2020 SCI); los encola la base al recibir y al
+  // resolver el pedido. Texto legal a validar (FIS-056).
+  {
+    key: "withdrawal_received",
+    label: "Arrepentimiento recibido",
+    description: "Le manda a quien usó el botón de arrepentimiento el código de identificación de su pedido.",
+    variables: ["codigo", "fecha", "plazo", "link"],
+    defaultSubject: "Recibimos tu pedido de arrepentimiento ({{codigo}})",
+    defaultHtml: emailLayout({
+      preheader: "Guardá el código de identificación de tu pedido.",
+      icon: "📝",
+      eyebrow: "Botón de arrepentimiento",
+      title: "Recibimos tu pedido",
+      intro: "Registramos tu pedido de revocación de la contratación de <b>NinjaPOS</b>. Este es tu código de identificación.",
+      rows: [
+        ["Código", "<b>{{codigo}}</b>"],
+        ["Fecha del pedido", "{{fecha}}"],
+        ["Plazo legal", "{{plazo}}"],
+      ],
+      cta: { href: "{{link}}", label: "Ver el botón de arrepentimiento" },
+      note: "Lo revisamos y te avisamos por este medio cuando quede resuelto. Si corresponde, te devolvemos todo lo pagado.",
+      reason: "Recibiste este email porque se pidió la revocación de una contratación de NinjaPOS con esta dirección.",
+    }),
+    migration: "supabase/migrations/20270204160000_fis055_boton_arrepentimiento.sql",
+  },
+  {
+    key: "withdrawal_resolved",
+    label: "Arrepentimiento resuelto",
+    description: "Avisa cómo quedó resuelto el pedido de arrepentimiento (aprobado, reintegrado o rechazado).",
+    variables: ["codigo", "estado", "motivo", "link"],
+    defaultSubject: "Tu pedido de arrepentimiento {{codigo}}: {{estado}}",
+    defaultHtml: emailLayout({
+      preheader: "Hay novedades sobre tu pedido de arrepentimiento.",
+      icon: "📬",
+      eyebrow: "Botón de arrepentimiento",
+      title: "Tu pedido: {{estado}}",
+      intro: "Actualizamos el estado de tu pedido de revocación de la contratación de <b>NinjaPOS</b>.",
+      rows: [
+        ["Código", "<b>{{codigo}}</b>"],
+        ["Estado", "{{estado}}"],
+        ["Detalle", "{{motivo}}"],
+      ],
+      cta: { href: "{{link}}", label: "Ver el botón de arrepentimiento" },
+      reason: "Recibiste este email porque pediste la revocación de una contratación de NinjaPOS con esta dirección.",
+    }),
+    migration: "supabase/migrations/20270204160000_fis055_boton_arrepentimiento.sql",
+  },
 ];
 
 /** Reemplaza {{variable}} por su valor; si falta, deja el placeholder. */
@@ -514,5 +562,8 @@ export function sampleVars(negocio: string): Record<string, string> {
     motivo: "El importe no coincide con la transferencia.",
     medio: "Transferencia bancaria",
     cuenta: "Banco Galicia · juan.perez.ns",
+    codigo: "ARR-261227-4F9C2A",
+    plazo: "Hasta el 06/01/2027 (10 días corridos)",
+    estado: "Reintegrado",
   };
 }

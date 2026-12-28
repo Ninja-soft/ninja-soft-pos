@@ -2350,6 +2350,20 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_sale_return_perception_split(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_sale_return_tax_lines_sync(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_sale_salon_take(p_store uuid, p_product uuid, p_variant uuid, p_qty numeric, p_from_reserve boolean)"
     },
     {
@@ -2918,6 +2932,48 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_warranty_plan_snapshot(p_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_apply_refund(p_request uuid, p_method text, p_reference text, p_detail jsonb, p_actor uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_build_plan(p_tenant uuid, p_contracted timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_withdrawal_html(p text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, extensions, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_new_code()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_notify_received(p_req platform_withdrawal_requests)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_withdrawal_notify_resolved(p_req platform_withdrawal_requests)"
     },
     {
       "anon": false,
@@ -7362,6 +7418,34 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "internal_withdrawal_mark_refunded(p_request uuid, p_method text, p_reference text, p_detail jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_withdrawal_refund_plan(p_request uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_withdrawal_requests(p_status text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_withdrawal_resolve(p_request uuid, p_action text, p_tenant uuid, p_note text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "inventory_movements(p_store_id uuid, p_product_id uuid, p_limit integer, p_before timestamp with time zone)"
     },
     {
@@ -8423,6 +8507,13 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "my_withdrawal_status()"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -8959,6 +9050,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "owner_set_billing_profile(p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "owner_withdraw_subscription(p_reason text)"
     },
     {
       "anon": false,
@@ -9875,6 +9973,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "platform_withdrawal_contract(p_tenant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "pos_order_config(p_tenant uuid)"
     },
     {
@@ -10275,6 +10380,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "public_rate_windows_sweep(p_batch integer, p_max_batches integer)"
+    },
+    {
+      "anon": true,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "public_withdrawal_request(p_email text, p_doc text, p_name text, p_reason text, p_website text)"
     },
     {
       "anon": false,
@@ -11101,6 +11213,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "sale_orders_expire_due(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "sale_return_tax_lines_trg()"
     },
     {
       "anon": false,
@@ -14150,7 +14269,7 @@
   ],
   "tables": [
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14159,7 +14278,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14168,7 +14287,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14177,7 +14296,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14186,7 +14305,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14195,7 +14314,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "v",
@@ -14204,7 +14323,7 @@
       "rls": false
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14213,7 +14332,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14222,7 +14341,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14231,7 +14350,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14258,7 +14377,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14267,7 +14386,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14276,7 +14395,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14321,7 +14440,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14412,7 +14531,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14421,7 +14540,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14430,7 +14549,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14439,7 +14558,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14502,7 +14621,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14556,7 +14675,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "si",
       "columns": {},
       "kind": "r",
@@ -14574,7 +14693,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14583,7 +14702,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14601,7 +14720,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14610,7 +14729,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14628,7 +14747,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14637,7 +14756,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14646,7 +14765,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14655,7 +14774,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14664,7 +14783,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14673,7 +14792,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14709,7 +14828,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14718,7 +14837,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14736,7 +14855,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14745,7 +14864,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14772,7 +14891,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14781,7 +14900,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14790,7 +14909,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14799,7 +14918,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14808,7 +14927,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14817,7 +14936,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14826,7 +14945,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14835,7 +14954,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14844,7 +14963,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14853,7 +14972,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14880,7 +14999,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14889,7 +15008,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14898,7 +15017,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14907,7 +15026,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -14916,7 +15035,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14925,7 +15044,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14934,7 +15053,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14943,7 +15062,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14952,7 +15071,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14961,7 +15080,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14970,7 +15089,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14979,7 +15098,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -14988,7 +15107,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15015,7 +15134,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15042,7 +15161,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15051,7 +15170,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15060,7 +15179,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15078,7 +15197,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15087,7 +15206,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15096,7 +15215,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15105,7 +15224,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15114,7 +15233,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15123,7 +15242,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15256,7 +15375,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15301,7 +15420,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15328,7 +15447,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15337,7 +15456,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15346,7 +15465,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15382,7 +15501,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15391,7 +15510,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15400,7 +15519,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15418,7 +15537,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15445,7 +15564,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15463,7 +15582,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15490,7 +15609,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15508,7 +15627,7 @@
       "rls": false
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15517,7 +15636,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15526,7 +15645,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15823,7 +15942,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15832,7 +15951,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15859,7 +15978,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15868,7 +15987,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15877,7 +15996,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15895,7 +16014,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15904,7 +16023,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15913,7 +16032,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15922,7 +16041,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15931,7 +16050,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15940,7 +16059,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15949,7 +16068,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15958,7 +16077,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "si",
       "columns": {},
       "kind": "r",
@@ -15967,7 +16086,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15976,7 +16095,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -15985,7 +16104,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "si",
       "columns": {},
       "kind": "r",
@@ -15994,7 +16113,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16003,7 +16122,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16048,7 +16167,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16057,7 +16176,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16066,7 +16185,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16075,7 +16194,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16102,7 +16221,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16111,7 +16230,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16120,7 +16239,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16129,7 +16248,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16138,7 +16257,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16147,7 +16266,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16156,7 +16275,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16165,7 +16284,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16174,7 +16293,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16183,7 +16302,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16525,7 +16644,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16552,7 +16671,16 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "platform_withdrawal_requests",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16561,7 +16689,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16570,7 +16698,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16588,7 +16716,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16597,7 +16725,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16606,7 +16734,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16615,7 +16743,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16624,7 +16752,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16633,7 +16761,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16642,7 +16770,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16651,7 +16779,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16660,7 +16788,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16669,7 +16797,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16678,7 +16806,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16687,7 +16815,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16696,7 +16824,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16705,7 +16833,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16714,7 +16842,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16723,7 +16851,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16732,7 +16860,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16741,7 +16869,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16750,7 +16878,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16759,7 +16887,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16768,7 +16896,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16777,7 +16905,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16786,7 +16914,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16795,7 +16923,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16804,7 +16932,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16813,7 +16941,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16822,7 +16950,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16840,7 +16968,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16858,7 +16986,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16867,7 +16995,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16876,7 +17004,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16885,7 +17013,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16894,7 +17022,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16948,7 +17076,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16957,7 +17085,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -16993,7 +17121,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17002,7 +17130,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17011,7 +17139,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17092,7 +17220,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17161,7 +17289,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17170,7 +17298,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17179,7 +17307,16 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "sale_return_tax_lines",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17188,7 +17325,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17197,7 +17334,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17215,7 +17352,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17224,7 +17361,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17233,7 +17370,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17242,7 +17379,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siu",
       "columns": {},
       "kind": "r",
@@ -17251,7 +17388,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17269,7 +17406,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17278,7 +17415,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17287,7 +17424,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17296,7 +17433,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17305,7 +17442,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17314,7 +17451,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17323,7 +17460,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17368,7 +17505,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17503,7 +17640,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17512,7 +17649,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17521,7 +17658,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17530,7 +17667,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17539,7 +17676,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17548,7 +17685,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17557,7 +17694,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17566,7 +17703,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17575,7 +17712,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17584,7 +17721,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17593,7 +17730,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17602,7 +17739,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17611,7 +17748,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17620,7 +17757,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17629,7 +17766,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17638,7 +17775,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17647,7 +17784,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17773,7 +17910,7 @@
       "rls": false
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17782,7 +17919,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17791,7 +17928,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17800,7 +17937,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17809,7 +17946,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17818,7 +17955,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17836,7 +17973,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17845,7 +17982,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17863,7 +18000,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17872,7 +18009,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17881,7 +18018,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17890,7 +18027,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17899,7 +18036,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17908,7 +18045,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -17935,7 +18072,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siu",
       "columns": {},
       "kind": "r",
@@ -17944,7 +18081,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17953,7 +18090,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17962,7 +18099,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17971,7 +18108,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17989,7 +18126,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17998,7 +18135,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siu",
       "columns": {},
       "kind": "r",
@@ -18016,7 +18153,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -18025,7 +18162,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -18034,7 +18171,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -18088,7 +18225,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18097,7 +18234,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -18106,7 +18243,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18115,7 +18252,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18133,7 +18270,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18142,7 +18279,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18151,7 +18288,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18160,7 +18297,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18169,7 +18306,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18178,7 +18315,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18187,7 +18324,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18196,7 +18333,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18205,7 +18342,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18214,7 +18351,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -18223,7 +18360,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18241,7 +18378,7 @@
       "rls": false
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18259,7 +18396,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "sid",
       "columns": {
         "authenticated update": [
@@ -18293,7 +18430,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18302,7 +18439,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18311,7 +18448,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18329,7 +18466,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -18347,7 +18484,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -18356,7 +18493,7 @@
       "rls": true
     },
     {
-      "anon": "s",
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",

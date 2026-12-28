@@ -9,6 +9,10 @@
 //   email_providers slot 1 → slot 2 → SMTP legacy (system_email_smtp).
 //   - 'resend' → POST https://api.resend.com/emails.
 //   - 'smtp'   → nodemailer (465→secure, timeouts, handlers globales).
+// Adjuntos (FIS-052 · ADR-236): system_emails.attachments trae referencias a
+// Storage; se descargan con service_role (tope 5 MB por email, sólo rutas del
+// negocio de la fila o platform/). Lo que no se puede adjuntar sale como link
+// firmado + incidente en ops_incidents.
 // Actualiza status (sent|failed) + attempts/last_attempt_at/next_attempt_at + audita.
 //
 // AUTH (dos caminos):
@@ -25,6 +29,13 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
 import { staffMfaRejection } from "../_shared/internalMfa.ts";
+import {
+  appendAttachmentNotice,
+  resendRequest,
+  resolveAttachments,
+  toNodemailerAttachments,
+  type ResolvedAttachment,
+} from "../_shared/emailAttachments.ts";
 // @ts-ignore tipos de nodemailer no resuelven en Deno; el archivo está excluido del tsconfig.
 import nodemailer from "npm:nodemailer@6.9.16";
 
@@ -71,6 +82,7 @@ interface SendArgs {
   to: string;
   subject: string;
   html: string;
+  attachments?: ResolvedAttachment[];
 }
 
 // Sin caracteres de control en el nombre (viaja en headers); evita header injection.
@@ -87,21 +99,10 @@ async function sendViaResend(
   apiKey: string,
   fromName: string,
   fromEmail: string,
-  { to, subject, html }: SendArgs,
+  args: SendArgs,
 ): Promise<void> {
   const from = `${safeFromName(fromName)} <${fromEmail}>`;
-  const res = await withTimeout(
-    fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ from, to, subject, html }),
-    }),
-    20000,
-    "resend",
-  );
+  const res = await withTimeout(fetch(...resendRequest(apiKey, from, args)), 20000, "resend");
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
     throw new Error(`resend_${res.status}: ${detail.slice(0, 300)}`);
@@ -119,7 +120,7 @@ async function sendViaSmtp(
   },
   fromName: string,
   fromEmail: string,
-  { to, subject, html }: SendArgs,
+  { to, subject, html, attachments }: SendArgs,
 ): Promise<void> {
   // 465 = SSL directo (forzar tls); 587 = STARTTLS (nodemailer lo negocia solo).
   const port = cfg.port || 587;
@@ -141,6 +142,7 @@ async function sendViaSmtp(
         subject,
         text: "Este mensaje se ve mejor con un cliente que soporte HTML.",
         html,
+        ...(attachments?.length ? { attachments: toNodemailerAttachments(attachments) } : {}),
       }),
       25000,
       "smtp_send",
@@ -152,6 +154,17 @@ async function sendViaSmtp(
       /* noop */
     }
   }
+}
+
+// Fila de la cola que se despacha.
+interface QueueRow {
+  id: string;
+  tenant_id: string | null;
+  recipient: string;
+  subject: string;
+  html_content: string | null;
+  attempts: number | null;
+  attachments: unknown;
 }
 
 // Proveedor candidato ya normalizado, en orden de prioridad (mirror send_email).
@@ -306,26 +319,20 @@ Deno.serve(async (req: Request) => {
     // pending (recién encolados).
     const { data: pendingRows } = await admin
       .from("system_emails")
-      .select("id, recipient, subject, html_content, attempts")
+      .select("id, tenant_id, recipient, subject, html_content, attempts, attachments")
       .eq("kind", "system")
       .eq("status", "pending")
       .not("html_content", "is", null)
       .order("created_at", { ascending: true })
       .limit(BATCH);
 
-    const rows = [...((pendingRows ?? []) as Array<{
-      id: string;
-      recipient: string;
-      subject: string;
-      html_content: string | null;
-      attempts: number | null;
-    }>)];
+    const rows = [...((pendingRows ?? []) as QueueRow[])];
 
     // failed con backoff cumplido y bajo el tope (rellena el batch).
     if (rows.length < BATCH) {
       const { data: failedRows } = await admin
         .from("system_emails")
-        .select("id, recipient, subject, html_content, attempts")
+        .select("id, tenant_id, recipient, subject, html_content, attempts, attachments")
         .eq("kind", "system")
         .eq("status", "failed")
         .not("html_content", "is", null)
@@ -333,15 +340,7 @@ Deno.serve(async (req: Request) => {
         .or(`next_attempt_at.is.null,next_attempt_at.lte.${nowIso}`)
         .order("created_at", { ascending: true })
         .limit(BATCH - rows.length);
-      rows.push(
-        ...((failedRows ?? []) as Array<{
-          id: string;
-          recipient: string;
-          subject: string;
-          html_content: string | null;
-          attempts: number | null;
-        }>),
-      );
+      rows.push(...((failedRows ?? []) as QueueRow[]));
     }
 
     if (rows.length === 0) {
@@ -350,17 +349,45 @@ Deno.serve(async (req: Request) => {
 
     let sent = 0;
     let failed = 0;
+    let attachmentProblems = 0;
     for (const row of rows) {
       const attempts = (row.attempts ?? 0) + 1;
       const ts = new Date().toISOString();
       try {
+        // Adjuntos: se resuelven en cada intento (un reintento vuelve a bajar
+        // el archivo). Un adjunto que falta no frena el email (ADR-236).
+        let html = row.html_content ?? "";
+        let attachments: ResolvedAttachment[] = [];
+        if (Array.isArray(row.attachments) && row.attachments.length) {
+          const res = await resolveAttachments(admin, row.attachments, row.tenant_id);
+          attachments = res.attachments;
+          if (res.problems.length) {
+            html = appendAttachmentNotice(html, res.problems);
+            attachmentProblems += res.problems.length;
+            try {
+              await admin.rpc("ops_incident_upsert", {
+                p_source: "edge",
+                p_key: "process_pending_emails:attachment",
+                p_severity: "medium",
+                p_sample: `email ${row.id}: ${res.problems
+                  .map((p) => `${p.reason} ${p.bucket}/${p.path}`)
+                  .join("; ")}`.slice(0, 480),
+                p_tenant: row.tenant_id,
+                p_count: res.problems.length,
+              });
+            } catch (_) {
+              /* el evento es best effort: el email sale igual */
+            }
+          }
+        }
         const providerUsed = await sendWithProviders(
           candidates,
           hasLegacy ? legacyCfg : null,
           {
             to: row.recipient,
             subject: row.subject,
-            html: row.html_content ?? "",
+            html,
+            attachments,
           },
         );
         await admin
@@ -403,7 +430,13 @@ Deno.serve(async (req: Request) => {
       entity_type: "email",
       entity_id: null,
       action: "pending_emails_processed",
-      after_data: { processed: rows.length, sent, failed, via: viaCron ? "cron" : "staff" },
+      after_data: {
+        processed: rows.length,
+        sent,
+        failed,
+        attachment_problems: attachmentProblems,
+        via: viaCron ? "cron" : "staff",
+      },
     });
 
     return json({ processed: rows.length, sent, failed, via: viaCron ? "cron" : "staff" });

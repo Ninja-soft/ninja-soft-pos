@@ -8533,6 +8533,38 @@ El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encol
 
 Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
 
+---
+
+## ADR-236: Adjuntos en la cola de emails de sistema por referencia a Storage (FIS-052)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270204150000_fis052_system_email_attachments.sql` · **Base:** H131, SEC-65 (buckets públicos sólo imágenes), ADR-229 (`ops_incidents`), ADR-123 (adjuntos en `_shared/mailer.ts`)
+
+### Contexto
+
+`system_emails` no tenía columna de adjuntos (verificado en prod el 2026-12-27) y `process_pending_emails` mandaba sólo HTML por Resend o SMTP. FIS-053 necesita mandar la factura y el recibo de plataforma con el PDF por la cola.
+
+### Decisión
+
+1. **`system_emails.attachments jsonb`** (nullable): lista de `{bucket, path, filename, content_type}`. Nunca el binario. CHECK `system_emails_attachments_shape`: array de hasta 10 elementos. La forma de cada elemento la valida la Edge (una referencia mala no frena el email).
+2. **Bucket privado `system-email-attachments`** (5 MB por archivo; PDF, XML, texto, CSV, PNG, JPEG). Ruta `<tenant_id>/...` o `platform/...`. Escribe sólo `service_role` (sin policies de escritura); lee por RLS el **dueño** del negocio de su carpeta (`current_tenant_id()` + `stock_my_role() = 'owner'`). El staff no lee por RLS: lo sirve el server con `service_role`.
+3. **`process_pending_emails`** resuelve los adjuntos en cada intento con `_shared/emailAttachments.ts` (módulo puro, testeado en vitest): descarga con `service_role`, base64 por bloques, **tope de 5 MB por email** (suma). Sólo acepta buckets de `ATTACHMENT_BUCKETS` (hoy uno) y rutas cuya primera carpeta es el `tenant_id` de la fila o `platform` (como lee con `service_role`, la RLS no lo frena): el despachador no puede servir de puente a otros buckets ni mandar el archivo de un negocio en el email de otro. El `content_type` declarado se limita a los tipos del bucket (si no, `application/octet-stream`). Resend recibe `attachments[{filename, content, content_type}]`; SMTP, el formato de nodemailer con `encoding: base64`.
+4. **Decisión por defecto de la tarjeta**: si un archivo no existe, falla la descarga o se pasa del tope, el email **sale igual sin ese adjunto**, con un bloque antes de `</body>` con el **link firmado** (72 h: es un token al portador, se acota; si no se puede firmar, el aviso "no disponible") y un **evento de error** `ops_incident_upsert('edge', 'process_pending_emails:attachment', 'medium', ...)` con el id del email y la ruta (sin PII). El audit `pending_emails_processed` suma `attachment_problems`.
+
+**Alternativas descartadas.** (a) Guardar el binario en base64 en la fila: infla la tabla y el WAL, y la cola se lee cada 5 min. (b) Reintentar el email hasta que aparezca el archivo: un PDF que nunca se generó bloquearía la factura; con el link el cliente igual la recibe y el staff ve el incidente.
+
+### Riesgos y seguimiento
+
+- Los incidentes `edge` no los resuelve el recolector de OPS-35: el staff los reconoce/resuelve desde `/internal/ops`.
+- El link firmado de un archivo que falta no se puede generar (Storage firma sólo objetos existentes): en ese caso sale el aviso sin link.
+- Deploy: aplicar la migración **antes** de redeployar `process_pending_emails` (la Edge nueva lee la columna). La Edge vieja ignora la columna. Compatible hacia atrás.
+- FIS-053: subir el PDF a `system-email-attachments/platform/...` (o `<tenant>/...`) con `service_role` y encolar con `attachments`.
+
+### Rollback
+
+Redeployar la versión anterior de `process_pending_emails`. La columna, el CHECK y el bucket pueden quedar.
+
+---
+
 ## ADR-237: Botón de arrepentimiento con pedido por RPC, aprobación en Cobranzas y reintegro idempotente (FIS-055)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar con abogado) · **Migración:** `20270204160000_fis055_boton_arrepentimiento.sql` · **Edge:** `platform_withdrawal_refund` · **Hito:** H133 · **Base:** ADR-115 (ledger), ADR-128 (NC pendiente de H130), ADR-205 / ADR-216 (rate limit público e IP confiable), ADR-215 (tope en el middleware), ADR-052 (`internal_scope()`), ADR-067 (reintegro por MP)
@@ -8582,6 +8614,8 @@ Antes de esto sólo existía la baja a fin de período (`cancel_at_period_end`).
 ### Rollback
 
 La migración es aditiva: sin la Edge ni el front, las tablas y RPC quedan sin uso. El check ampliado de `platform_fiscal_pending` es compatible.
+
+---
 
 ## ADR-238: anon sólo tiene SELECT por el Data API en las tablas de la allowlist (SEC-67)
 

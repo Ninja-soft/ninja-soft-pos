@@ -76,6 +76,9 @@ Post-deploy (§11.2): healthcheck profundo + smoke de piloto en el tenant QA
 | `SUPABASE_SERVICE_ROLE_KEY` | prod (server only) | prod (server only) |
 | `APP_ENV` | `production` | `preview` |
 | `RESEND_API_KEY` | prod | prod |
+| `HEALTH_OPS_TOKEN` | al azar, 32+ caracteres (server only) | — |
+
+`HEALTH_OPS_TOKEN` (OPS-32 · ADR-220) activa el bloque `ops` de `/api/health?deep=1&ops=1` (header `x-health-token`); sin ella el bloque no existe. Usa `SUPABASE_SERVICE_ROLE_KEY` del server para llamar a `ops_health_summary()`.
 
 `VERCEL_ENV` y `VERCEL_GIT_COMMIT_SHA` los pone Vercel: `/api/health` los informa (env y commit corto) para saber qué versión está viva.
 

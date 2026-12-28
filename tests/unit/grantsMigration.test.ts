@@ -109,6 +109,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270203180000_ops35_ops_incidents.sql",
     sql: "revoke all on table public.ops_collector_state from public, anon, authenticated;",
   },
+  // FIS-014 (ADR-234): reversa de percepciones por devolución; lectura por RLS, la escribe un trigger.
+  sale_return_tax_lines: {
+    migration: "20270204130000_fis014_reversa_percepciones_devolucion.sql",
+    sql: "grant select on table public.sale_return_tax_lines to authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

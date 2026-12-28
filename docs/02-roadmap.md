@@ -1349,7 +1349,7 @@ Objetivo: que el sistema **registre lo que exige la normativa argentina y le ent
   - [x] Motor de reglas: jurisdicción × impuesto × condición del cliente → alícuota (padrón o general) + mínimo de base + mínimo de percepción + exclusiones vigentes. *(ADR-068, `tax_regimes`)*
   - [x] Percepción de IVA para agentes designados (RG 2408 y regímenes específicos). *(ADR-068: régimen configurable con alícuota por condición)*
   - [~] Percepción de IIBB: ARBA, AGIP/ARCIBA (incluido alto riesgo fiscal), Convenio Multilateral y jurisdicción genérica con padrón importable; percepciones municipales como "otros tributos". *(ADR-068: ARBA, AGIP y genérica con padrón; faltan coeficientes de CM y municipales)*
-  - [~] Percepciones en el comprobante, en el array `Tributos` de WSFE, en el ticket y en NC (reversa proporcional). *(ADR-068: en la venta con id de tributo, en el POS y en el ticket; array `Tributos` de WSFE en ADR-072; falta la reversa proporcional en NC)*
+  - [x] Percepciones en el comprobante, en el array `Tributos` de WSFE, en el ticket y en NC (reversa proporcional). *(ADR-068: en la venta con id de tributo, en el POS y en el ticket; array `Tributos` de WSFE en ADR-072; reversa proporcional en la devolución con el mismo cálculo que el `Tributos` de la NC, en el reporte del mes y en el asiento, FIS-014 · ADR-234, `20270204130000`, `tests/integration/rls-impuestos.test.ts`)*
   - [~] *Criterio:* una factura A a un RI de Provincia de Buenos Aires suma la percepción de IIBB del padrón y de IVA si corresponde, y ambas salen en la DDJJ del mes. *(La factura A a un RI del padrón suma IIBB e IVA, `tests/integration/rls-impuestos.test.ts`; falta la DDJJ de percepciones del mes, H108.)*
 
 - [x] **H106: Retenciones (como agente y como sujeto).** · *OPTIONAL `percepciones_retenciones` (Business, ADR-068). Requiere H101 y H104.* · *ADR-068: retenciones de IIBB e IVA sugeridas desde el padrón y vista `tax_suffered`. ADR-079 (`feat/retenciones-agente`, migraciones `20261104200000` y `20261104200100` aplicadas): **como agente completo**. ADR-095 (`feat/f18-fiscal`, migraciones `20261109300000` a `20261109300200` aplicadas): **como sujeto** (registro, SIRCREB, SIRTAC, procesadores, Mis Retenciones, asiento y liquidación de IIBB). Diseños de archivo y valores a validar con un contador.*
@@ -1914,7 +1914,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
 | **F17** | 102/133 | 18 | 13 | 77% | 83% |
-| **F18** | 42/114 | 55 | 17 | 37% | 61% |
+| **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 32/78 | 0 | 46 | 41% | 41% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
@@ -1922,7 +1922,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 723/1346 | 321 | 302 | 54% | 66% |
+| **Total** | 724/1346 | 320 | 302 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

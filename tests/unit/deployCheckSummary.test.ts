@@ -71,6 +71,8 @@ describe("deploy-check --summary", () => {
     const leaky = mod.publicError(new Error("ENOENT: /home/runner/work/abcdefghijklmnop.supabase.co/x"));
     expect(leaky).not.toContain("abcdefghijklmnop");
     expect(leaky).not.toContain("ENOENT");
+    const suffixed = mod.publicError(new Error("Management API (advisors) 401 https://api.supabase.com/v1/projects/abcdefghijklmnop"));
+    expect(suffixed).not.toContain("abcdefghijklmnop");
   });
 
   it("el CLI con --summary imprime una sola línea sin la lista de Edge públicas", () => {

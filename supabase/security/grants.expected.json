@@ -4587,6 +4587,20 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_series_check_record(p_tenant uuid, p_env text, p_pto_vta integer, p_cbte_tipo integer, p_arca_last bigint, p_error text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_series_to_check(p_limit integer)"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -14618,6 +14632,15 @@
       "kind": "r",
       "name": "arca_platform_tickets",
       "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "arca_series_checks",
+      "policies": 1,
       "rls": true
     },
     {

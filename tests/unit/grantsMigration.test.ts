@@ -119,6 +119,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270204160000_fis055_boton_arrepentimiento.sql",
     sql: "grant select on table public.platform_withdrawal_requests to authenticated;",
   },
+  // FIS-009 (ADR-243): conciliación de numeración por serie; dueño/encargado lee por RLS, escribe service_role.
+  arca_series_checks: {
+    migration: "20270205130000_fis009_arca_series_checks.sql",
+    sql: "grant select on table public.arca_series_checks to authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

@@ -5393,6 +5393,13 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "cron_edge_urls_from_secret(p_require_url boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=\"\",statement_timeout=30s,lock_timeout=2s",
       "secdef": true,
       "sig": "cron_history_purge(p_keep interval, p_batch integer)"

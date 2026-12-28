@@ -8462,3 +8462,63 @@ El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encol
 ### Rollback
 
 Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
+
+## ADR-242: Los crons viejos leen la URL de las Edge de `platform_secrets.internal_cron` (OPS-61)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205120000_ops61_cron_urls_from_secret.sql` · **Base:** ADR-208 (OPS-58, la URL de los crons nuevos sale de `platform_secrets`), ADR-228 (OPS-33, historial de pg_cron)
+
+### Contexto
+
+ADR-208 obligó a los crons **nuevos** a armar la URL en cada corrida con `(select secrets ->> 'url' from platform_secrets where key = 'internal_cron') || '/functions/v1/<fn>'`, pero dejó a los viejos con el host de prod escrito en el `command` y lo tapó en CI y dev con `scripts/db/unschedule-prod-crons.mjs`. Una base nueva creada fuera de esos comandos (un branch de Supabase, por ejemplo) seguía llamando a las Edge de producción.
+
+Lectura de prod (2026-12-27, sólo SELECT): **19 jobs** con un `https://` literal, todos con la misma forma `url := 'https://<ref>.supabase.co/functions/v1/<fn>'` y los headers ya leídos de `internal_cron` (`apikey`, `token`). Ninguno tiene un JWT literal. Todos son de `postgres`, están activos y usan `pg_cron` 1.6.4. Son `account-reminders`, `alerts-email`, `arca-wsfe`, `audit-anchor`, `catalog-sync-continue`, `delivery-channels`, `dispatch-system-emails`, `ml-full-sync`, `ml-reconcile`, `ml-reputation`, `ml-tokens`, `ml-worker`, `nubceo-sync`, `pending-charges-sync`, `platform-fx-sync`, `platform-mp-amount-sync`, `platform-mp-reconcile` (job 40), `settlements-sync` y `shipping-worker`. `platform_secrets.internal_cron` tiene `token` y `apikey` y **no tiene `url`**.
+
+### Decisión
+
+1. **`public.cron_edge_urls_from_secret(p_require_url boolean default true)`**, SECURITY INVOKER, `search_path=''`, sin `EXECUTE` para `anon`, `authenticated` ni `service_role` (la llaman la migración y los tests, como `postgres`). En cada job cuyo `command` tenga `'https://<ref>.supabase.co/functions/v1/`, reemplaza **sólo ese prefijo** por la lectura de `internal_cron ->> 'url'`. El resto del comando (headers, body, timeout y el `WHERE` de guarda) queda igual. Devuelve cuántos jobs reescribió.
+2. **`cron.alter_job(jobid, command := …)`** en vez de `unschedule` + `schedule`: tiene el mismo efecto por nombre y conserva `jobid` (el job 40 sigue siendo el 40), horario, `active`, usuario e historial, sin una ventana sin job. Es idempotente: una segunda corrida no encuentra URLs literales y devuelve 0. Los jobs que no existen no se tocan.
+3. **Falla segura.** Todos los casos abortan sin cambiar nada:
+   - Con `p_require_url` y sin `url`, si hay jobs por reescribir, aborta con el mensaje `OPS-61: falta platform_secrets.internal_cron.url y hay N jobs…` y el `update` que hay que correr.
+   - Una `url` que no sea un origen (`https?://host[:puerto]`, sin path ni barra final) aborta siempre.
+   - Si después de reescribir queda algún job con un host `*.supabase.co` literal (una forma que la regla no reconoce), aborta con los nombres. Las URLs `https` de terceros no se tocan ni frenan la migración.
+4. **Cuándo es obligatoria la `url`.** La migración pasa `p_require_url = true` si hay **cualquiera** de dos señales independientes: una corrida de hace más de 1 h en `cron.job_run_details`, o un usuario de `auth.users` creado hace más de 1 día. Basta una, así que falla cerrado. En prod están las dos (historia desde 2026-06-08, que OPS-33 retiene 14 días, y usuarios de meses). En un dev local viejo, al menos una. En una base recién creada (CI, `db reset`, un branch) no hay historia: reescribe igual, y esos crons quedan **sin destino** en vez de llamar a prod. Con eso queda resuelta de raíz la deuda de ADR-208. El script de CI sigue como red.
+5. **Plan (CLAUDE.md §6).** Sin key nueva: es operación interna de la plataforma.
+
+### Paso previo en prod (antes de aplicar)
+
+Cargar la `url` con un merge jsonb, sin tocar `token` ni `apikey`:
+
+```sql
+update platform_secrets
+   set secrets = secrets || jsonb_build_object('url', 'https://<ref-prod>.supabase.co')
+ where key = 'internal_cron';
+```
+
+Si no se carga, la migración aborta en prod (punto 3) y no rompe ningún cron. Después de aplicar, verificar que `select count(*) from cron.job where command ilike '%https://%'` dé 0. Al día siguiente, revisar en `cron.job_run_details` / `net._http_response` que los jobs respondan como antes (200).
+
+### Alternativas descartadas
+
+- **Lista fija de jobs por nombre:** un job que existiera sólo en otra base, o con otro nombre, quedaría con la URL de prod. La regla por forma cubre los 19 y el chequeo final ataja lo que no reconozca.
+- **Abortar siempre sin `url`:** rompería `supabase start` en CI y en dev, que no tienen `url`. Tampoco se puede sembrar la `url` en una migración, porque llevaría el host de prod (lo prohíbe el lint de ADR-208).
+- **Copiar la URL del `command` a `platform_secrets` si falta:** escribe secretos de prod desde una migración, y haría que las bases de CI vuelvan a apuntar a prod.
+
+### Riesgos
+
+- La heurística de "base con historia" sólo se equivoca si prod no tuviera ni corridas de cron de hace más de 1 h ni usuarios de hace más de 1 día. Eso no pasa con jobs de cada minuto, 14 días de retención y negocios reales. Si pasara, se reescribiría sin `url`: los crons dejarían de salir hasta cargarla, y ops-collector (OPS-35) lo vería como fallos de cron. Se descartó que CI marque la base de forma explícita (un GUC): `supabase start` aplica las migraciones antes de cualquier paso de CI y no hay dónde setearlo.
+- Un dev local viejo con jobs http sin desprogramar y sin `url` ve abortar `migration up`. Se arregla cargando una `url` local o corriendo `pnpm db:reset`.
+
+### Rollback
+
+Reemplazo inverso, con el ref real puesto a mano (no va en el repo):
+
+```sql
+select cron.alter_job(jobid, command := replace(command,
+  '(select secrets ->> ''url'' from platform_secrets where key = ''internal_cron'') || ''/functions/v1/',
+  '''https://<ref-prod>.supabase.co/functions/v1/'))
+  from cron.job where command like '%secrets ->> ''url''%';
+drop function public.cron_edge_urls_from_secret(boolean);
+```
+
+### Verificación
+
+`tests/integration/ops61-cron-urls-from-secret.test.ts` (job `rls`): después de las migraciones ningún cron tiene `https://`, y los que llaman a `/functions/v1/` leen `internal_cron`. Con `url`, reescribe sólo la URL, conserva `jobid`, horario, `active` y headers, y la segunda corrida da 0. Sin `url` y con `p_require_url`, aborta y no toca nada. Sin `url` en una base nueva, reescribe y la URL queda `null`. Una `url` inválida y un host de Supabase no reconocido abortan; una URL de un tercero no se toca. Ningún rol del Data API la ejecuta. También pasan `tests/unit/cronMigrationsLint.test.ts` y la paridad de grants (`grants.expected.json`).

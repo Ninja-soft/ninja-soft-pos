@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.6] - 2026-12-28
+
 ### Security
 
 - **Aviso al supervisor cuando se usa su PIN (SEC-39 · ADR-213).** Cada autorización exitosa de `supervisor_authorize` deja una notificación en la campana del supervisor ("Se usó tu PIN para un retiro de caja por $ 1.500, cajero Ana, sucursal Centro."), y otra cuando su PIN queda bloqueado por intentos fallidos; nada si el supervisor se autoriza a sí mismo. En Mis PINes cada supervisor elige campana (prendida por defecto) y mail (apagado por defecto); la preferencia vive en `supervisor_notify_prefs`. El mail sale por la Edge `alerts_email` (H162) con el email del negocio: `alert_email_pending` / `alert_email_mark` suman los avisos de `supervisor_pin_notices`, sin cambio de Edge. Migración `20270202173900_sec39_pin_use_notify.sql`, test `tests/integration/rls-pin-notify.test.ts`.

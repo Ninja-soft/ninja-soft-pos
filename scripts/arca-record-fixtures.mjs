@@ -81,7 +81,7 @@ export function isInside(root, p) {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-function fileTickets(dir) {
+export function fileTickets(dir) {
   const file = (service) => path.join(dir, `ta-${service}.json`);
   return {
     get(service) {

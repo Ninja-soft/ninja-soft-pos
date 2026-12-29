@@ -17,7 +17,7 @@ import {
   type PrioritySupportInfo,
 } from "@/lib/support/prioritySupport";
 
-// Configuración › Soporte (SEC-48 · ADR-247). Con la feature
+// Configuración › Soporte (SEC-48 · ADR-249). Con la feature
 // `soporte_prioritario`: tarjeta de WhatsApp con respuesta en menos de 4 h
 // hábiles. El número lo devuelve tenant_priority_support() sólo a los
 // negocios con la feature (gating en la base); si el staff todavía no lo

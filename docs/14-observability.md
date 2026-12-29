@@ -219,10 +219,10 @@ Para investigar un incidente:
 ### 9.2 Checklist de monitoreo del piloto (manual hasta tener alertas)
 
 **Configuración, una vez:**
-- [ ] Monitor de uptime externo (UptimeRobot o similar, plan gratis) contra `https://pos.soft.ninja/api/health?deep=1` cada 5 minutos, alerta por email/WhatsApp al responsable si no es 200 dos veces seguidas.
+- [x] Monitor de uptime externo contra `https://pos.soft.ninja/api/health?deep=1` cada 5 minutos (OPS-31, 2026-12-28): UptimeRobot plan Free, monitor "NinjaPOS · health", alerta por email a Lucas (dueño de la cuenta). El plan gratis no permite "avisar tras 2 fallas seguidas" (es pago); UptimeRobot igual confirma la caída desde otros centros de datos antes de avisar. La ruta responde 503 ante cualquier falla de Auth o de la base (también por timeout de 10 s), igual en GET y en HEAD, con `Cache-Control: no-store`.
 - [ ] Monitor con el header `x-health-token` contra `https://pos.soft.ninja/api/health?deep=1&ops=1` cada 5 minutos (crons y colas, §9.1), alerta si no es 200.
-- [ ] Segundo monitor contra `https://pos.soft.ninja/login` (el front sirve aunque la API falle).
-- [ ] En Vercel, guardar la búsqueda de logs `client_error` (errores del front reportados por los error boundaries).
+- [x] Segundo monitor contra `https://pos.soft.ninja/login` (el front sirve aunque la API falle): "NinjaPOS · login", mismo plan y mismo contacto (OPS-31).
+- [ ] En Vercel, guardar la búsqueda de logs `client_error` (errores del front reportados por los error boundaries). Vercel Logs no ofrece búsquedas guardadas en este plan: se busca a mano `client_error` en Logs (Functions, ruta `/api/client-error`). Los errores repetidos además abren un incidente `client_error` en `/internal/ops` (OPS-35).
 
 **Todos los días del piloto (5 minutos):**
 - [ ] Monitor de uptime sin caídas en las últimas 24 h.
@@ -231,6 +231,8 @@ Para investigar un incidente:
 - [ ] Panel interno → Webhooks: eventos con error o sin procesar.
 - [ ] Panel interno → Onboarding / ficha 360 del negocio piloto: errores recientes y salud.
 - [ ] Ventas offline trabadas (Ventas sin conexión) y cobros en espera vencidos del negocio piloto.
+
+**Automático cada noche (OPS-19, ADR-231):** `.github/workflows/nightly.yml` a las 09:00 UTC corre el healthcheck profundo, el smoke de piloto en el tenant QA (con `NIGHTLY_PROD_SMOKE=1` y los secrets cargados) y el drift prod/repo. Si algo falla abre el issue **"Nightly rojo"** (label `nightly`): revisarlo primero en el chequeo diario. Detalle en [`13-deployment.md`](./13-deployment.md) §6.2.
 
 **Después de cada deploy:** [`13-deployment.md`](./13-deployment.md) §11.2.
 

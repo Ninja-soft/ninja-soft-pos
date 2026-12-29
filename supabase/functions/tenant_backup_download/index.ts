@@ -1,5 +1,5 @@
 // =============================================================================
-// Edge Function: tenant_backup_download (SEC-48 · ADR-247): URL firmada corta
+// Edge Function: tenant_backup_download (SEC-48 · ADR-249): URL firmada corta
 // para bajar un backup del negocio.
 //
 // POST { backup_id } con el JWT del usuario.

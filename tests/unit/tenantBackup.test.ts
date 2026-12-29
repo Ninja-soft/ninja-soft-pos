@@ -1,5 +1,5 @@
 // @vitest-environment node
-// SEC-48 · ADR-247: backup diario de los datos del negocio (lógica pura de la
+// SEC-48 · ADR-249: backup diario de los datos del negocio (lógica pura de la
 // Edge tenant_backup_run), soporte prioritario por WhatsApp y el cableado con
 // la migración (gating, bucket privado, cron, sin OR is_internal()).
 import { describe, it, expect } from "vitest";

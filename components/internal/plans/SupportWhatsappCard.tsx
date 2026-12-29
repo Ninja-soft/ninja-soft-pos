@@ -12,7 +12,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { isValidWhatsapp, normalizeWhatsapp } from "@/lib/support/prioritySupport";
 
-// WhatsApp del soporte prioritario (SEC-48 · ADR-247). Setting de plataforma
+// WhatsApp del soporte prioritario (SEC-48 · ADR-249). Setting de plataforma
 // (system_settings 'support_whatsapp'): lo ven los negocios con la feature
 // `soporte_prioritario`. Vacío = la tarjeta del negocio dice "Próximamente".
 // Staff con scope interno; support ve, no cambia (lo valida la RPC).

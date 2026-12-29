@@ -161,7 +161,7 @@ const SupervisorPinCard = dynamic(
   () => import("@/components/account/SupervisorPinCard").then((m) => m.SupervisorPinCard),
   { loading },
 );
-// Backups diarios y canales de soporte (SEC-48 · ADR-247).
+// Backups diarios y canales de soporte (SEC-48 · ADR-249).
 const BackupsSettings = dynamic(
   () => import("@/components/backups/BackupsSettings").then((m) => m.BackupsSettings),
   { loading },

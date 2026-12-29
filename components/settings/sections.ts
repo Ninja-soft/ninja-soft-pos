@@ -187,7 +187,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
         keywords:
           "alerta aviso notificacion campana mail resumen diario stock minimo negativo bajo costo deuda vencida cheque factura proveedor caja abierta sin cerrar cae comprobante mercaderia parada ajuste descuento presupuesto cliente inactivo costo certificado anulacion programada umbral",
       },
-      // SEC-48 (ADR-247): backup diario descargable (OPTIONAL, Enterprise).
+      // SEC-48 (ADR-249): backup diario descargable (OPTIONAL, Enterprise).
       {
         key: "backups",
         label: "Backups",
@@ -198,7 +198,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
         feature: "backup",
         keywords: "backup respaldo copia seguridad exportar descargar datos zip csv excel",
       },
-      // SEC-48 (ADR-247): canales de soporte; el prioritario por WhatsApp
+      // SEC-48 (ADR-249): canales de soporte; el prioritario por WhatsApp
       // depende del plan (sin candado: sin la feature muestra el canal estándar).
       {
         key: "soporte",

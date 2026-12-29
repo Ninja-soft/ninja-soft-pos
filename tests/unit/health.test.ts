@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   APP_VERSION,
+  DEEP_CHECK_TIMEOUT_MS,
   OPS_THRESHOLDS,
   baseReport,
   deepChecks,
@@ -316,5 +317,80 @@ describe("GET /api/health · ops (OPS-32)", () => {
       ok: false,
       breaches: ["crons_stale"],
     });
+  });
+});
+
+// OPS-31: el monitor de uptime externo mira sólo el código HTTP. Una caída de
+// Supabase tiene que dar 503 (no 200 con el error en el JSON), igual en GET y
+// en HEAD, sin caché y con un tope de 10 s por chequeo.
+describe("GET/HEAD /api/health?deep=1 · monitor de uptime (OPS-31)", () => {
+  type Fail = "ok" | "auth" | "db" | "timeout";
+
+  // Simula Supabase: `fail` decide qué chequeo se cae y cómo.
+  function supabaseMock(fail: Fail) {
+    return vi.fn(async (input: string) => {
+      const isAuth = input.includes("/auth/v1/health");
+      if (fail === "timeout") {
+        // Lo mismo que tira fetch cuando vence AbortSignal.timeout().
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      }
+      if (fail === "auth" && isAuth) return new Response("", { status: 500 });
+      if (fail === "db" && !isAuth) return new Response("", { status: 503 });
+      return new Response("[]", { status: 200 });
+    });
+  }
+
+  // Importa la ruta de cero (sin la caché de 10 s de otro test) y la llama.
+  async function call(method: "GET" | "HEAD", fail: Fail) {
+    vi.resetModules();
+    vi.stubGlobal("fetch", supabaseMock(fail));
+    const route = await import("@/app/api/health/route");
+    const { NextRequest } = await import("next/server");
+    const req = new NextRequest("https://pos.test/api/health?deep=1", { method });
+    const res = await route[method](req);
+    vi.unstubAllGlobals();
+    return res;
+  }
+
+  beforeEach(() => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://abc.supabase.co");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "anon");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const cases: [Fail, number, string][] = [
+    ["ok", 200, "todo OK"],
+    ["auth", 503, "falla Auth"],
+    ["db", 503, "falla la base"],
+    ["timeout", 503, "timeout"],
+  ];
+
+  for (const [fail, status, label] of cases) {
+    it(`${label} → ${status} en GET y en HEAD, sin caché`, async () => {
+      const get = await call("GET", fail);
+      expect(get.status).toBe(status);
+      expect(get.headers.get("cache-control")).toBe("no-store");
+      const body = (await get.json()) as { status: string; checks: Record<string, { error?: string }> };
+      expect(body.status).toBe(status === 200 ? "ok" : "degraded");
+      if (fail === "timeout") expect(body.checks.supabase_db?.error).toBe("timeout");
+
+      const head = await call("HEAD", fail);
+      expect(head.status).toBe(status);
+      expect(head.headers.get("cache-control")).toBe("no-store");
+      expect(await head.text()).toBe("");
+    });
+  }
+
+  it("cada chequeo de Supabase corta a los 10 s", async () => {
+    expect(DEEP_CHECK_TIMEOUT_MS).toBe(10_000);
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    await deepChecks({
+      fetchFn: async () => new Response("[]", { status: 200 }),
+      supabaseUrl: "https://abc.supabase.co",
+      anonKey: "anon",
+    });
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls.every(([ms]) => ms === 10_000)).toBe(true);
+    spy.mockRestore();
   });
 });

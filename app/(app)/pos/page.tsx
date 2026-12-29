@@ -96,6 +96,7 @@ import { maxGeneralDiscount } from "@/lib/pos/discount";
 import { pinnedTenders } from "@/lib/pos/tenders";
 import { isTenderAllowedOffline } from "@/lib/pos/offline/policy";
 import type { OfflineQueueEntry } from "@/lib/pos/offline/queue";
+import { offlineSaleSynced } from "@/lib/tickets/caeReprint";
 import { useOfflinePos } from "@/modules/pos/offline/useOfflinePos";
 import { OfflineBanner } from "@/components/pos/offline/OfflineBanner";
 import { OfflineTicketModal } from "@/components/pos/offline/OfflineTicketModal";
@@ -414,6 +415,9 @@ function PosPageInner() {
         toast({ title: "Iniciá sesión de nuevo para enviar las ventas offline", variant: "error" });
         return;
       }
+      // FIS-002: si el ticket OFF-… se imprimió acá, al llegar el CAE se ofrece
+      // reimprimirlo (detalle, Ventas offline, ficha del cliente).
+      for (const res of r.results) if (res.status === "synced" && res.sale_id) offlineSaleSynced(res.client_sale_id, res.sale_id);
       const parts = [
         r.synced > 0 ? `${r.synced} registrada${r.synced === 1 ? "" : "s"}` : null,
         r.conflicts > 0 ? `${r.conflicts} con diferencias` : null,

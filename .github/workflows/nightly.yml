@@ -1,0 +1,245 @@
+name: Nightly prod
+
+# OPS-19 (ADR-231) · Control nocturno de producción, en tres jobs:
+#
+#   prod-health  GET /api/health?deep=1 (público, sólo lectura). Con el secret
+#                HEALTH_OPS_TOKEN suma `ops=1` y el header `x-health-token`
+#                (chequeo operativo de OPS-32; sin el secret no se pide).
+#   prod-smoke   Smoke de piloto (`pnpm test:smoke`) con sesión del owner QA
+#                contra https://pos.soft.ninja. ESCRIBE en el tenant QA (crea y
+#                da de baja un producto, abre y cierra un turno, vende y anula),
+#                así que además de los secrets pide la variable de repo
+#                NIGHTLY_PROD_SMOKE=1. El global setup aborta si la sesión no es
+#                del tenant QA. El service role sólo lo ve scripts/e2e-session.mjs.
+#   prod-drift   drift.yml (SEC-04): deploy-check --remote --advisors, sólo lectura.
+#
+# Sin secrets (o sin la variable) cada job se saltea con un ::warning:: y el
+# workflow termina en verde. Si algo falla, abre o comenta el issue
+# "Nightly rojo" (label `nightly`). Nunca sube artefactos: el repo es público
+# y las trazas de Playwright llevan las cookies de sesión.
+#
+# Secrets y variable: docs/13-deployment.md §6.2.
+on:
+  schedule:
+    - cron: "0 9 * * *" # todos los días 06:00 ART
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-prod
+  cancel-in-progress: false
+
+jobs:
+  prod-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BASE_URL: ${{ vars.PROD_BASE_URL || 'https://pos.soft.ninja' }}
+    steps:
+      - name: Healthcheck profundo
+        env:
+          HEALTH_OPS_TOKEN: ${{ secrets.HEALTH_OPS_TOKEN }}
+        run: |
+          url="$BASE_URL/api/health?deep=1"
+          headers=()
+          if [ -n "$HEALTH_OPS_TOKEN" ]; then
+            url="$url&ops=1"
+            headers=(-H "x-health-token: $HEALTH_OPS_TOKEN")
+          else
+            echo "::notice title=Nightly prod::Sin HEALTH_OPS_TOKEN: healthcheck profundo sin el chequeo operativo (ops=1)."
+          fi
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o health.json -w '%{http_code}' --max-time 20 "${headers[@]}" "$url" || true)
+            status=$(jq -r '.status // empty' health.json 2>/dev/null || true)
+            if [ "$code" = "200" ] && [ "$status" = "ok" ]; then break; fi
+            echo "intento $attempt: HTTP $code, status '${status:-?}'"
+            [ "$attempt" -lt 3 ] && sleep 20
+          done
+          # Al resumen (público) sólo va el estado de cada chequeo, no el detalle.
+          {
+            echo "## Healthcheck profundo"
+            echo ""
+            echo "HTTP $code"
+            echo '```json'
+            jq '{status, version, commit, checks: ((.checks // {}) | map_values(.ok))}' health.json 2>/dev/null || echo '(respuesta no JSON)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f health.json
+          if [ "$code" != "200" ] || [ "$status" != "ok" ]; then
+            echo "::error title=Nightly prod::/api/health?deep=1 respondió HTTP $code (status '${status:-?}')."
+            exit 1
+          fi
+
+  prod-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Los secrets del smoke viven en este environment (docs/13-deployment.md §6.2).
+    environment: prod-smoke
+    env:
+      BASE_URL: ${{ vars.PROD_BASE_URL || 'https://pos.soft.ninja' }}
+    steps:
+      - name: Habilitado y secrets
+        id: gate
+        env:
+          ENABLED: ${{ vars.NIGHTLY_PROD_SMOKE }}
+          REF: ${{ github.ref }}
+          HAS_URL: ${{ secrets.PROD_SUPABASE_URL != '' }}
+          HAS_SERVICE: ${{ secrets.PROD_SERVICE_ROLE_KEY != '' }}
+          HAS_ANON: ${{ secrets.PROD_ANON_KEY != '' }}
+          HAS_EMAIL: ${{ secrets.E2E_EMAIL != '' }}
+          HAS_TENANT: ${{ secrets.E2E_QA_TENANT_ID != '' }}
+        run: |
+          missing=""
+          [ "$HAS_URL" = "true" ] || missing="$missing PROD_SUPABASE_URL"
+          [ "$HAS_SERVICE" = "true" ] || missing="$missing PROD_SERVICE_ROLE_KEY"
+          [ "$HAS_ANON" = "true" ] || missing="$missing PROD_ANON_KEY"
+          [ "$HAS_EMAIL" = "true" ] || missing="$missing E2E_EMAIL"
+          [ "$HAS_TENANT" = "true" ] || missing="$missing E2E_QA_TENANT_ID"
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::warning title=Nightly prod::El smoke contra prod sólo corre desde main (corrida desde $REF); se saltea."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Smoke contra prod: salteado, sólo corre desde main." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$ENABLED" != "1" ]; then
+            echo "::warning title=Nightly prod::Smoke contra prod apagado (variable NIGHTLY_PROD_SMOKE distinta de 1); se saltea (docs/13-deployment.md §6.2)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Smoke contra prod: salteado, NIGHTLY_PROD_SMOKE no es 1." >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$missing" ]; then
+            echo "::warning title=Nightly prod::Faltan secrets:$missing; se saltea el smoke (docs/13-deployment.md §6.2)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Smoke contra prod: salteado, faltan secrets:$missing." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip == 'false'
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        if: steps.gate.outputs.skip == 'false'
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.skip == 'false'
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install
+        if: steps.gate.outputs.skip == 'false'
+        run: pnpm install --frozen-lockfile
+
+      - name: Playwright version
+        id: pw
+        if: steps.gate.outputs.skip == 'false'
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        if: steps.gate.outputs.skip == 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      - name: Install Chromium
+        if: steps.gate.outputs.skip == 'false'
+        run: pnpm exec playwright install --with-deps chromium
+
+      # Único paso que ve el service role: magic link admin (no manda email) +
+      # verify del owner QA. Los tokens quedan enmascarados en $GITHUB_ENV.
+      - name: Sesión QA
+        id: session
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.PROD_SERVICE_ROLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.PROD_ANON_KEY }}
+          E2E_EMAIL: ${{ secrets.E2E_EMAIL }}
+          E2E_QA_TENANT_ID: ${{ secrets.E2E_QA_TENANT_ID }}
+        run: |
+          node scripts/e2e-session.mjs > /dev/null
+          file="$(node -p "require('node:os').tmpdir()")/ninjapos-e2e-session.env"
+          # shellcheck disable=SC1090
+          source "$file"
+          rm -f "$file" "${file%.env}.ps1"
+          echo "::add-mask::$E2E_ACCESS_TOKEN"
+          echo "::add-mask::$E2E_REFRESH_TOKEN"
+          {
+            echo "E2E_ACCESS_TOKEN=$E2E_ACCESS_TOKEN"
+            echo "E2E_REFRESH_TOKEN=$E2E_REFRESH_TOKEN"
+            echo "E2E_SUPABASE_REF=$E2E_SUPABASE_REF"
+            echo "E2E_QA_TENANT_ID=$E2E_QA_TENANT_ID"
+          } >> "$GITHUB_ENV"
+
+      # Sin reintentos: un smoke a medias no se repite en prod (un nightly rojo
+      # es mejor que escribir dos veces). Sin trazas: llevan las cookies.
+      - name: Smoke de piloto contra prod
+        if: steps.session.outcome == 'success'
+        run: pnpm test:smoke --retries=0 --trace=off --reporter=list
+
+      - name: Cerrar la sesión QA
+        if: always() && steps.session.outcome == 'success'
+        env:
+          SUPABASE_URL: ${{ secrets.PROD_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.PROD_ANON_KEY }}
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
+            "${SUPABASE_URL%/}/auth/v1/logout?scope=local" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $E2E_ACCESS_TOKEN" || true)
+          echo "logout: HTTP $code"
+          rm -rf test-results playwright-report
+
+  # Sólo los dos secrets del drift: nunca `secrets: inherit` (llevaría el
+  # service role al contexto de drift.yml).
+  prod-drift:
+    uses: ./.github/workflows/drift.yml
+    permissions:
+      contents: read
+      issues: write
+    secrets:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+
+  nightly-report:
+    needs: [prod-health, prod-smoke, prod-drift]
+    if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    timeout-minutes: 5
+    steps:
+      - name: Abrir o actualizar issue "Nightly rojo"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEALTH: ${{ needs.prod-health.result }}
+          SMOKE: ${{ needs.prod-smoke.result }}
+          DRIFT: ${{ needs.prod-drift.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "El control nocturno de producción falló."
+            echo ""
+            echo "| Job | Resultado |"
+            echo "|---|---|"
+            echo "| prod-health | $HEALTH |"
+            echo "| prod-smoke | $SMOKE |"
+            echo "| prod-drift | $DRIFT |"
+            echo ""
+            echo "- Corrida: $RUN_URL"
+            echo "- Fecha (UTC): $(date -u +'%Y-%m-%d %H:%M')"
+            echo "- Commit: \`${GITHUB_SHA::8}\`"
+            echo ""
+            echo "Qué mirar: docs/13-deployment.md §6.2 (y §6.1 si es el drift, que además abre su issue \`drift\`)."
+          } > issue-body.md
+          gh label create nightly --color B60205 --description "Nightly prod rojo (nightly.yml)" 2>/dev/null || true
+          num=$(gh issue list --label nightly --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body-file issue-body.md
+          else
+            gh issue create --title "Nightly rojo" --label nightly --body-file issue-body.md
+          fi

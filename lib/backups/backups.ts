@@ -1,4 +1,4 @@
-// Backups del negocio (SEC-48 · ADR-247): tipos y textos del panel del dueño.
+// Backups del negocio (SEC-48 · ADR-249): tipos y textos del panel del dueño.
 // El backup lo arma la Edge tenant_backup_run una vez por día; la lista sale
 // de la RPC tenant_backups_list() y la descarga de la Edge
 // tenant_backup_download (URL firmada de 60 s, queda en la auditoría).

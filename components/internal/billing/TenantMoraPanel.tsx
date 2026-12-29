@@ -50,6 +50,7 @@ const FISCAL_LABELS: Record<string, string> = {
   interest_collected: "ND por punitorio cobrado",
   interest_month: "ND por punitorios del mes",
   interest_waiver: "NC por condonación",
+  withdrawal: "NC por arrepentimiento",
 };
 
 function WaiveModal({

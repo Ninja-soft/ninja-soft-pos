@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { InternalShell } from "@/components/layout/InternalShell";
+import { APP_VERSION, baseReport } from "@/lib/health";
 
 export default async function InternalLayout({
   children,
@@ -20,7 +21,11 @@ export default async function InternalLayout({
   if (meta?.is_internal !== true) redirect("/dashboard");
 
   return (
-    <InternalShell email={user.email ?? ""} level={meta?.internal_level ?? null}>
+    <InternalShell
+      email={user.email ?? ""}
+      level={meta?.internal_level ?? null}
+      build={{ version: APP_VERSION, commit: baseReport(process.env).commit }}
+    >
       {children}
     </InternalShell>
   );

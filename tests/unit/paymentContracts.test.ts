@@ -90,6 +90,13 @@ import {
 } from "@/supabase/functions/_shared/dlocalgo";
 import { parseVoucher } from "@/supabase/functions/_shared/mpCupon";
 import {
+  decideModo,
+  parseCreatedIntention,
+  parseIntentionStatus,
+  parseNotification as parseModoNotification,
+  parseTokenResponse as parseModoToken,
+} from "@/supabase/functions/_shared/modo";
+import {
   type ContractStatus,
   type LoadedFixture,
   type PaymentFixture,
@@ -352,6 +359,21 @@ const DECIDE: Record<string, (fx: PaymentFixture) => Outcome> = {
       reason: d.reason,
     };
   },
+  // PAY-02 · MODO: la intención re-consultada (GET /ecommerce/payment-intention/{id}).
+  "modo.payment_intention": (fx) => {
+    const intent = intentOf(fx);
+    const remote = parseIntentionStatus(fx.payload);
+    const d = decideModo({
+      expectedAmount: intent.amount,
+      intentId: intent.id,
+      remote,
+    });
+    return {
+      status: d.status,
+      amountCents: pesosToCents(remote.amount),
+      reason: d.reason,
+    };
+  },
   // PAY-07 · Ualá Bis: la orden re-consultada (el monto viene en PESOS).
   "ualabis.order": (fx) => {
     const intent = intentOf(fx);
@@ -514,6 +536,25 @@ const NOTICE: Record<string, (fx: PaymentFixture) => Notice> = {
     const n = parseDlocalNotification(fx.payload);
     return { ref: n.paymentId, hint: { refundId: n.refundId } };
   },
+  // PAY-02 · MODO: el aviso account-level sólo da el id a re-consultar.
+  "modo.notification": (fx) => {
+    const n = parseModoNotification(fx.payload);
+    return n
+      ? {
+          ref: n.id,
+          hint: { externalIntentionId: n.externalIntentionId, status: n.status },
+        }
+      : { ref: null };
+  },
+  "modo.created": (fx): Notice => {
+    const c = parseCreatedIntention(fx.payload);
+    return c.ok
+      ? { ref: c.intention.id, hint: { initPoint: c.intention.initPoint } }
+      : { ref: null, hint: { error: c.error } };
+  },
+  "modo.token": (fx) => ({
+    ref: parseModoToken(fx.payload, Date.parse("2026-12-29T10:00:00Z"))?.token ?? null,
+  }),
   // El cupón listo para mostrar: ref = ticket_url oficial de MP.
   "mp_cupon.voucher": (fx) => {
     const v = parseVoucher(fx.payload, new Date("2026-12-29T10:00:00Z"));
@@ -542,12 +583,13 @@ const PAY07_PROVIDERS = ["ualabis", "viumi", "talo", "dlocalgo", "mp_cupon"];
 const CONTRACT_PROVIDERS = [
   ...PAY05_PROVIDERS,
   "pagos360",
+  "modo",
   ...PAY06_PROVIDERS,
   ...PAY07_PROVIDERS,
 ];
 
 describe("PAY-05 · fixtures de pagos", () => {
-  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet, Pagos360, Nave, GO Cuotas, Directo, Clover, Ualá Bis, Viumi, Talo, dLocal Go y MP cupón", () => {
+  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet, Pagos360, MODO, Nave, GO Cuotas, Directo, Clover, Ualá Bis, Viumi, Talo, dLocal Go y MP cupón", () => {
     expect(ALL.length).toBeGreaterThanOrEqual(20);
     expect(new Set(ALL.map((f) => f.provider))).toEqual(
       new Set(CONTRACT_PROVIDERS),

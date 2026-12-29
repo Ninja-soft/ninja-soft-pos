@@ -4,20 +4,11 @@
 // DIALECTO REAL validado contra el SDK del plugin oficial de WooCommerce
 // ("paga-con-modo", Ecomerciar\MODO\Sdk\MODOSdk) y el instructivo de alta que
 // MODO manda a los comercios (credenciales Username/Password [+ Store ID
-// opcional + Processor code]):
-//
-//   * Token:   POST {base}/middleman/token  body {username, password}
-//              → { accessToken }  (JWT; se manda como "Bearer <jwt>").
-//   * Crear:   POST {base}/ecommerce/payment-intention
-//              body { productName, price, quantity, terminalId, storeId?,
-//                     externalIntentionId, currency:'ARS' }
-//              → { status:'CREATED', id, qr?, deeplink? … }
-//   * Estado:  GET  {base}/ecommerce/payment-intention/{id}
-//              → { status: CREATED | ACCEPTED | REJECTED | CANCELLED … }
-//
-// Bases: producción https://merchants.playdigital.com.ar/merchants ·
-// preprod https://merchants.preprod.playdigital.com.ar/merchants (elige
-// tenant_payment_methods.sandbox; override por env por si MODO los mueve).
+// opcional + Processor code]). PAY-02: el dialecto, el armado de los pedidos y
+// la decisión viven en _shared/modo.ts (puro, tests/unit/modo.test.ts); el
+// cliente con el token cacheado de /middleman/token, en _shared/modo_server.ts
+// (lo comparte modo_webhook). Bases según tenant_payment_methods.sandbox, con
+// override por env (MODO_API_BASE / MODO_API_BASE_PREPROD).
 //
 // Actions (body.action; sin action = "create", backward-compatible con el POS
 // ya deployado):
@@ -25,11 +16,12 @@
 //     provider_key='modo') + payment-intention en MODO; init_point =
 //     deeplink ?? qr (el POS lo muestra como QR).
 //   * status {intent_id} → sincroniza contra MODO (patrón pagos360/mp_point):
-//     ACCEPTED → approved · REJECTED → rejected · CANCELLED/EXPIRED →
-//     cancelled. Sólo se acredita con confirmación de la API (conservador).
+//     decideModo(): ACCEPTED + price exacto → approved · price distinto →
+//     rejected · sin price → sigue pending · REJECTED → rejected ·
+//     CANCELLED/EXPIRED → cancelled. Sólo acredita con la API (conservador).
 //
-// El webhook account-level de MODO (PATCH /middleman/ {callbackUrl}) queda
-// como mejora futura; el polling server-side cubre el cobro completo. El
+// El alta del webhook account-level de MODO (PATCH /middleman/ {callbackUrl})
+// queda como mejora futura; el polling server-side cubre el cobro completo. El
 // processor_code y los cc_codes (planes de cuotas) los administra MODO por
 // comercio: se guardan con las credenciales pero no viajan en la intención
 // (el plugin oficial tampoco los manda).
@@ -38,6 +30,15 @@
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { edgeTimer } from "../_shared/timing.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, loadProviderSecret } from "../_shared/paymentSecrets.ts";
+import {
+  decideModo,
+  modoBase,
+  modoCredentials,
+  type ModoSecretsRaw,
+  parseCreatedIntention,
+  parseIntentionStatus,
+} from "../_shared/modo.ts";
+import { createModoClient, ModoApiError } from "../_shared/modo_server.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -46,18 +47,12 @@ const cors = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-// Token de MODO cacheado por instancia (ADR-048, "QR más rápido"): en una
-// instancia caliente el QR no paga la ronda a /middleman/token. Clave por
-// ambiente + usuario; vence a los 10 min (o antes si MODO lo informa).
-const tokenCache = new Map<string, { token: string; exp: number }>();
-const TOKEN_TTL_MS = 10 * 60 * 1000;
-
-const MODO_BASE_PROD =
-  Deno.env.get("MODO_API_BASE") ??
-  "https://merchants.playdigital.com.ar/merchants";
-const MODO_BASE_PREPROD =
-  Deno.env.get("MODO_API_BASE_PREPROD") ??
-  "https://merchants.preprod.playdigital.com.ar/merchants";
+// Token de MODO cacheado por instancia (ADR-048, "QR más rápido"): lo maneja
+// createModoClient (_shared/modo_server.ts), clave ambiente + usuario + contraseña.
+const MODO_BASES = {
+  prod: Deno.env.get("MODO_API_BASE") ?? null,
+  preprod: Deno.env.get("MODO_API_BASE_PREPROD") ?? null,
+};
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -113,55 +108,24 @@ Deno.serve(async (req: Request) => {
       : Promise.resolve(true),
   ]);
   timer.mark("prechecks");
-  const sec = (secretRow?.secrets ?? {}) as {
-    username?: string;
-    password?: string;
-    client_id?: string;
-    client_secret?: string;
-    store_id?: string;
-    processor_code?: string;
-  };
-  const username = sec.username ?? sec.client_id;
-  const password = sec.password ?? sec.client_secret;
-  if (!username || !password) return json({ error: "not_connected" }, 400);
-  const base = methodRow?.sandbox ? MODO_BASE_PREPROD : MODO_BASE_PROD;
+  const creds = modoCredentials((secretRow?.secrets ?? null) as ModoSecretsRaw | null);
+  if (!creds) return json({ error: "not_connected" }, 400);
+  const base = modoBase(methodRow?.sandbox, MODO_BASES);
   if (action === "create" && !allowedCreate) {
     return json({ error: "payment_method_not_allowed" }, 403);
   }
 
   // ── Token (middleman), cacheado por instancia ──────────────────────────────
-  const cacheKey = `${base}|${username}`;
-  const cached = tokenCache.get(cacheKey);
-  let accessToken = cached && cached.exp > Date.now() ? cached.token : "";
-  if (!accessToken) {
-    let tokRes: Response;
-    try {
-      tokRes = await fetch(`${base}/middleman/token`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ username, password }),
-      });
-    } catch (e) {
-      return json({ error: "modo_unreachable", detail: String(e).slice(0, 200) }, 502);
+  const modo = createModoClient(base, creds, { fetch: (u, i) => fetch(u, i) });
+  try {
+    const { cached } = await modo.token();
+    timer.mark(cached ? "token_cached" : "token");
+  } catch (e) {
+    if (e instanceof ModoApiError && e.kind === "unreachable") {
+      return json({ error: "modo_unreachable", detail: e.detail }, 502);
     }
-    if (!tokRes.ok) {
-      return json(
-        { error: "modo_no_token", detail: (await tokRes.text()).slice(0, 300) },
-        502,
-      );
-    }
-    const tok = (await tokRes.json()) as { accessToken?: string; expiresIn?: number };
-    if (!tok.accessToken) return json({ error: "modo_no_token" }, 502);
-    accessToken = tok.accessToken;
-    const ttl = tok.expiresIn && tok.expiresIn > 120 ? (tok.expiresIn - 60) * 1000 : TOKEN_TTL_MS;
-    tokenCache.set(cacheKey, { token: accessToken, exp: Date.now() + Math.min(ttl, TOKEN_TTL_MS) });
+    return json({ error: "modo_no_token", detail: e instanceof ModoApiError ? e.detail : undefined }, 502);
   }
-  timer.mark(cached ? "token_cached" : "token");
-  const modoHeaders = {
-    Authorization: `Bearer ${accessToken}`,
-    "Content-Type": "application/json",
-    accept: "application/json",
-  };
 
   // ── create ─────────────────────────────────────────────────────────────────
   if (action === "create") {
@@ -186,19 +150,11 @@ Deno.serve(async (req: Request) => {
 
     let r: Response;
     try {
-      r = await fetch(`${base}/ecommerce/payment-intention`, {
-        method: "POST",
-        headers: modoHeaders,
-        body: JSON.stringify({
-          productName: title,
-          price: Math.round(amount * 100) / 100,
-          quantity: 1,
-          // El plugin oficial manda un terminalId fijo para e-commerce.
-          terminalId: "123",
-          ...(sec.store_id ? { storeId: sec.store_id } : {}),
-          externalIntentionId: intent.id,
-          currency: "ARS",
-        }),
+      r = await modo.createIntention({
+        intentId: intent.id,
+        amount,
+        title,
+        storeId: creds.storeId,
       });
     } catch (e) {
       await insP;
@@ -206,7 +162,8 @@ Deno.serve(async (req: Request) => {
         .from("mp_payment_intents")
         .update({ status: "rejected" })
         .eq("id", intent.id);
-      return json({ error: "modo_unreachable", detail: String(e).slice(0, 200) }, 502);
+      const detail = e instanceof ModoApiError ? e.detail : String(e).slice(0, 200);
+      return json({ error: "modo_unreachable", detail }, 502);
     }
     const { error: intErr } = await insP;
     timer.mark("provider");
@@ -214,7 +171,6 @@ Deno.serve(async (req: Request) => {
       timer.log({ action, error: "intent_failed" });
       return json({ error: "intent_failed" }, 500);
     }
-    if (r.status === 401 || r.status === 403) tokenCache.delete(cacheKey);
     if (!r.ok) {
       const detail = await r.text();
       await admin
@@ -223,34 +179,22 @@ Deno.serve(async (req: Request) => {
         .eq("id", intent.id);
       return json({ error: "modo_error", detail: detail.slice(0, 300) }, 502);
     }
-    const pi = (await r.json()) as {
-      status?: string;
-      id?: string;
-      qr?: string;
-      deeplink?: string;
-    };
-    if (String(pi.status ?? "").toUpperCase() !== "CREATED" || !pi.id) {
+    const piBody = await r.json().catch(() => null);
+    const created = parseCreatedIntention(piBody);
+    if (!created.ok) {
       await admin
         .from("mp_payment_intents")
         .update({ status: "rejected" })
         .eq("id", intent.id);
-      return json(
-        { error: "modo_error", detail: JSON.stringify(pi).slice(0, 300) },
-        502,
-      );
+      return created.error === "no_checkout"
+        ? json({ error: "modo_no_checkout" }, 502)
+        : json({ error: "modo_error", detail: JSON.stringify(piBody).slice(0, 300) }, 502);
     }
     // El POS renderiza init_point como QR; el deeplink abre la app de MODO.
-    const initPoint = pi.deeplink || pi.qr || "";
-    if (!initPoint) {
-      await admin
-        .from("mp_payment_intents")
-        .update({ status: "rejected" })
-        .eq("id", intent.id);
-      return json({ error: "modo_no_checkout" }, 502);
-    }
+    const { id: modoId, initPoint } = created.intention;
     await admin
       .from("mp_payment_intents")
-      .update({ preference_id: String(pi.id), init_point: initPoint })
+      .update({ preference_id: modoId, init_point: initPoint })
       .eq("id", intent.id);
     timer.mark("save");
     timer.log({ action });
@@ -274,53 +218,41 @@ Deno.serve(async (req: Request) => {
       return json({ status: row.status, mp_payment_id: row.mp_payment_id });
     }
 
-    const r = await fetch(
-      `${base}/ecommerce/payment-intention/${row.preference_id}`,
-      { headers: modoHeaders },
-    );
-    if (r.status === 401 || r.status === 403) tokenCache.delete(cacheKey);
+    if (!row.preference_id) return json({ status: "pending", mp_payment_id: null, state: "" });
+    let r: Response;
+    try {
+      r = await modo.getIntention(String(row.preference_id));
+    } catch (e) {
+      const detail = e instanceof ModoApiError ? e.detail : String(e).slice(0, 200);
+      return json({ error: "modo_unreachable", detail }, 502);
+    }
     if (!r.ok) {
       return json(
         { error: "modo_error", detail: (await r.text()).slice(0, 300) },
         502,
       );
     }
-    const pi = (await r.json()) as { status?: string; price?: number };
-    const state = String(pi.status ?? "").toUpperCase();
+    const d = decideModo({
+      expectedAmount: row.amount,
+      intentId: row.id,
+      remote: parseIntentionStatus(await r.json().catch(() => null)),
+    });
 
-    if (state === "ACCEPTED") {
-      // Verificación de monto cuando la API lo informa (conservador).
-      const amountOk =
-        pi.price == null ||
-        Math.abs(Number(pi.price) - Number(row.amount)) < 0.01;
-      if (amountOk) {
-        await admin
-          .from("mp_payment_intents")
-          .update({ status: "approved", mp_payment_id: String(row.preference_id) })
-          .eq("id", row.id);
-        return json({ status: "approved", mp_payment_id: String(row.preference_id) });
-      }
+    if (d.status === "approved") {
       await admin
         .from("mp_payment_intents")
-        .update({ status: "rejected" })
+        .update({ status: "approved", mp_payment_id: String(row.preference_id) })
         .eq("id", row.id);
-      return json({ status: "rejected", mp_payment_id: null });
+      return json({ status: "approved", mp_payment_id: String(row.preference_id) });
     }
-    if (state === "REJECTED") {
+    if (d.status === "rejected" || d.status === "cancelled") {
       await admin
         .from("mp_payment_intents")
-        .update({ status: "rejected" })
+        .update({ status: d.status })
         .eq("id", row.id);
-      return json({ status: "rejected", mp_payment_id: null });
+      return json({ status: d.status, mp_payment_id: null });
     }
-    if (["CANCELLED", "CANCELED", "EXPIRED"].includes(state)) {
-      await admin
-        .from("mp_payment_intents")
-        .update({ status: "cancelled" })
-        .eq("id", row.id);
-      return json({ status: "cancelled", mp_payment_id: null });
-    }
-    return json({ status: "pending", mp_payment_id: null, state });
+    return json({ status: "pending", mp_payment_id: null, state: d.state });
   }
 
   return json({ error: "invalid_action" }, 400);

@@ -215,6 +215,12 @@ export interface ElectronicRequest {
   amount: number;
   onApproved: (r: ElectronicResult) => void;
   onClose: () => void;
+  /**
+   * PAY-13: "Probar otro medio" tras un rechazo o el proveedor caído. Cierra el
+   * modal y vuelve a la lista de medios; el carrito, el cliente y los pagos ya
+   * confirmados quedan como estaban.
+   */
+  onTryOther?: () => void;
   /** Dejar en espera (sólo QR / link que cubren toda la venta). */
   park?: {
     blockedReason: string | null;

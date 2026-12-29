@@ -238,6 +238,7 @@ export function CheckoutSheetConnected({
           provider={t.pointProvider}
           base={req.amount}
           onOpenChange={(o) => !o && req.onClose()}
+          onTryOther={req.onTryOther}
           onApproved={(reference, amount, cardType) =>
             // La tarjeta real (débito/crédito) la informa el proveedor al aprobar.
             req.onApproved({ reference, amount, method: cardType, surcharges: [] })
@@ -275,6 +276,14 @@ export function CheckoutSheetConnected({
             onQrState?.(null);
             req.onClose();
           }}
+          onTryOther={
+            req.onTryOther
+              ? () => {
+                  onQrState?.(null);
+                  req.onTryOther?.();
+                }
+              : undefined
+          }
           onApproved={(reference, amount, extras) => {
             // El modal se desmonta al aprobar: limpiamos el QR de la pantalla
             // del cliente acá (su efecto de limpieza no llega a correr).

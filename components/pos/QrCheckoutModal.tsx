@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getnetSlotError } from "@/lib/payments/getnetSlots";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -34,10 +33,9 @@ import {
   type TaloStatus,
 } from "@/modules/pos/api";
 import { DirectoBuyerStep } from "@/components/pos/DirectoBuyerStep";
-import { directoErrorCopy } from "@/lib/payments/directo";
 import { TaloTransferPanel } from "@/components/pos/TaloTransferPanel";
 import { CuponPayerForm, CuponVoucherPanel } from "@/components/pos/MpCuponPanels";
-import { cuponErrorCopy } from "@/lib/payments/mpCupon";
+import { readEdgeError, toChargeOutcome, type ChargeOutcome } from "@/lib/payments/chargeOutcome";
 import { taloOverpaidNote } from "@/lib/payments/talo";
 import { usePosProviderPlans } from "@/modules/pos/hooks";
 import { BASE_LABEL, BRAND_LABEL } from "@/modules/pos/planConstants";
@@ -145,105 +143,11 @@ function planText(p: PaymentPlan) {
 // (por botón, con el total ya calculado). El recargo del plan se suma al monto.
 // MODO resuelve las cuotas en su propia app (las elige el cliente) → el POS sólo
 // manda el monto base y no muestra la pantalla de selección de tarjeta/cuota.
-// Código de error estable de una Edge de cobro. posApi lanza Error(code) cuando
-// la Edge devolvió 200 con { error }, y FunctionsHttpError (cuerpo real en
-// error.context) cuando devolvió non-2xx: acá se lee de donde venga.
+// Códigos de error y rechazos: resultado unificado de la hoja (PAY-13,
+// lib/payments/chargeOutcome.ts).
 async function edgeErrorCode(e: unknown): Promise<{ code: string; detail?: string }> {
-  const ctx = (e as { context?: Response })?.context;
-  if (ctx) {
-    const body = (await ctx.json().catch(() => null)) as {
-      error?: string;
-      detail?: string;
-    } | null;
-    if (body?.error) return { code: body.error, detail: body.detail };
-  }
-  return { code: e instanceof Error ? e.message : "" };
-}
-
-// Copy honesto por código y proveedor (antes todo caía a un genérico que
-// mencionaba a Mercado Pago aunque el cobro fuera de MODO/Mobbex/Pagos360).
-function qrErrorCopy(code: string, providerName: string, detail?: string): string {
-  // Getnet (ADR-065): la Edge manda un diagnóstico legible y sin secretos
-  // (API, ambiente, HTTP y código del proveedor).
-  if (code === "getnet_no_token" && detail) {
-    return `Getnet no aceptó las credenciales. ${detail} Probalas en Configuración → Medios de pago → Getnet.`;
-  }
-  if (code === "getnet_error" && detail) return `Getnet no pudo crear el cobro: ${detail}`;
-  // Getnet (ADR-069): credenciales del juego equivocado o checkout propio apagado.
-  const slotMsg = getnetSlotError(code);
-  if (slotMsg) return slotMsg;
-  // Cupón Rapipago / Pago Fácil (ADR-180).
-  const cuponMsg = cuponErrorCopy(code);
-  if (cuponMsg) return cuponMsg;
-  // Directo (ADR-181): códigos de la API Ecommerce 2.0.
-  const directoMsg = directoErrorCopy(code);
-  if (directoMsg) return directoMsg;
-  switch (code) {
-    case "payment_method_disabled_in_store":
-      return `${providerName} está apagado en esta sucursal o caja (Configuración → Medios de pago).`;
-    case "not_connected":
-      return `Conectá ${providerName} en Configuración → Medios de pago.`;
-    case "payment_method_not_allowed":
-      return `Tu plan no incluye ${providerName}. Mejorá tu plan para cobrar con este medio.`;
-    case "modo_no_token":
-      return "MODO rechazó las credenciales del comercio (Username/Password). Verificá que el ambiente coincida con el switch Sandbox o consultá a MODO si falta activarlas.";
-    case "getnet_no_token":
-      return "Getnet rechazó las credenciales (Client ID / Client Secret). Revisalas en Configuración → Medios de pago.";
-    case "mp_error":
-    case "mobbex_error":
-    case "modo_error":
-    case "pagos360_error":
-    case "payway_error":
-    case "getnet_error":
-    case "nave_error":
-      return `${providerName} devolvió un error al crear el cobro. Probá de nuevo en unos segundos.`;
-    case "gocuotas_min_amount":
-      return "GO Cuotas acepta cobros desde $1.500. Para montos menores usá otro medio de pago.";
-    case "gocuotas_auth_failed":
-      return "GO Cuotas rechazó la API Key de la sucursal. Verificá que sea del mismo ambiente que el switch Sandbox del medio.";
-    case "gocuotas_error":
-      return "GO Cuotas devolvió un error al crear el cobro. Probá de nuevo en unos segundos.";
-    case "ualabis_min_amount":
-      return "Ualá Bis acepta cobros desde $25. Para montos menores usá otro medio de pago.";
-    case "ualabis_max_amount":
-      return "Ualá Bis acepta cobros de hasta $9.999.999 por link. Dividí el cobro o usá otro medio.";
-    case "ualabis_auth_failed":
-      return "Ualá Bis rechazó las credenciales. Probalas en Configuración → Medios de pago → Ualá Bis (y revisá que sean del mismo ambiente que el switch Sandbox).";
-    case "ualabis_error":
-      return "Ualá Bis devolvió un error al crear el cobro. Probá de nuevo en unos segundos.";
-    case "viumi_min_amount":
-      return "Viumi no acepta cobros de menos de $1. Usá otro medio de pago.";
-    case "viumi_max_amount":
-      return "El monto supera el máximo que acepta Viumi por link. Dividí el cobro o usá otro medio.";
-    case "viumi_auth_failed":
-      return "Viumi rechazó las credenciales. Probalas en Configuración → Medios de pago → Viumi (y revisá que sean del mismo ambiente que el switch Sandbox).";
-    case "viumi_error":
-      return "Viumi devolvió un error al crear el cobro. Probá de nuevo en unos segundos.";
-    case "talo_auth_failed":
-      return "Talo rechazó las credenciales. Probalas en Configuración → Medios de pago → Talo (y revisá que sean del mismo ambiente que el switch Sandbox).";
-    case "talo_max_amount":
-      return "El monto supera el máximo por cobro de Talo. Dividí el cobro o usá otro medio.";
-    case "talo_error":
-      return "Talo devolvió un error al crear el cobro. Probá de nuevo en unos segundos.";
-    case "dlocalgo_min_amount":
-      return "El monto es menor al mínimo que acepta dLocal Go. Usá otro medio de pago.";
-    case "dlocalgo_max_amount":
-      return "El monto supera el máximo que acepta dLocal Go. Dividí el cobro o usá otro medio.";
-    case "dlocalgo_auth_failed":
-      return "dLocal Go rechazó las credenciales. Probalas en Configuración → Medios de pago → dLocal Go (y revisá que sean del mismo ambiente que el switch Sandbox).";
-    case "dlocalgo_error":
-      return "dLocal Go devolvió un error al crear el cobro. Probá de nuevo en unos segundos.";
-    case "nave_auth_failed":
-      return "Nave rechazó las credenciales (Client ID / Client Secret). Verificá que el ambiente coincida con el switch Sandbox del medio.";
-    case "nave_unreachable":
-      return "No pudimos comunicarnos con Nave. Revisá tu conexión y probá de nuevo.";
-    case "qr_pos_not_found":
-      return "Mercado Pago no encuentra la caja QR del negocio. Volvé a configurarla en Configuración → Medios de pago.";
-    case "modo_unreachable":
-      return "No pudimos comunicarnos con MODO. Revisá tu conexión y probá de nuevo.";
-    default:
-      return `No se pudo generar el cobro con ${providerName}.`;
-  }
+  const r = await readEdgeError(e);
+  return { code: r.error ?? "", detail: r.detail ?? undefined };
 }
 
 export function QrCheckoutModal({
@@ -260,9 +164,15 @@ export function QrCheckoutModal({
   park,
   mode,
   pause,
+  onTryOther,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
+  /**
+   * PAY-13: "Probar otro medio" tras un rechazo o el proveedor caído. Vuelve a
+   * la lista de medios de la hoja; sin esto, cierra el modal.
+   */
+  onTryOther?: () => void;
   base: number;
   onApproved: (
     reference: string,
@@ -351,6 +261,8 @@ export function QrCheckoutModal({
   const cuponAmountRef = useRef<number>(base);
   const [voucher, setVoucher] = useState<MpCuponVoucher | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
+  // Resultado unificado del rechazo o error (PAY-13).
+  const [outcome, setOutcome] = useState<ChargeOutcome | null>(null);
   const [mpChannel, setMpChannel] = useState<MpChannel>("order");
   const [switching, setSwitching] = useState(false);
   const firedRef = useRef(false);
@@ -426,10 +338,11 @@ export function QrCheckoutModal({
   }
 
   function onCreateError(code: string, detail?: string) {
-    const msg = qrErrorCopy(code, providerName, detail);
-    setErrorMsg(msg);
+    const o = toChargeOutcome(provider, { error: code, detail }, { providerName });
+    setOutcome(o);
+    setErrorMsg(o.message);
     setPhase("error");
-    toast({ title: msg, variant: "error" });
+    toast({ title: o.message, variant: "error" });
   }
 
   function startQr(amt: number) {
@@ -625,6 +538,7 @@ export function QrCheckoutModal({
     setVoucher(null);
     cuponPayerRef.current = null;
     setErrorMsg("");
+    setOutcome(null);
     setMpChannel(channel === "link" ? "link" : "order");
     setSwitching(false);
     firedRef.current = false;
@@ -766,6 +680,7 @@ export function QrCheckoutModal({
       if (over) toast({ title: over.title, description: over.text, variant: "info" });
       fireApproved((status as { amount?: number }).amount);
     } else if (status.status === "rejected" || status.status === "cancelled" || status.status === "expired") {
+      setOutcome(toChargeOutcome(provider, status as { status: string; reason?: string | null }, { providerName }));
       setPhase("rejected");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1338,7 +1253,7 @@ export function QrCheckoutModal({
 
           {phase === "rejected" && (
             <p className="text-sm text-muted-foreground">
-              El cliente no completó el pago. Podés cerrar y cobrar de nuevo con este u otro medio.
+              {outcome?.message ?? "El cliente no completó el pago."} Podés cobrar de nuevo con este u otro medio.
             </p>
           )}
 
@@ -1376,6 +1291,13 @@ export function QrCheckoutModal({
             {(phase === "rejected" || phase === "error") && (
               <Button variant="secondary" className="w-full md:w-auto" onClick={() => onOpenChange(false)}>
                 Cerrar
+              </Button>
+            )}
+            {(phase === "rejected" || phase === "error") && outcome?.suggestFallback && (
+              // PAY-13: vuelve a la hoja con el carrito, el cliente y los pagos
+              // ya confirmados; el cajero elige otro medio (sin reintento automático).
+              <Button className="w-full md:w-auto" onClick={() => (onTryOther ? onTryOther() : onOpenChange(false))}>
+                Probar otro medio
               </Button>
             )}
           </div>

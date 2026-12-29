@@ -129,6 +129,15 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270205150000_fis053_platform_auto_invoice.sql",
     sql: "grant select on table public.platform_auto_documents to authenticated;",
   },
+  // OPS-36 (ADR-230): destinatarios y registro de alertas; sólo por RPC / service_role.
+  ops_alert_settings: {
+    migration: "20270203210000_ops36_incident_alerts.sql",
+    sql: "revoke all on table public.ops_alert_settings from public, anon, authenticated;",
+  },
+  ops_incident_alerts: {
+    migration: "20270203210000_ops36_incident_alerts.sql",
+    sql: "revoke all on table public.ops_incident_alerts from public, anon, authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

@@ -5,6 +5,8 @@ import { AlertTriangle, Banknote } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Callout } from "@/components/ui/Callout";
 import { useShiftMovements } from "@/modules/cash/hooks";
+import { useShiftOfflineReview } from "@/modules/pos/offline/hooks";
+import { OfflineShiftReviewNotice } from "@/components/pos/OfflineShiftReviewNotice";
 import { summarize } from "@/modules/cash/api";
 import { MIN_REASON, validReason, zeroCloseNeedsConfirm } from "@/lib/cash/closeControls";
 import { Input } from "@/components/ui/Input";
@@ -119,6 +121,8 @@ export function CloseShiftModal({
   pending,
   shiftId,
   opening,
+  offlineLocal,
+  canReview = false,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -136,6 +140,12 @@ export function CloseShiftModal({
   // H156 (ADR-158): turno y apertura para calcular el efectivo esperado.
   shiftId?: string | null;
   opening?: number;
+  // PRD-69: ventas offline del turno que siguen en este dispositivo (pendientes
+  // o retenidas). Junto con las que están en revisión en el servidor, se avisa
+  // sin bloquear el cierre.
+  offlineLocal?: number;
+  // Dueño o encargado: ve el link a la bandeja de Ventas offline.
+  canReview?: boolean;
 }) {
   const [amount, setAmount] = useState("0");
   const [notes, setNotes] = useState("");
@@ -146,6 +156,7 @@ export function CloseShiftModal({
   const { data: movements } = useShiftMovements(open && shiftId ? shiftId : null);
   const summary = movements ? summarize(opening ?? 0, movements) : null;
   const expected = summary ? summary.cashExpected : null;
+  const { data: offlineServer } = useShiftOfflineReview(open && shiftId ? shiftId : null);
   // H159: arqueo por billete y por medio.
   const [byBills, setByBills] = useState(false);
   const [bills, setBills] = useState<Record<string, string>>({});
@@ -266,6 +277,12 @@ export function CloseShiftModal({
           label="Notas (opcional)"
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
+        />
+        <OfflineShiftReviewNotice
+          context="close"
+          local={offlineLocal ?? 0}
+          server={offlineServer ?? 0}
+          showLink={canReview}
         />
         {needsDecision && pending && (
           <fieldset className="space-y-2 rounded-xl bg-fg-4 p-3">

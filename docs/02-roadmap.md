@@ -97,7 +97,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [x] Tests de permisos por rol: owner, manager, cashier, viewer. *Hecho: `tests/integration/roles.test.ts` cubre owner, manager, cashier y viewer (ADR-071). Guardarraíl automático (OPS-27, ADR-219): `tests/integration/rpc-matriz-roles.test.ts` lista toda RPC VOLATILE de `authenticated`, exige clasificarla en `tests/fixtures/rpcRoleManifest.ts` y la llama como viewer (y como owner las internas) en el job `rls`. SEC-66 (ADR-222) cerró las dos marcas de `internal_save_plan` y `internal_staff_delete_bank_account`.*
 - [~] Smoke E2E mínimo: login → abrir caja → vender → ticket → anular → cerrar caja → reporte. *`tests/e2e/smoke-piloto.spec.ts` (`pnpm test:smoke`, ADR-098) recorre todo en un solo flujo en el tenant QA, más el healthcheck sin sesión (verde en modo público contra un build local). Falta la primera corrida verde con sesión QA contra producción (docs/13-deployment.md §11.2). Tenant QA local y sesión contra Supabase local listos (`pnpm e2e:local`, OPS-17, ADR-221); la corrida en CI es OPS-18. Workflow nocturno listo (`.github/workflows/nightly.yml`, OPS-19, ADR-231): healthcheck profundo, smoke con sesión QA contra prod y drift; falta cargar los secrets y la primera corrida verde (OPS-20).*
 - [x] Idempotencia documentada para venta/anulación antes de integrar pagos externos. *`docs/35-idempotencia-ventas.md` (ADR-098): venta online, offline, cobro en espera, anulación (idempotente por estado), devolución, pagos externos y API. El POS corta el doble "Cobrar" en vuelo (`modules/pos/screen/usePosSale.ts`). Clave de idempotencia `p_client_request_id` en `create_sale`, los wrappers de reparto y envío y la venta offline (SEC-43, ADR-187): el reintento del mismo cobro devuelve la venta ya grabada y, con otros datos, avisa `sale_request_mismatch`.*
-- [x] Health endpoint básico (`/api/health`) y checklist de monitoreo manual. *`GET /api/health` (liveness con env y commit) y `?deep=1` (Supabase Auth y base, 503 si falla), público sin redirect a login (`middleware.ts`), `lib/health.ts`, `tests/unit/health.test.ts`. Checklist en `docs/14-observability.md` §9.2 (ADR-098).*
+- [x] Health endpoint básico (`/api/health`) y checklist de monitoreo manual. *`GET /api/health` (liveness con env y commit) y `?deep=1` (Supabase Auth y base, 503 si falla), público sin redirect a login (`middleware.ts`), `lib/health.ts`, `tests/unit/health.test.ts`. Checklist en `docs/14-observability.md` §9.2 (ADR-098). Con `?deep=1&ops=1` y `x-health-token` suma crons y colas vía `ops_health_summary()` (OPS-32 · ADR-220).*
 - [x] **Gating server-side real + hardening de seguridad SaaS** *(2026-06-08)*: enforcement backend de **medios de pago por plan** (trigger en `payments`, PRs #215/#240) y de **features de escritura** (descuentos/garantías/cuenta corriente/listas en `create_sale`/escrituras, con advisory lock en el correlativo, PR #250); hardening (policy de planes cerrada a `anon`, guards en RPCs, revokes defensivos, índices/policies de performance, PR #248); **auditoría SaaS exhaustiva** (seguridad/RLS/pagos/funcional/IA/emails) — base sólida, sin fugas, fixes aplicados. *La UI nunca es la única barrera (ver convención de features de plan en `CLAUDE.md`).*
 - [~] Backup/restore de Supabase probado en staging o entorno descartable. *Procedimiento escrito y verificable en `docs/security-reviews/disaster-recovery.md` §Backup y restore (dump lógico, restore en proyecto descartable, `deploy-check --remote`, conteos, `test:rls` y smoke; ADR-098). **Probado en entorno descartable** desde 2026-12-27: simulacro mensual en CI (`.github/workflows/restore-drill.yml`, `scripts/restore-drill.mjs`; OPS-29, ADR-227) con dump y restore de la base local con el seed demo y verificación de conteos, md5 de todas las tablas, esquema, migraciones, cadena de auditoría y RLS; primera corrida en `docs/security-reviews/restore-2026-12-27.md`. Falta el restore de un dump real de prod y confirmar plan, retención y PITR del proyecto (OPS-30).*
 - [x] Seed/demo reproducible para ventas, productos, clientes y caja. *`supabase/seed-demo.sql` + `pnpm db:seed:demo` (`scripts/seed-demo.mjs`, sólo local; OPS-16, ADR-218): negocio "Demo Kiosco" con 4 usuarios por rol, 2 sucursales y cajas, 30 productos, 10 clientes (uno con cuenta corriente) y un turno cerrado con 20 ventas, una anulación y una devolución hechas con las RPC reales. Idempotente; `tests/integration/seed-demo.test.ts` lo corre dos veces en el job `rls` y valida conteos, Z y `audit_chain_verify`. Ver `docs/12-testing.md` §7.*
@@ -211,7 +211,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [~] **Observabilidad avanzada:** *Webhooks de cobro con log propio (ADR-070); sin Sentry por decisión de ADR-070.*
   - [ ] Sentry para errores frontend.
   - [~] Logs estructurados centralizados. *`webhook_events` y log JSON en las Edge de cobro (ADR-070). Incidentes de operación en `ops_incidents` con recolector cada 5 min (crons, webhooks, dead-letter de ARCA) y errores repetidos del front (OPS-35, ADR-229; `tests/integration/ops35-ops-incidents.test.ts`); faltan las corridas de las Edges de cron (OPS-38).*
-  - [ ] Alertas en Slack/email para errores críticos.
+  - [x] Alertas en Slack/email para errores críticos. *Por email al staff interno: job `ops-alerts` cada 5 min sobre `ops_incidents` (críticos nuevos/reabiertos, 1 por clave por hora, digest con más de 3, resumen diario de los high a las 9:00) y `/internal/ops` con "Reconocer" (OPS-36, ADR-230; `tests/integration/ops36-incident-alerts.test.ts`). Slack queda fuera (ADR-070).*
 
 ### Criterios de cierre
 - [ ] Un cliente con 3 sucursales puede operar simultáneamente sin latencia perceptible.
@@ -1902,7 +1902,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 24/29 | 4 | 1 | 83% | 90% |
-| **F4** | 13/29 | 10 | 6 | 45% | 62% |
+| **F4** | 14/29 | 10 | 5 | 48% | 66% |
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
@@ -1924,7 +1924,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 729/1348 | 320 | 299 | 54% | 66% |
+| **Total** | 730/1348 | 320 | 298 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

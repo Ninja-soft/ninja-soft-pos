@@ -470,6 +470,20 @@ function PosPageInner() {
   }, [categories, categoryFilter]);
 
   const { data: shift, isFetched: shiftFetched } = useOpenShift();
+  // PRD-69: ventas offline del turno retenidas en este dispositivo (el servidor
+  // las rechazó de forma dura), para el aviso del cierre. Las pendientes de
+  // enviar no llegan acá: ya frenan el cierre (ADR-077).
+  const [closeOfflineLocal, setCloseOfflineLocal] = useState(0);
+  const offlineShiftCounts = offline.shiftCounts;
+  useEffect(() => {
+    if (!closeShiftModal || !shift?.id) return;
+    let alive = true;
+    setCloseOfflineLocal(0);
+    void offlineShiftCounts(shift.id).then((c) => alive && setCloseOfflineLocal(c.hold));
+    return () => {
+      alive = false;
+    };
+  }, [closeShiftModal, shift?.id, offlineShiftCounts]);
   // F17 · H99: señal de esta caja para el monitor de sucursales.
   // Arranca con el turno ya resuelto: antes salía una señal sin turno y otra
   // apenas llegaba (dos RPC en el arranque).
@@ -2453,6 +2467,8 @@ function PosPageInner() {
           pending={closePending}
           shiftId={shift?.id ?? null}
           opening={shift?.opening_amount ?? 0}
+          offlineLocal={closeOfflineLocal}
+          canReview={role === "owner" || role === "manager"}
         />
       </MountWhenOpened>
 

@@ -178,3 +178,8 @@ verify_jwt = true
 # una URL corta del backup después de tenant_backup_authorize_download.
 [functions.tenant_backup_download]
 verify_jwt = true
+
+# secrets_backfill (SEC-37, ADR-248): Edge de un solo uso; sólo staff interno
+# con su JWT (is_internal + MFA adentro). Se borra después del backfill.
+[functions.secrets_backfill]
+verify_jwt = true

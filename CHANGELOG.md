@@ -14,6 +14,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 ### Added
 
 - **Backups diarios y soporte prioritario por WhatsApp (SEC-48 · ADR-247).** `backup` y `soporte_prioritario` dejan de ser promesas de marketing. Backup: el cron `tenant-backup` (04:09 a 05:59 ART, cada 10 min) llama a la Edge `tenant_backup_run`, que arma para cada negocio con la feature un ZIP con CSV de productos, stock, sucursales, clientes, proveedores y ventas de los últimos 90 días en el bucket privado `tenant-backups`, con retención de 7 días. Configuración › Backups los lista (`tenant_backups_list`) y los baja con una URL firmada de 60 s (Edge `tenant_backup_download`, auditada). Soporte: Configuración › Soporte muestra el WhatsApp con respuesta en menos de 4 h hábiles a los negocios con la feature (`tenant_priority_support`); el número se carga en `/internal/planes` (vacío por defecto: "Próximamente disponible"). Migración `20270206113000_sec48_backup_soporte.sql`; desplegar las dos Edges.
+### Security
+
+- **Backfill de secretos sellados (SEC-37 · ADR-248).** Edge de un solo uso `secrets_backfill` (sólo staff interno, con aal2 si el MFA de staff está prendido): `status` informa si `SECRETS_ENC_KEY` es válida, prueba seal→open en memoria y cuenta por tabla.columna los valores sin sellar; `seal` (con `confirm: "SELLAR"`) copia las tablas a `backup_secrets_<yyyymmdd>`, sella con `enc:v1:` sólo lo pendiente por compare-and-swap en SQL (el valor en claro nunca viaja en una URL), recuenta y audita `secrets_sealed` con conteos. Idempotente. Migración `20270206140000_sec37_secrets_backfill.sql`; runbook en `docs/security-reviews/2026-12-sec37-backfill-secretos.md`. Sin desplegar ni correr.
 
 ---
 

@@ -58,7 +58,17 @@ test.describe("Pedidos de salón y expedición (H32)", () => {
     await expect(page.getByText(`Cobrando el pedido N° ${number}`)).toBeVisible();
     const sheet = await openCheckout(page);
     await sheet.getByRole("button", { name: /Efectivo/ }).first().click();
+    // La venta sale en un fetch asíncrono (mutación + sesión de Supabase) y
+    // después se enlaza el pedido (sale_order_complete). `settle` no la espera
+    // (networkidle ya se había alcanzado al cargar el POS y resuelve al toque):
+    // navegar enseguida a /expedicion cortaba el cobro antes de que saliera.
+    const rpcDone = (fn: RegExp) =>
+      page.waitForResponse((r) => r.request().method() === "POST" && fn.test(new URL(r.url()).pathname));
+    const saleRes = rpcDone(/\/rest\/v1\/rpc\/(create_sale|pos_sale_create_\w+)$/);
+    const linkRes = rpcDone(/\/rest\/v1\/rpc\/sale_order_complete$/);
     await sheet.getByRole("button", { name: /Confirmar|Cobrar/ }).last().click();
+    expect((await saleRes).ok(), "la venta del pedido se grabó").toBe(true);
+    expect((await linkRes).ok(), "el pedido quedó enlazado a la venta").toBe(true);
     await settle(page);
 
     // Expedición: armar, listo y entregar.

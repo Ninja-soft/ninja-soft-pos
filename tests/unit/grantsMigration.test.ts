@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PLT-53 (ADR-254): notas de crédito financieras; el negocio sólo lee (las escribe la RPC).
+  financial_credit_notes: {
+    migration: "20270207270000_plt53_nc_financiera.sql",
+    sql: "revoke all on financial_credit_notes from anon, authenticated;\ngrant select on financial_credit_notes to authenticated;",
+  },
   // PAY-21 (ADR-067, adenda 2): devoluciones por la API de Payway; el negocio sólo lee.
   payway_refunds: {
     migration: "20270207210000_pay21_devolucion_payway.sql",

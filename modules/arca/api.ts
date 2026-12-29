@@ -158,9 +158,12 @@ export interface SaleCaeStatus {
 
 export interface FiscalDocument {
   id: string;
-  sale_id: string;
+  /** PLT-53: null en una NC financiera sin factura asociada. */
+  sale_id: string | null;
   return_id: string | null;
-  origin: "sale" | "return" | "void";
+  origin: "sale" | "return" | "void" | "financial_credit";
+  /** PLT-53: la NC financiera de la que sale el comprobante. */
+  financial_credit_id?: string | null;
   environment: ArcaEnv;
   store_id: string | null;
   cbte_letter: string | null;

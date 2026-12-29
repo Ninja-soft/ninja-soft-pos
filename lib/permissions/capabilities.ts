@@ -121,6 +121,9 @@ export const CAPABILITIES: readonly CapabilityDef[] = [
   cap("sales.void", "ventas", "Anular ventas del día", "Anular una venta de hoy: vuelve el stock y sale la plata de la caja.", "operate", "high", ["sales.view"]),
   cap("sales.void.past_days", "ventas", "Anular ventas de días anteriores", "Anular ventas de otros días (hora de Argentina). Toca cierres ya hechos.", "admin", "critical", ["sales.void"]),
   cap("sales.return", "ventas", "Devoluciones y cambios", "Registrar devoluciones, cambios y reintegros de una venta.", "operate", "high", ["sales.view"]),
+  // PLT-53 (H168): nota de crédito por importe, sin tocar stock. No va en el
+  // rol Cajero por defecto; el dueño la puede sumar a un rol propio.
+  cap("sales.credit_note", "ventas", "Notas de crédito por importe", "Emitir una nota de crédito financiera (importe o % de la factura) que acredita en la cuenta corriente del cliente, sin mover stock.", "admin", "high", ["sales.view"]),
   // Caja
   cap("cash.view", "caja", "Ver cajas y turnos", "Ver las cajas, los turnos y los cierres de sus sucursales.", "view", "low", [], "viewer", "ui"),
   cap("cash.open", "caja", "Abrir turno de caja", "Abrir su propio turno en una caja de su sucursal.", "operate", "medium", ["cash.view"]),

@@ -1495,8 +1495,8 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] *Criterio:* un CUIT RI trae razón social, condición y domicilio y muestra "Vas a recibir Factura A"; sin la CUIT de NinjaSoft se puede cargar a mano y queda marcado.
 - [ ] **H130 · F20-4: factura de plataforma con CAE (emisión manual).**
   - [ ] `platform_issuer_profile` y `platform_documents`, con sus líneas y eventos.
-  - [ ] Worker `platform_invoicing` sobre `_shared/arca`.
-  - [ ] PDF en el servidor con `pdf-lib` y Storage privado.
+  - [x] Worker `platform_invoicing` sobre `_shared/arca` (FIS-049 · [ADR-252](./17-decision-log.md): Edge `platform_invoicing`, cron `platform-invoicing` cada 5 min, `processDocument` con un `WorkerDb` propio; sin CUIT corre degradado. Migración `20270207190000_fis049_platform_invoicing`; `tests/unit/platformInvoicing.test.ts`).
+  - [x] PDF en el servidor con `pdf-lib` y Storage privado (FIS-049: QR vectorial, `platform-documents/<tenant_id>/<id>.pdf`, `platform_doc_set_pdf`).
   - [ ] Checklist de producción.
   - [x] Pantallas de comprobantes, interno y del cliente (FIS-050 · [ADR-251](./17-decision-log.md)): ficha del negocio › Comprobantes, Cobranzas › Comprobantes (estado, reintentar, PDF con URL firmada de 10 min y checklist del emisor con semáforo) y Mi suscripción › Facturas. Sin CUIT muestran "Facturación pendiente". Migración `20270207180000_fis050_platform_documents_screens`; `tests/components/PlatformDocumentsScreens.test.tsx`, `tests/integration/rls-cobranza-comprobantes-pantallas.test.ts`.
   - [ ] *Criterio:* 3 facturas, 1 NC y 1 ND aprobadas en homologación; un timeout incierto no duplica número.
@@ -1919,13 +1919,13 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F17** | 102/133 | 18 | 13 | 77% | 83% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
-| **F20** | 38/81 | 0 | 43 | 47% | 47% |
+| **F20** | 40/81 | 0 | 41 | 49% | 49% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 731/1349 | 320 | 298 | 54% | 66% |
+| **Total** | 733/1349 | 320 | 296 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

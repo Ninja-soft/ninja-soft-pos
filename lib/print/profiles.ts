@@ -20,7 +20,15 @@
 //     documento) y cada perfil puede apuntar a una impresora registrada
 //     (printer_id) con una de respaldo (fallback_printer_id). Ver
 //     lib/print/printers.ts.
+//   * HW-02: cada perfil elige su salida (`output`): "web" (default, diálogo
+//     del navegador) o "escpos" (cola ESC/POS por el puente local, ADR-101).
+//     Para "escpos" guarda densidad (1..8 o null = la de la impresora), corte
+//     (total/parcial/ninguno) y si abre el cajón al terminar. Con "web" esos
+//     campos se conservan pero no se usan. Un perfil viejo sin estos campos se
+//     lee con los defaults (retrocompatible).
 // =============================================================================
+
+import { z } from "zod";
 
 // Tipos de documento configurables. Las claves coinciden con el jsonb de la DB.
 export type PrintDocType =
@@ -35,6 +43,14 @@ export type PrintDocType =
 export type PrintPaper = "58" | "80" | "a4";
 export type PrintFont = "sm" | "md" | "lg";
 export type PrintMargin = "none" | "narrow" | "normal";
+/** Salida del documento: diálogo del navegador o ESC/POS por el puente local. */
+export type PrintOutput = "web" | "escpos";
+/** Corte al final (sólo ESC/POS). Mismos valores que `EscposOptions.cut`. */
+export type PrintCut = "full" | "partial" | "none";
+
+/** Rango de densidad ESC/POS (1 clara .. 8 oscura), igual que `CMD.density`. */
+export const DENSITY_MIN = 1;
+export const DENSITY_MAX = 8;
 
 export interface PrintProfile {
   paper: PrintPaper;
@@ -42,6 +58,14 @@ export interface PrintProfile {
   auto: boolean;
   font: PrintFont;
   margin: PrintMargin;
+  /** Salida: "web" (default) o "escpos". */
+  output: PrintOutput;
+  /** Densidad ESC/POS 1..8; null = la que trae la impresora. */
+  density: number | null;
+  /** Corte ESC/POS al final. */
+  cut: PrintCut;
+  /** Pulso de apertura del cajón al terminar (ESC/POS). */
+  openDrawer: boolean;
   /** Impresora registrada (printers.id). Sin valor: la elige el POS por tipo. */
   printer_id?: string;
   /** Impresora de respaldo si la principal no está disponible. */
@@ -123,16 +147,36 @@ export const MARGIN_LABELS: Record<PrintMargin, string> = {
   normal: "Normal",
 };
 
+export const OUTPUT_LABELS: Record<PrintOutput, string> = {
+  web: "Navegador",
+  escpos: "Directa (ESC/POS)",
+};
+
+export const CUT_LABELS: Record<PrintCut, string> = {
+  partial: "Parcial",
+  full: "Total",
+  none: "Sin corte",
+};
+
+// Campos ESC/POS por defecto (HW-02): salida web en todos los documentos;
+// corte parcial y densidad de la impresora como `DEFAULT_ESCPOS`; sin cajón.
+const ESCPOS_DEFAULTS = {
+  output: "web",
+  density: null,
+  cut: "partial",
+  openDrawer: false,
+} as const satisfies Pick<PrintProfile, "output" | "density" | "cut" | "openDrawer">;
+
 // Default por tipo. Coincide con el default de la migración para que la UI sin
 // fila guardada muestre exactamente lo que el server asumiría.
 export function defaultProfile(type: PrintDocType): PrintProfile {
   if (type === "product_label") {
-    return { paper: "58", copies: 1, auto: false, font: "sm", margin: "narrow" };
+    return { paper: "58", copies: 1, auto: false, font: "sm", margin: "narrow", ...ESCPOS_DEFAULTS };
   }
   if (type === "transfer") {
-    return { paper: "a4", copies: 1, auto: false, font: "md", margin: "normal" };
+    return { paper: "a4", copies: 1, auto: false, font: "md", margin: "normal", ...ESCPOS_DEFAULTS };
   }
-  return { paper: "80", copies: 1, auto: false, font: "md", margin: "normal" };
+  return { paper: "80", copies: 1, auto: false, font: "md", margin: "normal", ...ESCPOS_DEFAULTS };
 }
 
 export function defaultPrintProfiles(): PrintProfiles {
@@ -178,6 +222,23 @@ function coerceMargin(margin: unknown): PrintMargin {
     : "normal";
 }
 
+// Validación Zod de los campos ESC/POS (HW-02). Cada campo cae a su default
+// si viene ausente o es basura; la densidad numérica fuera de 1..8 se acota.
+const outputSchema = z.enum(["web", "escpos"]).catch(ESCPOS_DEFAULTS.output);
+const cutSchema = z.enum(["full", "partial", "none"]).catch(ESCPOS_DEFAULTS.cut);
+const openDrawerSchema = z.boolean().catch(ESCPOS_DEFAULTS.openDrawer);
+const densitySchema = z
+  .number()
+  .finite()
+  .transform((n) => Math.max(DENSITY_MIN, Math.min(DENSITY_MAX, Math.round(n))))
+  .nullable()
+  .catch(ESCPOS_DEFAULTS.density);
+
+/** Densidad válida: 1..8 (redondeada y acotada) o null (la de la impresora). */
+export function clampDensity(n: unknown): number | null {
+  return densitySchema.parse(n ?? null);
+}
+
 // Normaliza un perfil suelto (lo que viene del jsonb) a uno válido para el tipo.
 export function normalizeProfile(type: PrintDocType, raw: unknown): PrintProfile {
   const o = (raw ?? {}) as Partial<Record<keyof PrintProfile, unknown>>;
@@ -191,6 +252,10 @@ export function normalizeProfile(type: PrintDocType, raw: unknown): PrintProfile
     auto: typeof o.auto === "boolean" ? o.auto : base.auto,
     font: coerceFont(o.font ?? base.font),
     margin: coerceMargin(o.margin ?? base.margin),
+    output: outputSchema.parse(o.output),
+    density: clampDensity(o.density),
+    cut: cutSchema.parse(o.cut),
+    openDrawer: openDrawerSchema.parse(o.openDrawer),
     ...(printer ? { printer_id: printer } : {}),
     ...(fallback && fallback !== printer ? { fallback_printer_id: fallback } : {}),
   };
@@ -216,3 +281,5 @@ export function normalizePrintProfiles(raw: unknown): PrintProfiles {
 export const ALL_PAPERS = PAPERS;
 export const ALL_FONTS = FONTS;
 export const ALL_MARGINS = MARGINS;
+export const ALL_OUTPUTS: PrintOutput[] = ["web", "escpos"];
+export const ALL_CUTS: PrintCut[] = ["partial", "full", "none"];

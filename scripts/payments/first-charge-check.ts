@@ -35,7 +35,7 @@ import {
   type WebhookEventRow,
 } from "./firstChargeChecklist";
 
-const REFUND_TABLES = ["mp_refunds", "talo_refunds", "ualabis_refunds", "dlocalgo_refunds"] as const;
+const REFUND_TABLES = ["mp_refunds", "talo_refunds", "ualabis_refunds", "dlocalgo_refunds", "payway_refunds"] as const; // PAY-21: payway_refunds
 
 function fail(msg: string): never {
   console.error(`first-charge-check: ${msg}`);

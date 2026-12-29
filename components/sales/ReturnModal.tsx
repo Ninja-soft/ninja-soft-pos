@@ -1531,7 +1531,7 @@ function returnError(e: unknown, provider: RefundProvider = REFUND_PROVIDERS.mer
     item_not_found: "Un ítem ya no existe; refrescá e intentá de nuevo",
   };
   // H21h: errores de la pata Mercado Pago. PAY-20: y de los otros medios.
-  const prov = /feature_not_in_plan: (talo|ualabis|dlocalgo)/.exec(msg)?.[1];
+  const prov = /feature_not_in_plan: (talo|ualabis|dlocalgo|payway)/.exec(msg)?.[1];
   if (prov) return `Tu plan no incluye ${refundProviderFor(prov)?.label ?? prov}.`;
   if (/provider_|invalid_refund_provider|mp_|reintegro_mp/.test(msg)) return refundErrorMessage(msg, provider);
   const key = Object.keys(map).find((k) => msg.includes(k));

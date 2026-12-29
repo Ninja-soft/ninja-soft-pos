@@ -50,8 +50,12 @@ describe("migración PAY-20", () => {
     expect(mine).toContain("require_supervisor('reintegro_mp', v_mp, p_sale_id)");
   });
 
-  it("es la última definición de return_sale_v2", () => {
-    const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > MIG);
+  it("es la última definición de return_sale_v2 (salvo la copia marcada de PAY-21)", () => {
+    // PAY-21 la recrea (copia + 'payway'); tests/unit/pay21Migration.test.ts
+    // compara esa copia contra esta.
+    const later = readdirSync(DIR).filter(
+      (f) => f.endsWith(".sql") && f > MIG && f !== "20270207210000_pay21_devolucion_payway.sql",
+    );
     for (const f of later) expect(read(f)).not.toMatch(/function (public\.)?return_sale_v2\(/);
   });
 
@@ -99,7 +103,8 @@ describe("migración PAY-20", () => {
   it("partial del servidor = partial del registro", () => {
     const m = /select coalesce\(p_provider in \(([^)]*)\), false\)/.exec(sql);
     const partial = (m?.[1] ?? "").split(",").map((x) => x.trim().replace(/'/g, ""));
-    for (const p of Object.values(REFUND_PROVIDERS)) {
+    // Payway lo suma PAY-21 (tests/unit/pay21Migration.test.ts).
+    for (const p of Object.values(REFUND_PROVIDERS).filter((x) => x.key !== "payway")) {
       for (const k of p.intentKeys) expect(partial.includes(k), k).toBe(p.partial);
     }
   });

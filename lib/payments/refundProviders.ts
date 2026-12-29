@@ -1,6 +1,7 @@
 // =============================================================================
 // PAY-20 · Registro de medios que reintegran una devolución por el medio
-// original (ADR-067, adenda): Mercado Pago, Talo, Ualá Bis y dLocal Go.
+// original (ADR-067, adenda): Mercado Pago, Talo, Ualá Bis, dLocal Go y
+// Payway (PAY-21).
 // Lógica pura para el wizard de devolución y el panel del reintegro. Sin red
 // ni React.
 //
@@ -20,7 +21,7 @@ import {
 } from "@/lib/payments/mpRefund";
 import { formatCurrency } from "@/lib/utils/format";
 
-export type RefundProviderKey = "mercadopago" | "talo" | "dlocalgo" | "ualabis";
+export type RefundProviderKey = "mercadopago" | "talo" | "dlocalgo" | "ualabis" | "payway";
 
 /** Cobro reintegrable de cualquier medio (misma forma que el de MP). */
 export type RefundablePayment = MpRefundablePayment;
@@ -29,7 +30,7 @@ export interface RefundProvider {
   key: RefundProviderKey;
   label: string;
   /** Edge que pide la devolución de la pata. */
-  edge: "mp_refund" | "talo" | "dlocalgo" | "ualabis";
+  edge: "mp_refund" | "talo" | "dlocalgo" | "ualabis" | "payway";
   /** ¿Devuelve una parte del cobro? Ualá Bis y dLocal Go sólo el total. */
   partial: boolean;
   /** Plazo del medio para devolver (días desde el cobro); null = lo decide el medio. */
@@ -107,6 +108,16 @@ export const REFUND_PROVIDERS: Record<RefundProviderKey, RefundProvider> = {
     windowDays: null,
     intentKeys: ["ualabis"],
     destination: "Vuelve a la tarjeta o cuenta con la que pagó el cliente en Ualá Bis.",
+  }),
+  // PAY-21: devolución total o parcial por la API de Payway (monto en centavos).
+  payway: provider({
+    key: "payway",
+    label: "Payway",
+    edge: "payway",
+    partial: true,
+    windowDays: null,
+    intentKeys: ["payway"],
+    destination: "Vuelve a la tarjeta con la que pagó el cliente (según el banco emisor).",
   }),
 };
 
@@ -248,6 +259,8 @@ export function refundErrorMessage(code: string | null | undefined, p: RefundPro
     stale_processing: `El pedido a ${l} quedó sin respuesta. Reintentá: antes de volver a pedirlo se revisa si ya salió.`,
     exceed: `${l} dice que ese cobro ya fue devuelto en parte o por completo. Revisalo en ${l}: no se paga en efectivo ni con vale.`,
     full_only: `${l} sólo devuelve el cobro completo: no se puede reintegrar una parte.`,
+    already_refunded: `${l} dice que ese cobro ya fue devuelto o anulado. Revisalo en ${l}: no se paga en efectivo ni con vale.`,
+    payment_not_found: `${l} no encuentra ese cobro (puede haberse cobrado en otro ambiente). Revisalo en ${l}.`,
     provider_refund_reason_required: `Elegí el motivo de la devolución para reintegrar por ${l}.`,
     provider_payment_not_refundable: `Ese cobro no se puede reintegrar por ${l}.`,
     provider_amount_exceeds_refundable: "El monto supera lo que queda por reintegrar de ese cobro.",

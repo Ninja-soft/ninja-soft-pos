@@ -1,7 +1,7 @@
 "use client";
 
 // PAY-20 · Reintegro por el medio original (ADR-067, adenda): opciones de
-// Talo / Ualá Bis / dLocal Go (provider_refund_options), pedido de la pata a
+// Talo / Ualá Bis / dLocal Go / Payway (provider_refund_options), pedido de la pata a
 // la Edge de cada medio y, para Mercado Pago, la Edge mp_refund de siempre.
 // La RPC no está en types/database.ts: se castea. Sin la migración, las
 // opciones vuelven vacías y el wizard sigue sólo con Mercado Pago.

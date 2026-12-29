@@ -152,9 +152,11 @@ revoke all on route_stop_collections from anon, authenticated;
 grant select on route_stop_collections to authenticated;
 
 drop policy if exists route_stop_collections_select on route_stop_collections;
+-- Un Repartidor ve sólo los cobros de sus hojas aunque su rol base vea logística.
 create policy route_stop_collections_select on route_stop_collections
   for select using (tenant_id = (select current_tenant_id())
-                    and ((select has_capability('logistics.view')) or route_is_mine(route_id)));
+                    and (((select has_capability('logistics.view')) and not (select is_driver_member()))
+                         or route_is_mine(route_id)));
 
 -- Pendiente de cobro de una parada: lo de sus entregas vigentes menos lo cobrado.
 create or replace function _route_stop_cod_pending(p_stop uuid)
@@ -293,9 +295,10 @@ begin
   if v_r.id is null then
     raise exception 'route_not_found';
   end if;
+  -- Un Repartidor sólo ve las hojas propias (aunque su rol base vea logística).
   if not (((v_r.driver_user_id = auth.uid() or v_r.helper_user_id = auth.uid())
            and member_has_capability(v_tenant, 'logistics.deliver'))
-          or member_has_capability(v_tenant, 'logistics.view')) then
+          or (member_has_capability(v_tenant, 'logistics.view') and not is_driver_member())) then
     raise exception 'forbidden_capability' using errcode = '42501', detail = 'capability:logistics.view';
   end if;
   with st as (

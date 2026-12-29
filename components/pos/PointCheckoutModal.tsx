@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils/cn";
 import { formatCurrency } from "@/lib/utils/format";
 import { posApi, type PaymentLocation } from "@/modules/pos/api";
 import { kindForProvider, pickTerminal } from "@/lib/payments/terminals";
+import { readEdgeError, toChargeOutcome, type ChargeOutcome } from "@/lib/payments/chargeOutcome";
 import { useBranchContext, useBranchScope, useCurrentRegister } from "@/modules/branches/hooks";
 import { registerShort } from "@/modules/branches/logic";
 import { usePaymentTerminals, useTerminalMutations } from "@/modules/config/hooks";
@@ -82,18 +83,6 @@ type PointStatus = {
   status: string;
   card_type: "debit" | "credit" | null;
   reason?: string | null;
-};
-
-// Motivos de baja que informan Nave y Clover para un cobro en la terminal.
-const NAVE_REASON_COPY: Record<string, string> = {
-  device_busy: "La terminal Clover está ocupada con otra operación. Terminala y reintentá.",
-  cancelled_on_device: "El cobro se canceló en la terminal.",
-  clover_auth_failed: "Clover rechazó el token. Revisá la conexión de Fiserv en Medios de pago.",
-  low_battery: "La terminal tiene poca batería (menos de 5%). Cargala y reintentá.",
-  "low battery": "La terminal tiene poca batería (menos de 5%). Cargala y reintentá.",
-  manual_disabled_by_user: "El cobro se canceló desde la terminal.",
-  device_already_on_payment_flow: "La terminal está ocupada con otro cobro.",
-  disabled_by_user_timeout: "La terminal no respondió a tiempo y el cobro se dio de baja.",
 };
 
 const API: Record<
@@ -190,10 +179,16 @@ export function PointCheckoutModal({
   base,
   onApproved,
   provider = "mercadopago_point",
+  onTryOther,
 }: {
   provider?: PointProvider;
   open: boolean;
   onOpenChange: (o: boolean) => void;
+  /**
+   * PAY-13: "Probar otro medio" tras un rechazo o el proveedor caído. Vuelve a
+   * la lista de medios de la hoja; sin esto, cierra el modal.
+   */
+  onTryOther?: () => void;
   base: number;
   onApproved: (
     reference: string,
@@ -205,7 +200,8 @@ export function PointCheckoutModal({
   const [phase, setPhase] = useState<Phase>("device");
   const [device, setDevice] = useState<string | null>(null);
   const [intentId, setIntentId] = useState<string | null>(null);
-  const [errorDetail, setErrorDetail] = useState<string>("");
+  // Resultado unificado del rechazo o error (PAY-13).
+  const [outcome, setOutcome] = useState<ChargeOutcome | null>(null);
   const [preset, setPreset] = useState<PayPreset>("reader");
   const firedRef = useRef(false);
   const isNave = provider === "nave_point";
@@ -276,7 +272,7 @@ export function PointCheckoutModal({
     if (!open) return;
     setPhase("device");
     setIntentId(null);
-    setErrorDetail("");
+    setOutcome(null);
     setPreset("reader");
     firedRef.current = false;
     setRegisterIt(false);
@@ -324,7 +320,7 @@ export function PointCheckoutModal({
           return;
         }
         if (r.status === "rejected") {
-          setErrorDetail((r.reason && NAVE_REASON_COPY[r.reason]) || "El pago fue rechazado en el lector.");
+          setOutcome(toChargeOutcome(provider, r, { providerName: brand }));
           setPhase("error");
           return;
         }
@@ -333,11 +329,7 @@ export function PointCheckoutModal({
             onOpenChange(false);
             return;
           }
-          setErrorDetail(
-            r.status === "expired"
-              ? "El cobro venció en el lector."
-              : (r.reason && NAVE_REASON_COPY[r.reason]) || "El cobro se canceló.",
-          );
+          setOutcome(toChargeOutcome(provider, r, { providerName: brand }));
           setPhase("error");
           return;
         }
@@ -391,28 +383,16 @@ export function PointCheckoutModal({
         setIntentId(r.intent_id);
         setPhase("on_terminal");
       })
-      .catch((e) => {
-        const msg = e instanceof Error ? e.message : "";
-        setErrorDetail(
-          msg === "payment_method_not_allowed"
-            ? `Tu plan no incluye ${brand}.`
-            : msg === "not_connected"
-              ? `Conectá tu cuenta de ${copy.account} en Medios de pago.`
-              : msg === "invalid_device"
-                ? "Esa terminal no está en tu cuenta. Elegí otra o revisá la conexión."
-                : msg === "payment_method_disabled_in_store"
-                  ? `${brand} está apagado en esta sucursal o caja (Configuración → Medios de pago).`
-                  : msg === "device_switched_to_pdv"
-                    ? "El lector estaba en modo normal y ya lo pasamos a modo PDV. Apagalo y prendelo (Mercado Pago lo pide para tomar el modo) y tocá Reintentar."
-                  : msg === "device_not_pdv"
-                    ? "El lector está en modo normal y tiene que estar en modo PDV para recibir cobros del POS. Pedile al dueño o encargado que lo cambie (o desde la app de Mercado Pago: Point › Configuración › Modo de uso › PDV) y reinicialo."
-                  : msg === "device_not_found"
-                    ? "Ese lector no aparece en la cuenta de Mercado Pago conectada. Revisá que esté vinculado a la misma cuenta (app de Mercado Pago › Point)."
-                  : msg.startsWith("terminal_")
-                    ? "Esa terminal no está disponible para esta sucursal. Revisala en Configuración → Terminales."
-                : !noPdv && preset !== "reader"
-                  ? "No se pudo enviar el cobro al lector. Si elegiste cuotas, puede que Mercado Pago no las tenga habilitadas en tu cuenta: probá con En el lector."
-                  : copy.sendError,
+      .catch(async (e) => {
+        const res = await readEdgeError(e);
+        setOutcome(
+          toChargeOutcome(provider, res, {
+            providerName: brand,
+            fallbackMessage:
+              !noPdv && preset !== "reader"
+                ? "No se pudo enviar el cobro al lector. Si elegiste cuotas, puede que Mercado Pago no las tenga habilitadas en tu cuenta: probá con En el lector."
+                : copy.sendError,
+          }),
         );
         setPhase("error");
       });
@@ -636,21 +616,31 @@ export function PointCheckoutModal({
 
       {phase === "error" && (
         <div className="space-y-4">
-          <div className="rounded-xl bg-danger/10 p-3 text-sm">
-            {errorDetail || "No se pudo completar el cobro."}
+          <div className="rounded-xl bg-danger/10 p-3 text-sm" role="alert">
+            {outcome?.message || "No se pudo completar el cobro."}
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button variant="secondary" onClick={() => onOpenChange(false)}>
               Cerrar
             </Button>
-            <Button
-              onClick={() => {
-                setPhase("device");
-                setErrorDetail("");
-              }}
-            >
-              <RefreshCw size={15} /> Reintentar
-            </Button>
+            {(outcome?.canRetry ?? true) && (
+              <Button
+                variant={outcome?.suggestFallback ? "secondary" : "primary"}
+                onClick={() => {
+                  setPhase("device");
+                  setOutcome(null);
+                }}
+              >
+                <RefreshCw size={15} /> Reintentar
+              </Button>
+            )}
+            {outcome?.suggestFallback && (
+              // Vuelve a la hoja con el carrito, el cliente y los pagos ya
+              // confirmados; el cajero elige otro medio.
+              <Button onClick={() => (onTryOther ? onTryOther() : onOpenChange(false))}>
+                Probar otro medio
+              </Button>
+            )}
           </div>
         </div>
       )}

@@ -34,6 +34,10 @@ import {
   extractWebhookOrderId,
 } from "@/supabase/functions/_shared/getnet";
 import {
+  type Pagos360PaymentRequest,
+  decidePagos360,
+} from "@/supabase/functions/_shared/pagos360";
+import {
   type ContractStatus,
   type LoadedFixture,
   type PaymentFixture,
@@ -178,6 +182,24 @@ const DECIDE: Record<string, (fx: PaymentFixture) => Outcome> = {
       reason: d.reason,
     };
   },
+  // PAY-04: Pagos360 no tiene webhook (ADR-028); se decide sobre la solicitud
+  // re-consultada (GET /payment-request/{id}).
+  "pagos360.payment_request": (fx) => {
+    const intent = intentOf(fx);
+    const pr = fx.payload as Pagos360PaymentRequest;
+    const d = decidePagos360({
+      state: pr.state,
+      amount: pr.first_total,
+      expected: intent.amount,
+      external_reference: pr.external_reference,
+      intentId: intent.id,
+    });
+    return {
+      status: d.status,
+      amountCents: pesosToCents(pr.first_total),
+      reason: d.reason,
+    };
+  },
 };
 
 // Avisos de webhook: sólo dan la pista (id a re-consultar), nunca el estado.
@@ -208,10 +230,10 @@ const notices = ALL.filter((f) => f.data.kind in NOTICE);
 const label = (f: LoadedFixture) => `${f.provider}/${f.name}`;
 
 describe("PAY-05 · fixtures de pagos", () => {
-  it("hay al menos 20 casos y cubren MP, Mobbex, Payway y Getnet", () => {
+  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet y Pagos360", () => {
     expect(ALL.length).toBeGreaterThanOrEqual(20);
     expect(new Set(ALL.map((f) => f.provider))).toEqual(
-      new Set(["getnet", "mobbex", "mp", "payway"]),
+      new Set(["getnet", "mobbex", "mp", "pagos360", "payway"]),
     );
   });
 
@@ -227,7 +249,7 @@ describe("PAY-05 · fixtures de pagos", () => {
   );
 
   it("por proveedor hay al menos un aprobado y un no aprobado", () => {
-    for (const p of ["mp", "mobbex", "payway", "getnet"]) {
+    for (const p of ["mp", "mobbex", "payway", "getnet", "pagos360"]) {
       const statuses = decisions
         .filter((f) => f.provider === p)
         .map((f) => f.data.expect.status);

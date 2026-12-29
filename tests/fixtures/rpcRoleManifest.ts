@@ -279,6 +279,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "internal_set_limit_overrides(p_tenant uuid, p_overrides jsonb, p_reason text)": { min: "internal" },
   "internal_set_plan(p_tenant_id uuid, p_plan_key text)": { min: "internal" },
   "internal_set_platform_issuer(p_env text, p jsonb, p_reason text)": { min: "internal" },
+  "internal_set_platform_issuer_pos(p_env text, p_pto_vta integer, p_reason text)": { min: "internal", note: "FIS-048: sólo super_admin, con motivo." },
   "internal_set_staff_permission(p_user uuid, p_permission text, p_enabled boolean, p_reason text)": { min: "internal" },
   "internal_set_store_logo(p_store_key text, p_logo_url text)": { min: "internal" },
   "internal_set_subscription_status(p_tenant_id uuid, p_status text)": { min: "internal" },

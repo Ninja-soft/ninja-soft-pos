@@ -129,6 +129,19 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270205150000_fis053_platform_auto_invoice.sql",
     sql: "grant select on table public.platform_auto_documents to authenticated;",
   },
+  // FIS-048 (ADR-250): documentos fiscales de la plataforma; Cobranzas y el dueño (aprobados) leen por RLS, escribe service_role.
+  platform_documents: {
+    migration: "20270207160000_fis048_platform_documents.sql",
+    sql: "grant select on table public.platform_documents to authenticated;",
+  },
+  platform_document_lines: {
+    migration: "20270207160000_fis048_platform_documents.sql",
+    sql: "grant select on table public.platform_document_lines to authenticated;",
+  },
+  platform_document_events: {
+    migration: "20270207160000_fis048_platform_documents.sql",
+    sql: "grant select on table public.platform_document_events to authenticated;",
+  },
   // OPS-36 (ADR-230): destinatarios y registro de alertas; sólo por RPC / service_role.
   ops_alert_settings: {
     migration: "20270203210000_ops36_incident_alerts.sql",

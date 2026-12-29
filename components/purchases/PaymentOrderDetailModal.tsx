@@ -23,6 +23,7 @@ import { usePaymentOrder, useSupplierInvoices, useSuppliers, useTreasuryEnabled 
 import { useCheques, useTreasuryAccounts } from "@/modules/treasury/hooks";
 import type { PaymentOrderDetail } from "@/modules/purchases/api";
 import { PaymentRetentionCertificates } from "@/components/tax/RetentionCertificates";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { Info, Timeline, fmtDate, formatMoney } from "./shared";
 
 export function PaymentOrderDetailModal({
@@ -76,6 +77,7 @@ export function PaymentOrderDetailModal({
           <div className="no-print flex flex-wrap items-center gap-2">
             {p.status === "voided" && <Badge tone="danger">Anulado: {p.void_reason}</Badge>}
             <span className="flex-1" />
+            <ViewEntryButton sourceType="supplier_payment" sourceId={p.id} />
             <Button size="sm" variant="secondary" onClick={() => webPrintCopies(1)}>
               <Printer size={15} /> Imprimir orden de pago
             </Button>

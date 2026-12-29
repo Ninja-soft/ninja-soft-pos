@@ -24,6 +24,7 @@ import { parseZItems, zItemsTotals } from "@/lib/cash/zItems";
 import { formatQty } from "@/lib/utils/format";
 import { useShiftOfflineReview } from "@/modules/pos/offline/hooks";
 import { OfflineShiftReviewNotice } from "@/components/pos/OfflineShiftReviewNotice";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 
 function fdate(s: string | null): string {
   if (!s) return "Sin datos";
@@ -378,7 +379,8 @@ export function ZClosuresHistory() {
             </div>
             {canReviewOffline && <ZOfflineReview shiftId={sel.cash_shift_id} />}
 
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
+              {sel.cash_shift_id && <ViewEntryButton sourceType="cash_shift" sourceId={sel.cash_shift_id} className="mr-auto" />}
               <Button variant="secondary" onClick={() => window.print()}>
                 <FileText size={15} /> Imprimir
               </Button>

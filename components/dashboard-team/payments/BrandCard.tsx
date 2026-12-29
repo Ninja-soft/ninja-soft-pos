@@ -17,6 +17,7 @@ import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Switch } from "@/components/ui/Switch";
 import { UpgradeModal } from "@/components/saas/UpgradeModal";
+import { LockedFeatureHint } from "@/components/saas/LockedFeatureHint";
 import { cn } from "@/lib/utils/cn";
 import { firstPlanWithFeature, type PlanForUpgrade } from "@/modules/saas/gating";
 import { PROVIDER_FEATURE } from "@/lib/payments/providerFeature";
@@ -169,11 +170,20 @@ export function BrandCard({
       {action && <div className="-mt-1 px-4 pb-4 sm:hidden [&>button]:w-full">{action}</div>}
 
       {allLocked ? (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-4 py-3 sm:px-5">
-          <span className="mr-1 text-xs text-muted-foreground">Incluye</span>
-          {allCaps.map((cap) => (
-            <CapBadge key={cap} cap={cap} muted />
-          ))}
+        <div className="border-t border-border">
+          <LockedFeatureHint
+            locked
+            planName={firstLocked?.planName ?? ""}
+            onUpgrade={() => setUpgradeKey(firstLocked?.featureKey ?? null)}
+            className="rounded-none"
+          >
+            <div className="flex flex-wrap items-center gap-1.5 px-4 py-3 sm:px-5">
+              <span className="mr-1 text-xs text-muted-foreground">Incluye</span>
+              {allCaps.map((cap) => (
+                <CapBadge key={cap} cap={cap} muted />
+              ))}
+            </div>
+          </LockedFeatureHint>
         </div>
       ) : (
         <div className="divide-y divide-border border-t border-border">
@@ -401,152 +411,157 @@ function ChannelRow({
     );
   }
 
+  // Canal bloqueado por plan (PRD-56): todo el bloque se ve deshabilitado, con
+  // el tooltip "Desactivado, debés hacer upgrade al plan X", y un click en
+  // cualquier parte abre el UpgradeModal. El gating real es server-side.
   return (
-    <div className="px-4 py-3.5 sm:px-5">
-      <div className="flex items-start gap-3">
-        {manual ? (
-          <BrandLogo brandKey={brandKey} name={brandName} size={36} />
-        ) : (
-          // Terminal sin integrar (Fiserv): ícono de tarjeta, no de portal.
-          <ChannelIcon channel={c.key === "fiserv" ? "point" : c.channel} />
-        )}
+    <LockedFeatureHint locked={locked} planName={planName} onUpgrade={onUpgrade} className="rounded-none">
+      <div className="px-4 py-3.5 sm:px-5">
+        <div className="flex items-start gap-3">
+          {manual ? (
+            <BrandLogo brandKey={brandKey} name={brandName} size={36} />
+          ) : (
+            // Terminal sin integrar (Fiserv): ícono de tarjeta, no de portal.
+            <ChannelIcon channel={c.key === "fiserv" ? "point" : c.channel} />
+          )}
 
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-            <span className="text-sm font-semibold">{title}</span>
-            {locked && <StatusChip tone="locked">Plan {planName}</StatusChip>}
-          </div>
-          {caps.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {caps.map((cap) => (
-                <CapBadge key={cap} cap={cap} />
-              ))}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              <span className="text-sm font-semibold">{title}</span>
+              {locked && <StatusChip tone="locked">Plan {planName}</StatusChip>}
             </div>
-          )}
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{CHANNEL_SUMMARY[c.key] ?? c.name}</p>
+            {caps.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {caps.map((cap) => (
+                  <CapBadge key={cap} cap={cap} />
+                ))}
+              </div>
+            )}
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{CHANNEL_SUMMARY[c.key] ?? c.name}</p>
 
-          {!locked && (mode === "plans" || mode === "shared") && planKey && (
-            <PlansButton
-              summary={planSummary?.[planKey]}
-              shared={mode === "shared"}
-              onClick={() => handlers.onOpenPlans(planKey, brandName)}
-            />
-          )}
+            {!locked && (mode === "plans" || mode === "shared") && planKey && (
+              <PlansButton
+                summary={planSummary?.[planKey]}
+                shared={mode === "shared"}
+                onClick={() => handlers.onOpenPlans(planKey, brandName)}
+              />
+            )}
 
-          {!locked && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              {mode === "flat" && (
-                <label className="inline-flex h-8 items-center gap-1 rounded-lg bg-muted pl-2.5 pr-2 text-xs text-muted-foreground">
-                  Recargo
-                  <input
-                    key={m?.surcharge_pct ?? 0}
-                    type="number"
-                    inputMode="decimal"
-                    step="0.5"
-                    min="0"
-                    defaultValue={m?.surcharge_pct ?? 0}
-                    aria-label={`Recargo de ${brandName} ${title}`}
-                    onBlur={(e) => {
-                      const v = Number(e.target.value) || 0;
-                      if (v !== (m?.surcharge_pct ?? 0)) handlers.onSurcharge(c.key, v);
-                    }}
-                    className="w-11 appearance-none bg-transparent text-right text-sm font-semibold text-foreground outline-none [&::-webkit-inner-spin-button]:appearance-none"
-                  />
-                  <span className="font-semibold text-foreground">%</span>
-                </label>
-              )}
-              {mode === "terminal" && <Pill>Cuotas en la terminal</Pill>}
-              {isPoint && hasConnection && !brandConnected && (
+            {!locked && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {mode === "flat" && (
+                  <label className="inline-flex h-8 items-center gap-1 rounded-lg bg-muted pl-2.5 pr-2 text-xs text-muted-foreground">
+                    Recargo
+                    <input
+                      key={m?.surcharge_pct ?? 0}
+                      type="number"
+                      inputMode="decimal"
+                      step="0.5"
+                      min="0"
+                      defaultValue={m?.surcharge_pct ?? 0}
+                      aria-label={`Recargo de ${brandName} ${title}`}
+                      onBlur={(e) => {
+                        const v = Number(e.target.value) || 0;
+                        if (v !== (m?.surcharge_pct ?? 0)) handlers.onSurcharge(c.key, v);
+                      }}
+                      className="w-11 appearance-none bg-transparent text-right text-sm font-semibold text-foreground outline-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
+                    <span className="font-semibold text-foreground">%</span>
+                  </label>
+                )}
+                {mode === "terminal" && <Pill>Cuotas en la terminal</Pill>}
+                {isPoint && hasConnection && !brandConnected && (
+                    <button
+                      type="button"
+                      onClick={() => handlers.onConnect(brandKey)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-warning/15 px-2.5 text-xs font-semibold text-warning"
+                    >
+                      <Plug size={12} /> Conectá {brandName} para usarlo
+                    </button>
+                )}
+                {(info || extra) && (
                   <button
                     type="button"
-                    onClick={() => handlers.onConnect(brandKey)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-warning/15 px-2.5 text-xs font-semibold text-warning"
+                    onClick={() => setOpen((o) => !o)}
+                    aria-expanded={open}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-xs font-medium text-muted-foreground transition hover:text-foreground"
                   >
-                    <Plug size={12} /> Conectá {brandName} para usarlo
+                    {extra && info ? "Configurar" : "Cómo funciona"}
+                    <ChevronDown size={14} className={cn("transition-transform", open && "rotate-180")} />
                   </button>
-              )}
-              {(info || extra) && (
+                )}
+              </div>
+            )}
+
+            {locked && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-fg-4 px-3 py-2.5">
+                <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Lock size={13} className="shrink-0" />
+                  <span>
+                    Disponible desde el plan <strong className="text-foreground">{planName}</strong>
+                  </span>
+                </span>
+                <button type="button" onClick={onUpgrade} className="text-xs font-semibold text-foreground hover:underline">
+                  Mejorar plan
+                </button>
+              </div>
+            )}
+
+            {open && !locked && (
+              <div className="mt-3 space-y-3 rounded-xl bg-fg-4 p-3.5 text-sm">
+                {extra}
+                {info && (
+                  <>
+                    <p className="text-muted-foreground">{info.activa}</p>
+                    {info.pasos && (
+                      <ol className="space-y-1.5">
+                        {info.pasos.map((step, i) => (
+                          <li key={i} className="flex gap-2.5 text-muted-foreground">
+                            <span className="mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-fg-10 text-[10px] font-bold text-foreground">
+                              {i + 1}
+                            </span>
+                            <span>{step}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    {needs && (
+                      <p className="text-xs text-muted-foreground">
+                        <strong className="text-foreground">Requiere:</strong> {needs}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Switch: habilitar en el POS. Bloqueado por plan: atenuado y abre el
+              upgrade (un <button disabled> traga el click, por eso el overlay). */}
+          <div className="pt-1.5">
+            {locked ? (
+              <span className="relative inline-flex">
+                <span aria-hidden className="pointer-events-none opacity-50">
+                  <Switch checked={false} onCheckedChange={() => {}} disabled />
+                </span>
                 <button
                   type="button"
-                  onClick={() => setOpen((o) => !o)}
-                  aria-expanded={open}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg px-1.5 text-xs font-medium text-muted-foreground transition hover:text-foreground"
-                >
-                  {extra && info ? "Configurar" : "Cómo funciona"}
-                  <ChevronDown size={14} className={cn("transition-transform", open && "rotate-180")} />
-                </button>
-              )}
-            </div>
-          )}
-
-          {locked && (
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-fg-4 px-3 py-2.5">
-              <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Lock size={13} className="shrink-0" />
-                <span>
-                  Disponible desde el plan <strong className="text-foreground">{planName}</strong>
-                </span>
+                  onClick={onUpgrade}
+                  aria-label={`${brandName} ${title}: disponible desde el plan ${planName}. Tocá para mejorar tu plan.`}
+                  className="absolute inset-0 cursor-pointer rounded-full"
+                />
               </span>
-              <button type="button" onClick={onUpgrade} className="text-xs font-semibold text-foreground hover:underline">
-                Mejorar plan
-              </button>
-            </div>
-          )}
-
-          {open && !locked && (
-            <div className="mt-3 space-y-3 rounded-xl bg-fg-4 p-3.5 text-sm">
-              {extra}
-              {info && (
-                <>
-                  <p className="text-muted-foreground">{info.activa}</p>
-                  {info.pasos && (
-                    <ol className="space-y-1.5">
-                      {info.pasos.map((step, i) => (
-                        <li key={i} className="flex gap-2.5 text-muted-foreground">
-                          <span className="mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-fg-10 text-[10px] font-bold text-foreground">
-                            {i + 1}
-                          </span>
-                          <span>{step}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                  {needs && (
-                    <p className="text-xs text-muted-foreground">
-                      <strong className="text-foreground">Requiere:</strong> {needs}
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Switch: habilitar en el POS. Bloqueado por plan: atenuado y abre el
-            upgrade (un <button disabled> traga el click, por eso el overlay). */}
-        <div className="pt-1.5">
-          {locked ? (
-            <span className="relative inline-flex">
-              <span aria-hidden className="pointer-events-none opacity-50">
-                <Switch checked={false} onCheckedChange={() => {}} disabled />
-              </span>
-              <button
-                type="button"
-                onClick={onUpgrade}
-                aria-label={`${brandName} ${title}: disponible desde el plan ${planName}. Tocá para mejorar tu plan.`}
-                className="absolute inset-0 cursor-pointer rounded-full"
+            ) : (
+              <Switch
+                checked={m?.enabled ?? false}
+                onCheckedChange={(v) => handlers.onToggle(c.key, v)}
+                label={`Habilitar ${brandName} ${title} en el POS`}
               />
-            </span>
-          ) : (
-            <Switch
-              checked={m?.enabled ?? false}
-              onCheckedChange={(v) => handlers.onToggle(c.key, v)}
-              label={`Habilitar ${brandName} ${title} en el POS`}
-            />
-          )}
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </LockedFeatureHint>
   );
 }
 

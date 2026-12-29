@@ -18,6 +18,7 @@ import { NoData } from "@/components/ui/NoData";
 import { SpinnerBlock } from "@/components/ui/Spinner";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 
 // Sección dedicada de devoluciones (H29): buscás la venta por ticket / N° de
 // comprobante y arrancás la devolución desde acá.
@@ -168,6 +169,7 @@ export default function DevolucionesPage() {
                     <span className="shrink-0 font-price font-semibold tabular-nums">
                       {formatCurrency(r.total)}
                     </span>
+                    <ViewEntryButton sourceType="sale_return" sourceId={r.id} label="Asiento" className="shrink-0" />
                   </div>
                 );
               })}

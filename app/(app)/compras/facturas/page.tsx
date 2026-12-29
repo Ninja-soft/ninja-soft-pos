@@ -45,6 +45,7 @@ import {
   today,
 } from "@/components/purchases/shared";
 import { InvoiceFormModal } from "@/components/purchases/InvoiceFormModal";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { PaymentFormModal } from "@/components/purchases/PaymentFormModal";
 import { PaymentOrderModal } from "@/components/purchases/PaymentOrderModal";
 import { PaymentOrderDetailModal } from "@/components/purchases/PaymentOrderDetailModal";
@@ -418,6 +419,8 @@ export default function FacturasPage() {
                         {formatMoney(sign(i) * i.total, i.currency)}
                       </td>
                       <td className="px-2 py-3 text-right">
+                        {/* H172: el anulado no abre el detalle; el asiento (y su reversión) se ve desde acá. */}
+                        {voided && <ViewEntryButton sourceType="supplier_invoice" sourceId={i.id} label="Asiento" />}
                         {!voided && canManage && (
                           <Button
                             size="sm"

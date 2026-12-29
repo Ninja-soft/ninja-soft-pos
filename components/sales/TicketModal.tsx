@@ -24,6 +24,7 @@ import { printTargetLabel } from "@/lib/print/printers";
 import { escposPrinterFor, saleInputFromTicket, saleTicketLines } from "@/lib/print/documentJobs";
 import { enqueueDocument } from "@/lib/print/printDocument";
 import { SalePayments } from "@/components/sales/SalePayments";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { useSaleTaxLines } from "@/modules/tax/hooks";
 import { saleTaxTicket } from "@/lib/tax/ticket";
 import { useArcaStatus, useFiscalDocStatus } from "@/modules/arca/hooks";
@@ -623,6 +624,7 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
           ) : null
         }
         saleHref={data ? `/ventas?venta=${data.sale.id}` : "/ventas"}
+        entryButton={data ? <ViewEntryButton sourceType="sale" sourceId={data.sale.id} className="self-start" /> : null}
         fiscalDetail={
           data && showFiscalDetail ? (
             <FiscalStatus

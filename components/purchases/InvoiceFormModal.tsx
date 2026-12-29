@@ -48,6 +48,7 @@ import { validateLines } from "@/lib/purchases/invoiceLines";
 import { useInvoiceLines, usePurchasesProMutations } from "@/modules/purchases/pro";
 import type { OcrInvoice } from "@/supabase/functions/_shared/purchaseInvoiceOcr";
 import { InvoiceLinesSection, newExpenseLine, toDraft, type LineState } from "./InvoiceLinesSection";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { SupplierFormModal } from "./SupplierFormModal";
 import { fmtDate, inputCls, parseNum, selectCls, textareaCls, today } from "./shared";
 
@@ -435,9 +436,12 @@ export function InvoiceFormModal({
       className="sm:max-w-3xl"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm">
-            Total: <b className="tabular-nums">{formatCurrency(totalValue)}</b>
-            {foreign && <span className="text-muted-foreground"> {currency}</span>}
+          <span className="flex flex-wrap items-center gap-2 text-sm">
+            <span>
+              Total: <b className="tabular-nums">{formatCurrency(totalValue)}</b>
+              {foreign && <span className="text-muted-foreground"> {currency}</span>}
+            </span>
+            {invoice?.id && <ViewEntryButton sourceType="supplier_invoice" sourceId={invoice.id} />}
           </span>
           <div className="flex gap-2">
             <Button variant="secondary" onClick={() => onOpenChange(false)}>

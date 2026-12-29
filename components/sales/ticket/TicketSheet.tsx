@@ -97,6 +97,8 @@ export interface TicketSheetProps {
   emailButton: ReactNode;
   emailPanel: ReactNode;
   saleHref: string;
+  /** H172: "Ver asiento" de la venta (se oculta solo sin contabilidad). */
+  entryButton?: ReactNode;
   /** Estado fiscal completo (FiscalStatus): CAE, QR, errores y reproceso. */
   fiscalDetail: ReactNode | null;
   fiscalDetailOpen: boolean;
@@ -302,6 +304,7 @@ export function TicketSheet(p: TicketSheetProps) {
                   <ExternalLink size={16} aria-hidden /> Ver venta
                 </Link>
               </div>
+              {p.entryButton}
               {p.emailPanel}
               {p.printFailed && (
                 <Callout tone="danger" icon={AlertTriangle} title="No se pudo imprimir">

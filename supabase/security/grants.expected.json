@@ -5665,6 +5665,20 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "customer_search(p_q text, p_limit integer)"
+    },
+    {
+      "anon": true,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "customer_search_text(p_name text, p_document text, p_phone text)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -6236,6 +6250,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "expire_paused_sales(p_limit integer)"
+    },
+    {
+      "anon": true,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "f_unaccent(p_text text)"
     },
     {
       "anon": false,
@@ -10600,6 +10621,20 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "product_search(p_q text, p_limit integer, p_for_sale boolean)"
+    },
+    {
+      "anon": true,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "product_search_text(p_name text, p_sku text, p_barcode text, p_plu text, p_tags text[])"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -11598,6 +11633,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "school_submit_quiz(p_course text, p_answers jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "search_like_patterns(p_q text)"
     },
     {
       "anon": false,

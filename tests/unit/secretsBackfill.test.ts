@@ -1,7 +1,7 @@
 // @vitest-environment node
 // =============================================================================
 // SEC-37 · ADR-248: backfill de secretos sellados (_shared/secretsBackfill.ts,
-// Edge secrets_backfill, migración 20270206100000_sec37_secrets_backfill).
+// Edge secrets_backfill, migración 20270206140000_sec37_secrets_backfill).
 //   * selección: qué tablas, columnas, filas y claves jsonb entran;
 //   * clave: missing / invalid / ok + ida y vuelta en memoria;
 //   * seal de punta a punta contra una base falsa que imita el CAS de SQL:
@@ -430,7 +430,7 @@ describe("secretsBackfill · seal", () => {
 // ── migración y Edge ────────────────────────────────────────────────────────
 
 describe("secretsBackfill · migración y Edge", () => {
-  const sql = read("supabase/migrations/20270206100000_sec37_secrets_backfill.sql");
+  const sql = read("supabase/migrations/20270206140000_sec37_secrets_backfill.sql");
   const edge = read("supabase/functions/secrets_backfill/index.ts");
 
   it("el patrón sensible de SQL es el mismo que isSensitiveKey", () => {

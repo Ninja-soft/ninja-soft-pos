@@ -8490,7 +8490,7 @@ La comparación de planes prometía `backup` (Enterprise) y `soporte_prioritario
 
 ## ADR-248: Backfill de secretos sellados con una Edge de un solo uso (SEC-37)
 
-**Fecha:** 2026-12-28 · **Estado:** aceptada (sin desplegar ni correr) · Migración `20270206100000_sec37_secrets_backfill.sql` · Edge `secrets_backfill` · helper `_shared/secretsBackfill.ts` · runbook `docs/security-reviews/2026-12-sec37-backfill-secretos.md` · **Base:** ADR-206 (SEC-35, `secretBox`), ADR-186 (SEC-23, MFA de staff), ADR-204 (`writeEdgeAudit`)
+**Fecha:** 2026-12-28 · **Estado:** aceptada (sin desplegar ni correr) · Migración `20270206140000_sec37_secrets_backfill.sql` · Edge `secrets_backfill` · helper `_shared/secretsBackfill.ts` · runbook `docs/security-reviews/2026-12-sec37-backfill-secretos.md` · **Base:** ADR-206 (SEC-35, `secretBox`), ADR-186 (SEC-23, MFA de staff), ADR-204 (`writeEdgeAudit`)
 
 ### Contexto
 

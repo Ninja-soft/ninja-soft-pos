@@ -1,7 +1,7 @@
 // @vitest-environment node
 // =============================================================================
 // SEC-37 · ADR-248: RPC del backfill de secretos sellados
-// (migración 20270206100000_sec37_secrets_backfill).
+// (migración 20270206140000_sec37_secrets_backfill).
 //
 //   * secrets_backfill_set: CAS por sha256 (sella, no re-sella, no pisa un
 //     valor que cambió), rechaza valores sin enc:v1:, claves jsonb no

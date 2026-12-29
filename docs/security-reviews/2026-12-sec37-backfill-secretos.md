@@ -1,6 +1,6 @@
 # SEC-37 · Backfill de secretos sellados (runbook)
 
-**Alcance:** sellar con `enc:v1:` (ADR-206, `_shared/secretBox.ts`) los secretos de terceros que quedaron en claro de antes de SEC-35. Edge de un solo uso `secrets_backfill` y migración `20270206100000_sec37_secrets_backfill.sql`. Decisión: ADR-248.
+**Alcance:** sellar con `enc:v1:` (ADR-206, `_shared/secretBox.ts`) los secretos de terceros que quedaron en claro de antes de SEC-35. Edge de un solo uso `secrets_backfill` y migración `20270206140000_sec37_secrets_backfill.sql`. Decisión: ADR-248.
 **Responsable:** staff de NinjaSoft con nivel `admin` o `super_admin` (el nivel `support` sólo puede correr `status`).
 
 ## Qué se sella
@@ -22,7 +22,7 @@ No se tocan: `platform_secrets.internal_cron` (la leen los crons en SQL), `nubce
 
 1. `SECRETS_ENC_KEY` cargada en los secrets de Edge y con **copia offline** en el gestor de contraseñas (SEC-36). Si se pierde la clave, se pierde todo lo sellado.
 2. **Todas las Edges lectoras de SEC-35 desplegadas** con la versión que abre `enc:v1` (tabla de ADR-206 §4). Una Edge vieja leería `enc:v1:…` como si fuera el token.
-3. Migración `20270206100000_sec37_secrets_backfill.sql` aplicada y Edge `secrets_backfill` desplegada (`supabase functions deploy secrets_backfill`).
+3. Migración `20270206140000_sec37_secrets_backfill.sql` aplicada y Edge `secrets_backfill` desplegada (`supabase functions deploy secrets_backfill`).
 4. JWT de una sesión de staff (con aal2 si `internal_mfa_required` está prendido). Se copia del panel interno (DevTools → Application → la cookie o el `access_token` de la sesión de Supabase). No lo pegues en ningún chat ni ticket.
 
 ## 1. Status (sólo lectura)

@@ -144,6 +144,23 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270207160000_fis048_platform_documents.sql",
     sql: "grant select on table public.platform_documents to authenticated;",
   },
+  // PLT-56 (ADR-255): capa de conectores de ecommerce; el negocio lee por RLS, escribe service_role; tokens deny-all.
+  channel_accounts: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_product_links: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_jobs: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_tokens: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "revoke all on channel_tokens from public, anon, authenticated;",
+  },
   platform_document_lines: {
     migration: "20270207160000_fis048_platform_documents.sql",
     sql: "grant select on table public.platform_document_lines to authenticated;",

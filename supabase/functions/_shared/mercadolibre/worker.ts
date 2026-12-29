@@ -45,6 +45,7 @@ import {
 import type { PackPayload } from "./orders.ts";
 import { dateAr, invoiceMessageTexts, invoiceNotesText, moneyAr } from "./billingConfig.ts";
 import { sendBuyerMessage } from "./buyerMessage.ts";
+import { writeGate } from "../channels/writeGate.ts";
 
 // deno-lint-ignore no-explicit-any
 export type Rpc = (fn: string, args: Record<string, unknown>) => Promise<any>;
@@ -562,9 +563,9 @@ export async function writesEnabled(deps: WorkerDeps, accountId: string): Promis
 
 export async function processJob(deps: JobDeps, job: JobRow): Promise<Outcome> {
   try {
-    if (WRITE_JOB_KINDS.has(job.kind) && !(await writesEnabled(deps, job.account_id))) {
-      return { status: "done", note: "writes_disabled" };
-    }
+    // PLT-56: el corte de sólo lectura es el de la capa de canales (mismo resultado que PLT-55).
+    const blocked = await writeGate(job.kind, WRITE_JOB_KINDS, () => writesEnabled(deps, job.account_id));
+    if (blocked) return blocked;
     switch (job.kind) {
       case "stock_push":
         return await runStockPush(deps, job);

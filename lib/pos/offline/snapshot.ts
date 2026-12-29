@@ -98,19 +98,22 @@ interface Searchable extends OfflineCodes {
 const liveAlt = (p: Searchable) => (p.product_barcodes ?? []).filter((b) => !b.deleted_at);
 const liveUnits = (p: Searchable) => (p.product_sale_units ?? []).filter((u) => !u.deleted_at && u.is_active);
 
-/** Misma búsqueda que productsApi.list (nombre, SKU, código, PLU y alternativos), en local. */
+/**
+ * Misma búsqueda que productsApi.list (product_search, PLT-49), en local:
+ * nombre, SKU, código y PLU sin acentos, con todas las palabras (de 2 o más
+ * caracteres) en cualquier orden, o un código alternativo que contiene lo buscado.
+ */
 export function searchSnapshot<P extends Searchable>(products: P[], q: string, limit = 200): P[] {
-  const s = fold(q.trim());
+  const words = [...new Set(fold(q.trim()).split(/\s+/).filter((w) => w.length >= 2))];
   const up = normalizeCode(q);
-  const list = s
-    ? products.filter(
-        (p) =>
-          fold(p.name).includes(s) ||
-          fold(p.sku).includes(s) ||
-          fold(p.barcode).includes(s) ||
-          fold(p.plu).includes(s) ||
-          (up.length >= 3 && liveAlt(p).some((b) => b.code.includes(up))),
-      )
+  const list = words.length
+    ? products.filter((p) => {
+        const text = [p.name, p.sku, p.barcode, p.plu].map(fold).join(" ");
+        return (
+          words.every((w) => text.includes(w)) ||
+          (up.length >= 3 && liveAlt(p).some((b) => b.code.includes(up)))
+        );
+      })
     : products;
   // H163: los insumos (sólo compra) no se venden.
   return list.filter((p) => p.usage !== "purchase").slice(0, limit);

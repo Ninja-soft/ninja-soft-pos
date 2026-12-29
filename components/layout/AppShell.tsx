@@ -4,6 +4,7 @@ import { PinQuickAccess } from "@/components/security/PinQuickAccess";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
+import { VersionFooter, type BuildInfo } from "@/components/about/VersionFooter";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -717,9 +718,12 @@ function UserMenu({
 
 export function AppShell({
   email,
+  build,
   children,
 }: {
   email: string;
+  /** Versión y commit del build para el pie del menú (PRD-71). */
+  build?: BuildInfo;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -960,6 +964,7 @@ export function AppShell({
           onSignOut={signOut}
           onNavigate={() => setDrawer(false)}
         />
+        {build && <VersionFooter build={build} href="/acerca-de" onNavigate={() => setDrawer(false)} className="mt-1" />}
       </div>
     </nav>
   );
@@ -1003,6 +1008,7 @@ export function AppShell({
           <div className="mt-auto flex flex-col items-center gap-1">
             <HelpButton role={shell?.role ?? null} />
             <NotificationBell align="start" />
+            {build && <VersionFooter build={build} href="/acerca-de" compact className="w-12" />}
           </div>
         </aside>
       ) : (

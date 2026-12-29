@@ -103,3 +103,57 @@ export function environmentInfo(env: string | null | undefined): { label: string
       return { label: env || "Desconocido", tone: "neutral" };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Búsqueda y paginación del historial (PRD-71 · ADR-246).
+// ---------------------------------------------------------------------------
+
+/** Versiones por página en el historial. */
+export const RELEASES_PAGE_SIZE = 6;
+
+/** Minúsculas, sin tildes (NFD) y sin espacios de más: "Facturación" ≈ "facturacion". */
+export function normalizeSearch(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Versiones que coinciden con la búsqueda. Si coincide la versión o el título
+ * quedan todos sus cambios; si no, sólo los cambios que coinciden (y la
+ * versión se descarta si no queda ninguno). Sin búsqueda, la lista tal cual.
+ */
+export function filterReleases<T extends ReleaseEntry>(list: readonly T[], query: string): T[] {
+  const q = normalizeSearch(query);
+  if (!q) return [...list];
+  const out: T[] = [];
+  for (const r of list) {
+    if (normalizeSearch(`v${r.version} ${r.title}`).includes(q)) {
+      out.push(r);
+      continue;
+    }
+    const changes = r.changes.filter((c) => normalizeSearch(c).includes(q));
+    if (changes.length) out.push({ ...r, changes });
+  }
+  return out;
+}
+
+/** Página (1-based, acotada a las que existen) de una lista. */
+export function paginate<T>(
+  list: readonly T[],
+  page: number,
+  pageSize: number = RELEASES_PAGE_SIZE,
+): { items: T[]; page: number; pageCount: number } {
+  const pageCount = Math.max(1, Math.ceil(list.length / pageSize));
+  const current = Math.min(Math.max(1, Math.floor(page) || 1), pageCount);
+  const start = (current - 1) * pageSize;
+  return { items: list.slice(start, start + pageSize), page: current, pageCount };
+}
+
+/** "NinjaSoft POS · v0.2.8 · d0fcdc7" (sin commit en local). */
+export function versionLabel(version: string, commit: string | null | undefined): string {
+  return ["NinjaSoft POS", `v${version}`, commit].filter(Boolean).join(" · ");
+}

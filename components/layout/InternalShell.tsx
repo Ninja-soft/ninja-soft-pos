@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
+import { VersionFooter, type BuildInfo } from "@/components/about/VersionFooter";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -99,10 +100,13 @@ const LEVEL_LABELS: Record<string, string> = {
 export function InternalShell({
   email,
   level,
+  build,
   children,
 }: {
   email: string;
   level: string | null;
+  /** Versión y commit del build para el pie del menú (PRD-71). */
+  build?: BuildInfo;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -262,6 +266,9 @@ export function InternalShell({
           <Store size={17} aria-hidden />
         </Link>
       </div>
+      {build && (
+        <VersionFooter build={build} href="/internal/acerca-de" onNavigate={() => setDrawer(false)} className="mt-1 shrink-0" />
+      )}
     </nav>
   );
 

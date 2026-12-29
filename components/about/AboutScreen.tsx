@@ -8,7 +8,9 @@ import { Card } from "@/components/ui/Card";
 import { NoData } from "@/components/ui/NoData";
 import { PageContainer, SectionHeader } from "@/components/ui/PageHeader";
 import { ReleaseTimeline } from "@/components/about/ReleaseTimeline";
+import { cn } from "@/lib/utils/cn";
 import { environmentInfo, formatPublishedAt, type ReleaseView } from "@/lib/releases/history";
+import { enteredViaHost, officialHost } from "@/lib/site";
 
 export interface AboutSystemInfo {
   version: string;
@@ -16,6 +18,7 @@ export interface AboutSystemInfo {
   commit: string | null;
   /** VERCEL_ENV / NODE_ENV. */
   env: string;
+  /** Host del request (por dónde entró el usuario). */
   host: string | null;
   user: string;
   /** Negocio / sucursal (o el panel interno). */
@@ -34,11 +37,23 @@ export function AboutScreen({
 }) {
   const env = environmentInfo(system.env);
   const current = releases.find((r) => r.isCurrent) ?? null;
+  // PRD-71: la dirección oficial y, si se entró por otro host (alias, preview,
+  // localhost), una línea chica que lo aclara.
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL;
+  const enteredVia = enteredViaHost(system.host, appUrl);
+  const address = (
+    <>
+      <span className="block">{officialHost(appUrl)}</span>
+      {enteredVia && (
+        <span className="mt-0.5 block font-sans text-xs text-muted-foreground">Entraste por {enteredVia}</span>
+      )}
+    </>
+  );
   const rows: { label: string; value: React.ReactNode; mono?: boolean }[] = [
     { label: "Versión", value: system.version, mono: true },
     { label: "Compilación", value: system.commit ?? "local", mono: true },
     { label: "Publicada", value: formatPublishedAt(current) ?? <NoData /> },
-    { label: "Dirección", value: system.host ?? <NoData />, mono: true },
+    { label: "Dirección", value: address, mono: true },
     { label: "Ambiente", value: <Badge tone={env.tone}>{env.label}</Badge> },
     { label: "Usuario", value: system.user || <NoData /> },
     { label: "Negocio / sucursal", value: system.business },
@@ -70,7 +85,13 @@ export function AboutScreen({
             {rows.map((r) => (
               <div key={r.label} className="grid grid-cols-[7rem_1fr] items-center gap-3 px-4 py-3 sm:grid-cols-[11rem_1fr]">
                 <dt className="text-sm text-muted-foreground">{r.label}</dt>
-                <dd className={r.mono ? "min-w-0 break-all font-mono text-sm text-foreground" : "min-w-0 break-words text-sm text-foreground"}>
+                {/* Valores largos hacen wrap (nunca "…"): emails, hosts y nombres. */}
+                <dd
+                  className={cn(
+                    "min-w-0 text-sm text-foreground [overflow-wrap:anywhere]",
+                    r.mono && "font-mono",
+                  )}
+                >
                   {r.value}
                 </dd>
               </div>

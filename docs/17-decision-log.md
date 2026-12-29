@@ -8446,3 +8446,32 @@ OPS-35 junta los incidentes de operación en `ops_incidents`, pero nadie se ente
 ### Rollback
 
 Sacar `--summary` del paso de drift.yml (vuelve a publicar el detalle; no recomendado mientras el repo sea público).
+
+---
+
+## ADR-246: Versión siempre visible, búsqueda y paginación del historial en Acerca de (PRD-71)
+
+**Fecha:** 2026-12-28 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Base:** ADR-194 (PRD-64, pantalla Acerca de), ADR-098 (`/api/health`)
+
+### Contexto
+
+Lucas quiere que la pantalla de versión de NinjaSoft POS se parezca a la de NovoFlow. `/acerca-de` (ADR-194) ya tenía versión, datos del sistema e historial, pero la versión sólo se veía entrando al menú de usuario, el historial crece una versión por deploy sin forma de buscar, y la fila "Dirección" mostraba el host del request (en un preview o el alias de Vercel no quedaba claro cuál es el dominio oficial).
+
+### Decisión
+
+1. **Versión al pie del menú lateral** (`components/about/VersionFooter.tsx`): línea discreta `NinjaSoft POS · v0.2.8 · d0fcdc7` debajo del usuario, link a `/acerca-de` (o `/internal/acerca-de` en el panel interno) con title "Acerca de y novedades". En la barra finita del POS sólo `v0.2.8`. Versión y commit los calcula el layout server (`APP_VERSION` + `baseReport(process.env).commit`, lo mismo que `/api/health`) y los pasa como prop `build` a `AppShell` / `InternalShell`: el commit (`VERCEL_GIT_COMMIT_SHA`) no se expone como `NEXT_PUBLIC_*`.
+2. **Búsqueda del historial** "Buscar en las versiones", sin distinguir tildes ni mayúsculas (`normalizeSearch`, NFD). Si coincide la versión o el título se muestran todos sus cambios; si no, sólo los que coinciden ("2 de 5 cambios"), y las coincidencias se abren. Sin resultados, mensaje claro. **Paginación de 6 versiones** (`RELEASES_PAGE_SIZE`) con el `Pagination` de siempre; al cambiar de página se hace scroll al inicio de la sección. Funciones puras en `lib/releases/history.ts` (`filterReleases`, `paginate`, `versionLabel`) con tests.
+3. **Dirección oficial**: la fila muestra el dominio oficial (`officialHost()`, canónico o `NEXT_PUBLIC_APP_URL` propio) y, si se entró por otro host (alias, preview, localhost), una línea chica "Entraste por <host>" (`enteredViaHost` en `lib/site.ts`).
+4. Los valores de la tabla del sistema hacen wrap (`overflow-wrap: anywhere`), nunca "…"; los vacíos siguen con `NoData`.
+5. Test: la primera entrada de `lib/releases/history.json` es la versión de `package.json`.
+
+Función **BASE** (informativa, sin datos del negocio): sin feature key ni gating de plan, igual que ADR-194.
+
+### Riesgos y seguimiento
+
+- El pie del menú resta ~20 px al área scrolleable del menú lateral.
+- La búsqueda es por subcadena de la frase completa (no por palabras sueltas); alcanza con el volumen actual.
+
+### Rollback
+
+Revertir el PR: no hay migración ni cambios de datos.

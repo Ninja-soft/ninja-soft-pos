@@ -6,22 +6,21 @@ import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils/cn";
 import { formatCurrency } from "@/lib/utils/format";
-import {
-  MP_REFUND_STATUS_LABEL,
-  canFallback,
-  canRetry,
-  mpRefundErrorMessage,
-  type MpRefundStatus,
-} from "@/lib/payments/mpRefund";
-import { useMpRefundFallback, useRunMpRefund } from "@/modules/sales/mpRefund";
+import { canFallback, canRetry, type MpRefundStatus } from "@/lib/payments/mpRefund";
+import { REFUND_PROVIDERS, refundErrorMessage, refundProviderFor, refundStatusLabel } from "@/lib/payments/refundProviders";
+import { useMpRefundFallback } from "@/modules/sales/mpRefund";
+import { useRunReturnRefund } from "@/modules/sales/providerRefund";
 
-export interface MpRefundPanelRefund {
+export interface ProviderRefundPanelRefund {
   id: string;
   amount: number;
   status: MpRefundStatus;
   error_code: string | null;
   mp_refund_id: string | null;
   fallback_method?: "cash" | "store_credit" | null;
+  /** PAY-20: medio de la pata (sin dato = Mercado Pago) e intent del cobro. */
+  provider_key?: string | null;
+  intent_id?: string | null;
 }
 
 const TONE: Record<string, string> = {
@@ -31,36 +30,42 @@ const TONE: Record<string, string> = {
   neutral: "bg-muted/40 text-muted-foreground",
 };
 
-// Estado de un reintegro por Mercado Pago (H21h · ADR-067) con las acciones
-// honestas: reintentar (misma clave si la respuesta fue dudosa) y, si Mercado
-// Pago lo rechazó, devolver en efectivo o con un vale.
-export function MpRefundPanel({
+// Estado de un reintegro por el medio original (H21h · ADR-067; PAY-20 suma
+// Talo, Ualá Bis y dLocal Go) con las acciones honestas: reintentar (misma
+// clave si la respuesta fue dudosa) y, si el medio lo rechazó, devolver en
+// efectivo o con un vale.
+export function ProviderRefundPanel({
   refund,
   customerId,
   compact = false,
   onChange,
 }: {
-  refund: MpRefundPanelRefund;
+  refund: ProviderRefundPanelRefund;
   customerId?: string | null;
   compact?: boolean;
-  onChange?: (next: MpRefundPanelRefund, extra?: { voucherCode?: string | null }) => void;
+  onChange?: (next: ProviderRefundPanelRefund, extra?: { voucherCode?: string | null }) => void;
 }) {
   const { toast } = useToast();
-  const run = useRunMpRefund();
+  const run = useRunReturnRefund();
   const fallback = useMpRefundFallback();
   const [voucher, setVoucher] = useState<string | null>(null);
-  const meta = MP_REFUND_STATUS_LABEL[refund.status] ?? MP_REFUND_STATUS_LABEL.pending;
+  const provider = refundProviderFor(refund.provider_key) ?? REFUND_PROVIDERS.mercadopago;
+  const meta = refundStatusLabel(refund.status, provider);
   const busy = run.isPending || fallback.isPending || refund.status === "processing";
   const done = refund.status === "approved" || refund.status === "in_process";
 
   const retry = async () => {
-    const res = await run.mutateAsync(refund.id);
+    const res = await run.mutateAsync({
+      providerKey: refund.provider_key,
+      refundId: refund.id,
+      intentId: refund.intent_id,
+    });
     const status = (res.status === "error" && res.error === "in_progress" ? "processing" : res.status) as MpRefundStatus;
     onChange?.({ ...refund, status, error_code: res.error ?? null, mp_refund_id: res.mp_refund_id ?? refund.mp_refund_id });
     if (status === "approved" || status === "in_process") {
-      toast({ title: "Reintegro hecho por Mercado Pago", variant: "success" });
+      toast({ title: `Reintegro hecho por ${provider.label}`, variant: "success" });
     } else {
-      toast({ title: mpRefundErrorMessage(res.error), variant: "error" });
+      toast({ title: refundErrorMessage(res.error, provider), variant: "error" });
     }
   };
 
@@ -83,7 +88,7 @@ export function MpRefundPanel({
               ? "Abrí tu caja para devolver en efectivo"
               : msg.includes("store_credit_needs_customer")
                 ? "El vale necesita un cliente: devolvelo en efectivo"
-                : mpRefundErrorMessage(msg),
+                : refundErrorMessage(msg, provider),
             variant: "error",
           });
         },
@@ -109,13 +114,15 @@ export function MpRefundPanel({
             <div className="font-semibold">{meta.label}</div>
             <div className="text-xs text-muted-foreground">
               {formatCurrency(refund.amount)}
-              {refund.mp_refund_id ? ` · Devolución MP ${refund.mp_refund_id}` : ""}
+              {refund.mp_refund_id
+                ? ` · Devolución ${provider.key === "mercadopago" ? "MP" : provider.label} ${refund.mp_refund_id}`
+                : ""}
               {refund.status === "fallback" && refund.fallback_method
                 ? ` · ${refund.fallback_method === "cash" ? "en efectivo" : "con vale"}`
                 : ""}
             </div>
             {(refund.status === "failed" || refund.status === "error") && (
-              <p className="mt-1 text-xs text-muted-foreground">{mpRefundErrorMessage(refund.error_code)}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{refundErrorMessage(refund.error_code, provider)}</p>
             )}
             {voucher && <p className="mt-1 font-mono text-xs font-semibold">Vale {voucher}</p>}
           </div>
@@ -136,7 +143,7 @@ export function MpRefundPanel({
           )}
           {canRetry(refund.status) && (
             <Button className="h-9 px-3" loading={run.isPending} disabled={busy} onClick={retry}>
-              <RefreshCw size={14} /> {refund.status === "pending" ? "Enviar a Mercado Pago" : "Reintentar"}
+              <RefreshCw size={14} /> {refund.status === "pending" ? `Enviar a ${provider.label}` : "Reintentar"}
             </Button>
           )}
         </div>
@@ -144,3 +151,4 @@ export function MpRefundPanel({
     </div>
   );
 }
+ProviderRefundPanel.displayName = "ProviderRefundPanel";

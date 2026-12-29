@@ -2385,6 +2385,19 @@ Lucas pidió (2026-10-12) dos cosas: **H21h**, devolver la plata por Mercado Pag
 
 **Fuentes:** [MP, crear reembolso](https://www.mercadopago.com.ar/developers/es/reference/online-payments/checkout-api-payments/create-refund/post) · [MP, reembolsos y cancelaciones](https://www.mercadopago.com.ar/developers/es/docs/checkout-api-payments/payment-management/cancellations-and-refunds) · [MP, idempotencia](https://www.mercadopago.com.ar/developers/es/docs/checkout-api-payments/integration-configuration/idempotency).
 
+### Adenda 2026-12-29 (PAY-20): reintegro por el medio original con Talo, Ualá Bis y dLocal Go
+
+**Estado:** propuesta (rama `feat/pay20-reintegro-medio-original`, migración `20270207170000_pay20_reintegro_medio_original` sin aplicar; Edges `talo`, `ualabis` y `dlocalgo` sin desplegar).
+
+- **Mismo flujo de dos tiempos que Mercado Pago.** `return_sale_v2` suma `p_refund_provider text default null` (null = Mercado Pago, la llamada de 9 argumentos sigue igual; se dropea la firma vieja para no dejar una sobrecarga ambigua). Con `talo`, `ualabis` o `dlocalgo` la pata queda en `mp_refunds` (`provider_key` del medio) en `pending`, con `_provider_refundable` (mismas columnas que `_mp_refundable`) y `provider_refund_options(venta)` para el wizard. `mp_refund_options` no cambia: el front de `main` no ve esos cobros.
+- **La pata la pide la Edge del medio**, no una Edge nueva: `action: "refund"` con `return_refund_id` reusa su cliente, su tabla (`talo_refunds` con `kind = 'return'`, `ualabis_refunds`, `dlocalgo_refunds`) y su clasificación de la respuesta; `_shared/returnRefundLeg.ts` sólo orquesta `_mp_refund_claim(p_provider)` → pedido → `_mp_refund_finish`. Sin `p_provider` el claim sólo toma filas de Mercado Pago (la Edge `mp_refund` no puede devolver un cobro de otro medio). Con la venta vigente: la devolución de mercadería ya la cubre (las devoluciones sueltas de Cobros QR siguen exigiendo la venta anulada).
+- **Qué devuelve cada medio:** Talo, el total o una parte (`planReturnRefund`, tope contra el pago re-consultado); Ualá Bis y dLocal Go, sólo el cobro completo: una devolución parcial no los ofrece y el wizard explica por qué (`provider_refund_full_only` en el servidor). Sin plazo propio conocido (`windowDays: null`): el medio decide al pedirla.
+- **Gating (decisión por defecto de la tarjeta):** `reintegro_mp` + la feature del medio (`tenant_has_feature_for`), sin feature nueva ni ajuste del dueño (el `mp_refunds_enabled` es de Mercado Pago). PIN: `reintegro_mp` para todos los medios hasta que haya una decisión.
+- **Respaldo:** `mp_refund_fallback` igual, con el nombre del medio en la caja y el vale y `refund_method` de cualquier medio. `sale_returns.refund_method` acepta `talo`, `ualabis` y `dlocalgo`; `acc_sync_sale_return` los asienta en la cuenta de cobro del medio (`*:<medio>`). `payment_disputes` (ADR-064) sigue siendo sólo de Mercado Pago.
+- **Descartado:** una Edge `provider_refund` única (duplicaba credenciales y clientes de cada medio); ofrecer el reintegro parcial de Ualá Bis o dLocal Go devolviendo el total y cobrando la diferencia (mueve plata de más sin que nadie lo pida).
+- **Pendiente:** Payway (sin API de devolución integrada); que el webhook de Ualá Bis / dLocal Go y la re-consulta de Talo pasen la pata de `in_process` a `approved`; textos del historial del cliente 360 que dicen "Mercado Pago" para toda pata.
+
+
 ---
 
 ---

@@ -453,7 +453,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "require_supervisor(p_action text, p_amount numeric, p_ref uuid)": { min: "member", note: "Guard de PIN que llaman las RPC de venta y caja; sin PIN válido no autoriza nada." },
   "resume_paused_sale(p_id uuid, p_cash_shift_id uuid, p_cancel_pending boolean, p_version integer)": { min: "manager", viewer: "datos", note: "Con IDs de relleno contesta paused_sale_not_found antes del guard de rol; falta probarla con una entidad real." },
   "return_sale(p_sale_id uuid, p_items jsonb, p_reason text, p_refund text)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta invalid_refund antes del guard de rol; falta probarla con una entidad real." },
-  "return_sale_v2(p_sale_id uuid, p_items jsonb, p_reason_id uuid, p_refund text, p_customer_id uuid, p_allowed_branch_ids uuid[], p_cash_shift_id uuid, p_mp_payment_id uuid, p_mp_amount numeric)": { min: "manager", viewer: "datos", note: "Con IDs de relleno contesta invalid_refund antes del guard de rol; falta probarla con una entidad real." },
+  "return_sale_v2(p_sale_id uuid, p_items jsonb, p_reason_id uuid, p_refund text, p_customer_id uuid, p_allowed_branch_ids uuid[], p_cash_shift_id uuid, p_mp_payment_id uuid, p_mp_amount numeric, p_refund_provider text)": { min: "manager", viewer: "datos", note: "Con IDs de relleno contesta invalid_refund antes del guard de rol; falta probarla con una entidad real." },
   "risk_flag_review(p_id uuid, p_status text, p_note text)": { min: "cashier" },
   "risk_settings_save(p_settings jsonb)": { min: "cashier" },
   "route_add_dispatches(p_route uuid, p_dispatch_ids uuid[])": { min: "cashier" },

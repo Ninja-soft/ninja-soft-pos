@@ -535,7 +535,7 @@ Objetivo: cobrar por cualquier medio, con arquitectura extensible. **Arquitectur
   - [x] Permiso por rol (el cajero puede necesitar autorización del encargado o PIN de supervisor), motivo obligatorio y comprobante de devolución con el dato del reintegro. *(PIN `reintegro_mp` y motivo hechos; el comprobante imprime el monto y el n° de devolución de Mercado Pago cuando MP lo acepta, ADR-099, `mpRefundReceipt` en `lib/payments/mpRefund.ts`)*
   - [x] Errores honestos: saldo insuficiente en la cuenta MP, plazo vencido, pago en disputa o ya reintegrado. En esos casos se ofrece efectivo o vale.
   - [x] Conciliación: el reintegro aparece en el detalle del pago, en el historial del cliente (H31b) y en la conciliación de Mercado Pago.
-  - [ ] Después: mismo patrón para Payway y otros medios con API de devolución.
+  - [~] Después: mismo patrón para Payway y otros medios con API de devolución. *(PAY-20, 2026-12-29, ADR-067 adenda: Talo (total o parcial), Ualá Bis y dLocal Go (sólo el cobro completo) dentro del wizard con `return_sale_v2(p_refund_provider)`, registro `lib/payments/refundProviders.ts`, `ProviderRefundPanel` y la pata en las Edges `talo` / `ualabis` / `dlocalgo`; migración `20270207170000_pay20_reintegro_medio_original`. Falta Payway, sin API de devolución integrada.)*
   - [ ] *Criterio:* una venta cobrada con QR de MP se devuelve parcialmente desde el wizard, el cliente ve el reintegro en su tarjeta o cuenta, y la devolución queda con el id del refund, auditada y conciliada.
 
 #### F8 · Cobros sin terceros (ADR-099)

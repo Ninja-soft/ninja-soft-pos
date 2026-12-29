@@ -91,7 +91,7 @@ export function useSaleMpRefunds(saleId: string | null, enabled: boolean) {
       const { data, error } = await createClient()
         .from("mp_refunds" as never)
         .select(
-          "id, sale_id, sale_return_id, payment_id, amount, status, mp_refund_id, mp_status, error_code, error_detail, fallback_method, created_at, completed_at",
+          "id, sale_id, sale_return_id, payment_id, intent_id, provider_key, amount, status, mp_refund_id, mp_status, error_code, error_detail, fallback_method, created_at, completed_at",
         )
         .eq("sale_id", saleId!)
         .order("created_at", { ascending: true });
@@ -101,26 +101,18 @@ export function useSaleMpRefunds(saleId: string | null, enabled: boolean) {
   });
 }
 
-function invalidateAll(qc: ReturnType<typeof useQueryClient>) {
+export function invalidateRefundQueries(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ["sales"] });
   qc.invalidateQueries({ queryKey: ["customers"] });
   qc.invalidateQueries({ queryKey: ["vouchers"] });
   qc.invalidateQueries({ queryKey: ["disputes"] });
 }
 
-export function useRunMpRefund() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (refundId: string) => runMpRefund(refundId),
-    onSettled: () => invalidateAll(qc),
-  });
-}
-
 export function useMpRefundFallback() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: mpRefundFallback,
-    onSettled: () => invalidateAll(qc),
+    onSettled: () => invalidateRefundQueries(qc),
   });
 }
 

@@ -55,19 +55,20 @@ import { formatCurrency, formatQty } from "@/lib/utils/format";
 import { formatSaleNumber } from "@/lib/utils/saleNumber";
 import { cn } from "@/lib/utils/cn";
 import { SpinnerBlock } from "@/components/ui/Spinner";
-import { MpRefundPanel, type MpRefundPanelRefund } from "@/components/sales/MpRefundPanel";
-import { runMpRefund, useMpRefundOptions } from "@/modules/sales/mpRefund";
+import { ProviderRefundPanel, type ProviderRefundPanelRefund } from "@/components/sales/ProviderRefundPanel";
+import { ProviderRefundChoice, type ProviderRefundStepProps } from "@/components/sales/ProviderRefundChoice";
+import { useMpRefundOptions } from "@/modules/sales/mpRefund";
+import { runReturnRefund, useProviderRefundOptions } from "@/modules/sales/providerRefund";
+import { clampMpAmount, type MpRefundStatus } from "@/lib/payments/mpRefund";
 import {
-  clampMpAmount,
-  maxMpAmount,
-  mpRefundAvailable,
-  mpRefundErrorMessage,
-  mpRefundReceipt,
-  mpRefundUnavailableReason,
-  usablePayments,
-  type MpRefundablePayment,
-  type MpRefundStatus,
-} from "@/lib/payments/mpRefund";
+  REFUND_PROVIDERS,
+  buildRefundChoices,
+  refundErrorMessage,
+  refundProviderFor,
+  refundReceipt,
+  type RefundChoice,
+  type RefundProvider,
+} from "@/lib/payments/refundProviders";
 
 type Refund = "cash" | "store_credit";
 
@@ -103,8 +104,10 @@ export function ReturnModal({
   const { data: branches } = useBranches(open);
   const { data: numFmt } = useSaleNumberFormat();
   const ret = useReturnSaleV2();
-  // H21h: cobros de Mercado Pago reintegrables de esta venta.
+  // H21h: cobros de Mercado Pago reintegrables de esta venta. PAY-20: y los
+  // de Talo, Ualá Bis y dLocal Go.
   const { data: mpOpts } = useMpRefundOptions(saleId, open);
+  const { data: provOpts } = useProviderRefundOptions(saleId, open);
 
   // Modo del flujo: devolución pura (dinero/vale al cliente) o CAMBIO (devuelve y
   // se lleva otros productos; la diferencia se cobra o reintegra).
@@ -126,7 +129,7 @@ export function ReturnModal({
   const [useMp, setUseMp] = useState(false);
   const [mpPaymentId, setMpPaymentId] = useState<string | null>(null);
   const [mpAmountStr, setMpAmountStr] = useState("");
-  const [mpRefund, setMpRefund] = useState<MpRefundPanelRefund | null>(null);
+  const [mpRefund, setMpRefund] = useState<ProviderRefundPanelRefund | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -171,14 +174,21 @@ export function ReturnModal({
     }, 0);
   }, [data, qtys]);
 
-  // H21h: parte por Mercado Pago (hasta lo devuelto y lo disponible del cobro).
-  const mpPays = usablePayments(mpOpts);
-  const mpAvailable = mpRefundAvailable(mpOpts);
-  const mpPay: MpRefundablePayment | null =
-    mpPays.find((p) => p.payment_id === mpPaymentId) ?? mpPays[0] ?? null;
-  const mpMax = maxMpAmount(total, mpPay);
+  // H21h · PAY-20: parte por el medio original (hasta lo devuelto y lo
+  // disponible del cobro; Ualá Bis y dLocal Go, sólo el cobro completo).
+  const refundOpts = buildRefundChoices(mpOpts, provOpts, total);
+  const mpChoice: RefundChoice | null =
+    refundOpts.choices.find((c) => c.payment.payment_id === mpPaymentId) ?? refundOpts.choices[0] ?? null;
+  const mpProvider = mpChoice?.provider ?? REFUND_PROVIDERS.mercadopago;
+  const mpPay = mpChoice?.payment ?? null;
+  const mpMax = mpChoice?.max ?? 0;
+  const mpAvailable = refundOpts.choices.length > 0;
   const mpOn = useMp && mpAvailable && Boolean(mpPay);
-  const mpAmount = mpOn ? clampMpAmount(Number(mpAmountStr.replace(",", ".")), mpMax) : 0;
+  const mpAmount = mpOn
+    ? mpProvider.partial
+      ? clampMpAmount(Number(mpAmountStr.replace(",", ".")), mpMax)
+      : mpMax
+    : 0;
   const rest = Math.max(0, Math.round((total - mpAmount) * 100) / 100);
   const isVoucher = effectiveRefund === "store_credit" && (!mpOn || rest > 0.009);
 
@@ -245,12 +255,12 @@ export function ReturnModal({
       return;
     }
     if (mpOn && !reasonId) {
-      toast({ title: "Elegí el motivo de la devolución para reintegrar por Mercado Pago", variant: "error" });
+      toast({ title: `Elegí el motivo de la devolución para reintegrar por ${mpProvider.label}`, variant: "error" });
       setStep(1);
       return;
     }
     if (mpOn && mpAmount <= 0) {
-      toast({ title: "Indicá cuánto se reintegra por Mercado Pago", variant: "error" });
+      toast({ title: `Indicá cuánto se reintegra por ${mpProvider.label}`, variant: "error" });
       return;
     }
     const snapshot = data.items
@@ -271,31 +281,36 @@ export function ReturnModal({
         allowedBranchIds: isVoucher && allowedBranchIds.length > 0 ? allowedBranchIds : null,
         mpPaymentId: mpOn ? (mpPay?.payment_id ?? null) : null,
         mpAmount: mpOn ? mpAmount : null,
+        refundProvider: mpOn ? mpProvider.key : null,
       });
       toast({ title: `Devolución #${res.number} registrada`, variant: "success" });
       setResult({ ...res, items: snapshot, reasonLabel: chosenReason?.label ?? "" });
-      // H21h: la devolución ya quedó; ahora el pedido a Mercado Pago.
+      // H21h · PAY-20: la devolución ya quedó; ahora el pedido al medio.
       if (res.mp_refund_id && Number(res.mp_amount ?? 0) > 0) {
-        const base: MpRefundPanelRefund = {
+        const providerKey = res.refund_provider ?? mpProvider.key;
+        const legProvider = refundProviderFor(providerKey) ?? mpProvider;
+        const base: ProviderRefundPanelRefund = {
           id: res.mp_refund_id,
           amount: Number(res.mp_amount),
           status: "processing",
           error_code: null,
           mp_refund_id: null,
+          provider_key: providerKey,
+          intent_id: mpPay?.intent_id ?? null,
         };
         setMpRefund(base);
-        const r = await runMpRefund(res.mp_refund_id);
+        const r = await runReturnRefund({ providerKey, refundId: res.mp_refund_id, intentId: base.intent_id });
         const status: MpRefundStatus =
           r.status === "error" && r.error === "in_progress" ? "processing" : (r.status as MpRefundStatus);
         setMpRefund({ ...base, status, error_code: r.error ?? null, mp_refund_id: r.mp_refund_id ?? null });
         if (status === "approved" || status === "in_process") {
-          toast({ title: "Reintegro hecho por Mercado Pago", variant: "success" });
+          toast({ title: `Reintegro hecho por ${legProvider.label}`, variant: "success" });
         } else {
-          toast({ title: mpRefundErrorMessage(r.error), variant: "error" });
+          toast({ title: refundErrorMessage(r.error, legProvider), variant: "error" });
         }
       }
     } catch (e) {
-      toast({ title: returnError(e), variant: "error" });
+      toast({ title: returnError(e, mpOn ? mpProvider : undefined), variant: "error" });
     }
   }
 
@@ -393,23 +408,23 @@ export function ReturnModal({
                 onChoose={setRefundChoice}
                 mp={{
                   available: mpAvailable,
-                  unavailableReason: mpRefundUnavailableReason(mpOpts),
+                  reasons: refundOpts.reasons,
                   on: mpOn,
-                  payments: mpPays,
-                  paymentId: mpPay?.payment_id ?? null,
+                  choices: refundOpts.choices,
+                  choice: mpChoice,
                   amountStr: mpAmountStr,
                   max: mpMax,
                   amount: mpAmount,
                   rest,
-                  needsPin: Boolean(mpOpts && !mpOpts.is_supervisor),
+                  needsPin: !refundOpts.isSupervisor,
                   onToggle: (v) => {
                     setUseMp(v);
-                    if (v) setMpAmountStr(String(maxMpAmount(total, mpPay)));
+                    if (v) setMpAmountStr(String(mpMax));
                   },
                   onPayment: (id) => {
                     setMpPaymentId(id);
-                    const p = mpPays.find((x) => x.payment_id === id) ?? null;
-                    setMpAmountStr(String(maxMpAmount(total, p)));
+                    const c = refundOpts.choices.find((x) => x.payment.payment_id === id) ?? null;
+                    setMpAmountStr(String(c?.max ?? 0));
                   },
                   onAmount: setMpAmountStr,
                 }}
@@ -845,102 +860,6 @@ function ReasonStep({
   );
 }
 
-interface MpStepProps {
-  available: boolean;
-  unavailableReason: string | null;
-  on: boolean;
-  payments: MpRefundablePayment[];
-  paymentId: string | null;
-  amountStr: string;
-  max: number;
-  amount: number;
-  rest: number;
-  needsPin: boolean;
-  onToggle: (v: boolean) => void;
-  onPayment: (id: string) => void;
-  onAmount: (v: string) => void;
-}
-
-// H21h: reintegro por Mercado Pago (total o parcial) al medio con el que pagó
-// el cliente. Lo que no va por MP sale por efectivo o vale.
-function MpRefundChoice({ mp }: { mp: MpStepProps }) {
-  if (!mp.available) {
-    return mp.unavailableReason ? (
-      <p className="rounded-xl border border-dashed border-border px-3.5 py-3 text-xs text-muted-foreground">
-        <Wallet size={13} className="mr-1.5 inline align-[-2px]" />
-        {mp.unavailableReason}
-      </p>
-    ) : null;
-  }
-  return (
-    <div className="space-y-3">
-      <button
-        type="button"
-        onClick={() => mp.onToggle(!mp.on)}
-        className={cn(
-          "flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-colors",
-          mp.on ? "choice-on choice-check" : "border-border hover:bg-muted/40",
-        )}
-      >
-        <span
-          className={cn(
-            "grid h-9 w-9 shrink-0 place-items-center rounded-lg",
-            mp.on ? "bg-ninja-flame/20 text-ninja-flameSoft" : "bg-muted text-muted-foreground",
-          )}
-        >
-          <Wallet size={18} />
-        </span>
-        <span>
-          <span className="block text-sm font-semibold">Reintegrar por Mercado Pago</span>
-          <span className="block text-xs text-muted-foreground">
-            Vuelve a la tarjeta o cuenta con la que pagó el cliente. Hasta {formatCurrency(mp.max)}.
-            {mp.needsPin ? " Pide PIN de supervisor." : ""}
-          </span>
-        </span>
-      </button>
-
-      {mp.on && (
-        <div className="space-y-3 rounded-xl bg-muted/30 p-3.5">
-          {mp.payments.length > 1 && (
-            <label className="block">
-              <span className="mb-1.5 block text-xs font-medium text-muted-foreground">Cobro de Mercado Pago</span>
-              <select
-                value={mp.paymentId ?? ""}
-                onChange={(e) => mp.onPayment(e.target.value)}
-                className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-ninja-flameSoft focus:ring-2 focus:ring-ninja-flameSoft/20"
-              >
-                {mp.payments.map((p) => (
-                  <option key={p.payment_id} value={p.payment_id} className="bg-popover text-popover-foreground">
-                    {p.provider_key === "mercadopago_point" ? "Point" : "QR o link"} · cobrado{" "}
-                    {formatCurrency(p.paid)} · disponible {formatCurrency(p.refundable)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <Input
-            label="Monto a reintegrar por Mercado Pago"
-            inputMode="decimal"
-            value={mp.amountStr}
-            onChange={(e) => mp.onAmount(e.target.value)}
-            className="h-10"
-          />
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-muted-foreground">Por Mercado Pago</span>
-            <span className="font-semibold tabular-nums">{formatCurrency(mp.amount)}</span>
-          </div>
-          {mp.rest > 0.009 && (
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-muted-foreground">El resto, por el medio de abajo</span>
-              <span className="font-semibold tabular-nums">{formatCurrency(mp.rest)}</span>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // Paso 3 — Reintegro: efectivo / vale como tarjetas grandes. Respeta la política.
 function RefundStep({
   policy,
@@ -951,7 +870,7 @@ function RefundStep({
   policy: "cashier_choice" | "always_credit" | "always_cash";
   effectiveRefund: Refund;
   onChoose: (r: Refund) => void;
-  mp: MpStepProps;
+  mp: ProviderRefundStepProps;
 }) {
   const restHidden = mp.on && mp.rest <= 0.009;
   if (policy !== "cashier_choice") {
@@ -961,7 +880,7 @@ function RefundStep({
         <span className="block text-sm font-medium text-muted-foreground">
           ¿Cómo se reintegra?
         </span>
-        <MpRefundChoice mp={mp} />
+        <ProviderRefundChoice mp={mp} />
         {!restHidden && (
         <div className="flex items-center gap-3 rounded-xl bg-ninja-flame/[0.08] px-4 py-3.5">
           <span className="grid h-10 w-10 place-items-center rounded-lg bg-ninja-flame/15 text-ninja-flameSoft">
@@ -986,7 +905,7 @@ function RefundStep({
       <span className="block text-sm font-medium text-muted-foreground">
         ¿Cómo se reintegra?
       </span>
-      <MpRefundChoice mp={mp} />
+      <ProviderRefundChoice mp={mp} />
       {!restHidden && (
       <div className="grid grid-cols-2 gap-3">
         <RefundCard
@@ -1355,9 +1274,9 @@ function ReturnResult({
     iva_condition?: string | null;
     address?: string | null;
   } | null;
-  mpRefund: MpRefundPanelRefund | null;
+  mpRefund: ProviderRefundPanelRefund | null;
   customerId: string | null;
-  onMpChange: (r: MpRefundPanelRefund) => void;
+  onMpChange: (r: ProviderRefundPanelRefund) => void;
   onClose: () => void;
 }) {
   const { data: brand } = useTicketBranding(true);
@@ -1377,7 +1296,10 @@ function ReturnResult({
   const isVoucher = result.refund === "store_credit" && Boolean(result.voucher_code);
   const mpAmount = Number(result.mp_amount ?? 0);
   const restAmount = Math.max(0, Math.round((result.total - mpAmount) * 100) / 100);
-  const mpReceipt = mpRefundReceipt(mpRefund);
+  // PAY-20: el medio de la pata (sin dato = Mercado Pago).
+  const legProvider =
+    refundProviderFor(result.refund_provider ?? mpRefund?.provider_key) ?? REFUND_PROVIDERS.mercadopago;
+  const mpReceipt = refundReceipt(mpRefund, legProvider);
 
   const format: PrintFormat = formatChoice ?? (returnProfile?.paper === "a4" ? "a4" : "ticket");
   const rollPaper: "80" | "58" =
@@ -1395,7 +1317,9 @@ function ReturnResult({
       total: result.total,
       items: result.items,
       payments: [
-        ...(mpAmount > 0 ? [{ id: "mp", method: "mercadopago", amount: mpAmount }] : []),
+        ...(mpAmount > 0
+          ? [{ id: "mp", method: legProvider.key === "mercadopago" ? "mercadopago" : "qr", amount: mpAmount }]
+          : []),
         ...(restAmount > 0.009 ? [{ id: "r", method: isVoucher ? "store_credit" : "cash", amount: restAmount }] : []),
       ],
       customer,
@@ -1456,7 +1380,7 @@ function ReturnResult({
           <div className="font-semibold">Devolución #{result.number} registrada</div>
           <div className="text-xs text-muted-foreground">
             {mpAmount > 0 && restAmount <= 0.009
-              ? "Reintegro por Mercado Pago."
+              ? `Reintegro por ${legProvider.label}.`
               : isVoucher
                 ? "Se emitió un vale con saldo a favor."
                 : "Reintegro en efectivo por caja."}
@@ -1466,7 +1390,7 @@ function ReturnResult({
 
       {mpRefund && (
         <div className="no-print">
-          <MpRefundPanel refund={mpRefund} customerId={customerId} onChange={onMpChange} />
+          <ProviderRefundPanel refund={mpRefund} customerId={customerId} onChange={onMpChange} />
         </div>
       )}
 
@@ -1509,8 +1433,8 @@ function ReturnResult({
           <span>
             {mpAmount > 0
               ? restAmount > 0.009
-                ? `Mercado Pago ${formatCurrency(mpAmount)} + ${isVoucher ? "vale" : "efectivo"} ${formatCurrency(restAmount)}`
-                : "Mercado Pago"
+                ? `${legProvider.label} ${formatCurrency(mpAmount)} + ${isVoucher ? "vale" : "efectivo"} ${formatCurrency(restAmount)}`
+                : legProvider.label
               : isVoucher
                 ? "Vale (saldo a favor)"
                 : "Efectivo"}
@@ -1546,7 +1470,7 @@ function ReturnResult({
   );
 }
 
-function returnError(e: unknown): string {
+function returnError(e: unknown, provider: RefundProvider = REFUND_PROVIDERS.mercadopago): string {
   const msg = e instanceof Error ? e.message : String(e);
   const map: Record<string, string> = {
     no_open_shift: "Abrí la caja para reintegrar en efectivo",
@@ -1560,8 +1484,10 @@ function returnError(e: unknown): string {
     empty_return: "Elegí al menos un ítem a devolver",
     item_not_found: "Un ítem ya no existe; refrescá e intentá de nuevo",
   };
-  // H21h: errores de la pata Mercado Pago.
-  if (/mp_|reintegro_mp/.test(msg)) return mpRefundErrorMessage(msg);
+  // H21h: errores de la pata Mercado Pago. PAY-20: y de los otros medios.
+  const prov = /feature_not_in_plan: (talo|ualabis|dlocalgo)/.exec(msg)?.[1];
+  if (prov) return `Tu plan no incluye ${refundProviderFor(prov)?.label ?? prov}.`;
+  if (/provider_|invalid_refund_provider|mp_|reintegro_mp/.test(msg)) return refundErrorMessage(msg, provider);
   const key = Object.keys(map).find((k) => msg.includes(k));
   return (key && map[key]) || "No se pudo registrar la devolución";
 }

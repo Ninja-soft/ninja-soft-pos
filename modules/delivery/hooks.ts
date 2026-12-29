@@ -2,6 +2,8 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import {
   deliveryApi,
   deliveryZonesApi,
@@ -20,10 +22,12 @@ export function useDeliveryEnabled() {
     queryKey: ["delivery", "enabled"],
     queryFn: async (): Promise<boolean> => {
       const supabase = createClient();
-      const { data } = await supabase
-        .from("pos_settings")
-        .select("delivery_enabled")
-        .maybeSingle();
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) return false;
+      const { data } = await tenantScoped(
+        supabase.from("pos_settings").select("delivery_enabled"),
+        tenantId,
+      ).maybeSingle();
       return Boolean(
         (data as { delivery_enabled?: boolean } | null)?.delivery_enabled,
       );

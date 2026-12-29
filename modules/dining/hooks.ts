@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
 import {
   areasApi,
   tablesApi,
@@ -22,10 +23,12 @@ import { KdsSlaConfigSchema, parseKdsSla, type KdsSlaConfig } from "@/lib/gastro
 // La columna no está en los tipos generados (no se regeneran): select + cast.
 export async function fetchDiningEnabled(): Promise<boolean> {
   const supabase = createClient();
-  const { data } = await supabase
-    .from("pos_settings")
-    .select("dining_enabled")
-    .maybeSingle();
+  const tenantId = await getCurrentTenantId();
+  if (!tenantId) return false;
+  const { data } = await tenantScoped(
+    supabase.from("pos_settings").select("dining_enabled"),
+    tenantId,
+  ).maybeSingle();
   return Boolean((data as { dining_enabled?: boolean } | null)?.dining_enabled);
 }
 
@@ -260,9 +263,12 @@ export function useKdsSla() {
     staleTime: 60_000,
     queryFn: async (): Promise<KdsSlaConfig> => {
       const supabase = createClient();
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) return parseKdsSla(undefined);
       const { data, error } = await supabase
         .from("pos_settings")
         .select("kds_sla" as never)
+        .eq("tenant_id", tenantId)
         .maybeSingle();
       if (error) throw error;
       return parseKdsSla((data as { kds_sla?: unknown } | null)?.kds_sla);

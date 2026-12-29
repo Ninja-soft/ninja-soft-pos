@@ -11,6 +11,7 @@ import {
   altCodesApi,
   brandsApi,
   categoriesApi,
+  listPackPricesApi,
   packagesApi,
   saleUnitsApi,
   pluSettingsApi,
@@ -362,6 +363,43 @@ export function useActiveSaleUnits(enabled = true) {
     },
     enabled,
     staleTime: 60_000,
+  });
+}
+
+/** PLT-61: bultos vivos por artículo, para comprar por bulto. */
+export function usePurchasePacks(enabled = true) {
+  return useQuery({
+    queryKey: ["sale-units-purchase"],
+    queryFn: async () => {
+      const rows = await saleUnitsApi.forPurchases();
+      const map = new Map<string, typeof rows>();
+      for (const r of rows) map.set(r.productId, [...(map.get(r.productId) ?? []), r]);
+      return map;
+    },
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+/** PLT-61: precios por bulto de las listas, por "lista|bulto". */
+export function useListPackPrices(enabled = true) {
+  return useQuery({
+    queryKey: ["list-pack-prices"],
+    queryFn: async () => {
+      const rows = await listPackPricesApi.all();
+      return new Map(rows.map((r) => [`${r.priceListId}|${r.saleUnitId}`, r.price]));
+    },
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useSetListPackPrice() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { priceListId: string; saleUnitId: string; price: number | null }) =>
+      listPackPricesApi.set(v.priceListId, v.saleUnitId, v.price),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["list-pack-prices"] }),
   });
 }
 

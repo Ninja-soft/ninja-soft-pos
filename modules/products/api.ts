@@ -897,22 +897,29 @@ export const saleUnitsApi = {
     return ((data ?? []) as unknown as SaleUnitRow[]).map(saleUnitFromRow);
   },
 
-  /** Todas las activas del negocio (POS: elegir unidad o bulto). Sin la migración, ninguna. */
-  active: async (): Promise<(SaleUnit & { id: string; productId: string })[]> => {
+  /**
+   * Todas las activas del negocio (POS: elegir unidad o bulto; etiquetas: el
+   * precio por bulto). Sin la migración, ninguna. noDiscount = el artículo no
+   * es bonificable (el bulto se cobra N × unitario).
+   */
+  active: async (): Promise<(SaleUnit & { id: string; productId: string; noDiscount: boolean })[]> => {
     const supabase = createClient();
     const { data, error } = await supabase
       .from("product_sale_units" as never)
-      .select("id, product_id, label, units, price, discount_pct, barcode, is_active")
+      .select("id, product_id, label, units, price, discount_pct, barcode, is_active, products(no_discount)")
       .is("deleted_at", null)
       .eq("is_active", true)
       .order("units")
       .limit(2000);
     if (error) return [];
-    return ((data ?? []) as unknown as (SaleUnitRow & { product_id: string })[]).map((r) => ({
-      ...saleUnitFromRow(r),
-      id: r.id,
-      productId: r.product_id,
-    }));
+    return ((data ?? []) as unknown as (SaleUnitRow & { product_id: string; products?: { no_discount?: boolean | null } | null })[]).map(
+      (r) => ({
+        ...saleUnitFromRow(r),
+        id: r.id,
+        productId: r.product_id,
+        noDiscount: r.products?.no_discount === true,
+      }),
+    );
   },
 
   save: async (productId: string, saved: SaleUnit[], edited: SaleUnit[]): Promise<void> => {
@@ -937,6 +944,64 @@ export const saleUnitsApi = {
         .insert(d.insert.map((r) => ({ ...r, product_id: productId })) as never);
       if (error) throw error;
     }
+  },
+  /**
+   * PLT-61: bultos vivos del negocio (activos o no en el POS) para comprar por
+   * bulto en la OC y en la factura. Sin la migración de H163, ninguno.
+   */
+  forPurchases: async (): Promise<{ id: string; productId: string; label: string; units: number }[]> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const { data, error } = await createClient()
+      .from("product_sale_units" as never)
+      .select("id, product_id, label, units")
+      .eq("tenant_id", tenantId)
+      .is("deleted_at", null)
+      .order("units")
+      .limit(5000);
+    if (error) return [];
+    return ((data ?? []) as unknown as { id: string; product_id: string; label: string; units: number }[]).map((r) => ({
+      id: r.id,
+      productId: r.product_id,
+      label: r.label,
+      units: Number(r.units),
+    }));
+  },
+};
+
+// ── Precio por bulto en una lista (PLT-61 · H163) ─────────────────────────
+export interface ListPackPrice {
+  id: string;
+  priceListId: string;
+  saleUnitId: string;
+  price: number;
+}
+
+export const listPackPricesApi = {
+  /** Todos los precios por bulto vivos del negocio. Sin la migración, ninguno. */
+  all: async (): Promise<ListPackPrice[]> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const { data, error } = await createClient()
+      .from("price_list_sale_unit_prices" as never)
+      .select("id, price_list_id, sale_unit_id, price")
+      .eq("tenant_id", tenantId)
+      .is("deleted_at", null)
+      .limit(5000);
+    if (error) return [];
+    return ((data ?? []) as unknown as { id: string; price_list_id: string; sale_unit_id: string; price: number }[]).map(
+      (r) => ({ id: r.id, priceListId: r.price_list_id, saleUnitId: r.sale_unit_id, price: Number(r.price) }),
+    );
+  },
+
+  /** Fija el precio del bulto en la lista; null lo quita (vuelve al derivado). */
+  set: async (priceListId: string, saleUnitId: string, price: number | null): Promise<void> => {
+    const { error } = await createClient().rpc("price_list_sale_unit_price_set" as never, {
+      p_list: priceListId,
+      p_sale_unit: saleUnitId,
+      p_price: price,
+    } as never);
+    if (error) throw error;
   },
 };
 

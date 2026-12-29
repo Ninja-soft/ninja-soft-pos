@@ -63,6 +63,10 @@ export interface InvoiceLineRow {
   net: number;
   account_id: string | null;
   receipt_item_id: string | null;
+  /** PLT-61: bulto facturado (qty y unit_cost siguen por unidad del artículo). */
+  sale_unit_label?: string | null;
+  sale_unit_qty?: number | null;
+  sale_unit_cost?: number | null;
 }
 
 export type InboxStatus = "pending" | "processed" | "discarded";
@@ -162,7 +166,9 @@ export const purchasesProApi = {
 
   invoiceLines: async (invoiceId: string): Promise<InvoiceLineRow[]> => {
     const { data, error } = await from("supplier_invoice_lines")
-      .select("id, kind, product_id, variant_id, description, qty, unit_cost, vat_rate, net, account_id, receipt_item_id")
+      .select(
+        "id, kind, product_id, variant_id, description, qty, unit_cost, vat_rate, net, account_id, receipt_item_id, sale_unit_label, sale_unit_qty, sale_unit_cost",
+      )
       .eq("tenant_id", await tenantId())
       .eq("invoice_id", invoiceId)
       .is("deleted_at", null)
@@ -174,6 +180,8 @@ export const purchasesProApi = {
       unit_cost: l.unit_cost == null ? null : Number(l.unit_cost),
       vat_rate: Number(l.vat_rate),
       net: Number(l.net),
+      sale_unit_qty: l.sale_unit_qty == null ? null : Number(l.sale_unit_qty),
+      sale_unit_cost: l.sale_unit_cost == null ? null : Number(l.sale_unit_cost),
     }));
   },
 

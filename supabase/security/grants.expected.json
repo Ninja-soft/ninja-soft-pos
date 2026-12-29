@@ -2186,6 +2186,13 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_purchase_sale_unit(p_tenant uuid, p_product uuid, p_sale_unit uuid)"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -10550,6 +10557,13 @@
       "sig": "price_list_import(p_list uuid, p_rows jsonb)"
     },
     {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "price_list_sale_unit_price_set(p_list uuid, p_sale_unit uuid, p_price numeric)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -17327,6 +17341,15 @@
       "kind": "r",
       "name": "price_list_items",
       "policies": 4,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "price_list_sale_unit_prices",
+      "policies": 1,
       "rls": true
     },
     {

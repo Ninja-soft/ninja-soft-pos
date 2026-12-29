@@ -27,6 +27,16 @@ export interface LabelCatalogRow {
   stock: number | null;
 }
 
+/** PLT-61 (H163): precio por bulto (caja, pack) que muestra la etiqueta. */
+export interface LabelPack {
+  /** "Caja". */
+  label: string;
+  /** Unidades del bulto (el "x 12 u"). */
+  units: number;
+  /** Precio del bulto (el de la lista, el propio o el derivado). */
+  price: number;
+}
+
 /** Una etiqueta lista para dibujar. */
 export interface LabelItem {
   key: string;
@@ -44,6 +54,8 @@ export interface LabelItem {
   imageUrl: string | null;
   qrUrl: string | null;
   date: string | null;
+  /** PLT-61: precio por bulto, si el artículo se vende por bulto. */
+  pack?: LabelPack | null;
 }
 
 export type QtyMode = "one" | "stock" | "fixed";
@@ -172,10 +184,41 @@ export function formatPrice(n: number, decimals: "auto" | "always" | "never" = "
   return `$ ${p.int}${p.dec ? `,${p.dec}` : ""}`;
 }
 
+/** "x 12 u". */
+export function packUnitsText(units: number): string {
+  return `x ${units} u`;
+}
+
+/** "Caja x 12 u $ 1.100" (sin bulto, ""). */
+export function packPriceText(pack: LabelPack | null | undefined, decimals: "auto" | "always" | "never" = "auto"): string {
+  if (!pack) return "";
+  return `${(pack.label || "Bulto").trim()} ${packUnitsText(pack.units)} ${formatPrice(pack.price, decimals)}`;
+}
+
+/**
+ * Variables del texto libre de la etiqueta (la leyenda del pie):
+ *   {{precio_bulto}} → "$ 1.100 x 12 u" (vacío si no se vende por bulto)
+ *   {{bulto}}        → "Caja x 12 u"
+ */
+export function fillLabelText(text: string, item: Pick<LabelItem, "pack">, decimals: "auto" | "always" | "never" = "auto"): string {
+  const p = item.pack ?? null;
+  return text
+    .replace(/\{\{\s*precio_bulto\s*\}\}/g, p ? `${formatPrice(p.price, decimals)} ${packUnitsText(p.units)}` : "")
+    .replace(/\{\{\s*bulto\s*\}\}/g, p ? `${(p.label || "Bulto").trim()} ${packUnitsText(p.units)}` : "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 /** Arma la etiqueta desde una fila del catálogo y el precio de góndola resuelto. */
 export function toLabelItem(
   row: LabelCatalogRow,
-  opts: { price: number; prevPrice?: number | null; qrUrl?: string | null; date?: string | null },
+  opts: {
+    price: number;
+    prevPrice?: number | null;
+    qrUrl?: string | null;
+    date?: string | null;
+    pack?: LabelPack | null;
+  },
 ): LabelItem {
   const content: NetContent | null =
     row.net_content && Number(row.net_content) > 0 && normalizeNetUnit(row.net_content_unit)
@@ -198,5 +241,7 @@ export function toLabelItem(
     imageUrl: row.image_url,
     qrUrl: opts.qrUrl ?? null,
     date: opts.date ?? null,
+    // El pesable no se vende por bulto (H163) y la variante no lleva bultos.
+    pack: opts.pack && !row.variant_id && (row.unit ?? "un") !== "kg" && opts.pack.units >= 2 ? opts.pack : null,
   };
 }

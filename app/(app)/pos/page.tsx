@@ -14,12 +14,14 @@ import {
   useProductSerials,
   useCategories,
   useActiveSaleUnits,
+  useListPackPrices,
 } from "@/modules/products/hooks";
 import { SaleUnitPicker, type SaleUnitChoice } from "@/components/pos/SaleUnitPicker";
 import {
   isSellable,
   saleUnitFromRow,
   saleUnitPrice,
+  withListPackPrice,
   type CartSaleUnit,
   type SaleUnit,
   type SaleUnitRow,
@@ -611,6 +613,8 @@ function PosPageInner() {
   const addSaleUnit = useCartStore((s) => s.addSaleUnit);
   // H163: unidades de venta (bulto, caja, pack) del negocio, por artículo.
   const { data: saleUnitsByProduct } = useActiveSaleUnits();
+  // PLT-61: precio por bulto de la lista (si la lista resuelta tiene uno).
+  const { data: listPackPrices } = useListPackPrices();
   const discountsOn = useFeature("descuentos") !== false;
   const coverLineWithPack = useCartStore((s) => s.coverLineWithPack);
   const uncoverLine = useCartStore((s) => s.uncoverLine);
@@ -706,6 +710,15 @@ function PosPageInner() {
   });
   const resetPricingContext = usePricingContext((s) => s.reset);
   useEffect(() => () => resetPricingContext(), [resetPricingContext]);
+  function packWithList<T extends { id: string | null; price: number | null }>(
+    productId: string,
+    basePrice: number,
+    qty: number,
+    u: T,
+  ): T {
+    const listId = priceResolver.resolve({ productId, variantId: null, basePrice, qty }).listId;
+    return withListPackPrice(u, listId, listPackPrices);
+  }
   function priceFor(productId: string, variantId: string | null, basePrice: number, qty = 1): number {
     return priceResolver.priceFor({
       productId,
@@ -753,7 +766,11 @@ function PosPageInner() {
             unitPrice,
             units: units.map((u) => ({
               ...u,
-              packPrice: saleUnitPrice(u, priceFor(p.id, null, p.price, u.units), discountsOn && !p.no_discount),
+              packPrice: saleUnitPrice(
+                packWithList(p.id, p.price, u.units, u),
+                priceFor(p.id, null, p.price, u.units),
+                discountsOn && !p.no_discount,
+              ),
             })),
           },
         });
@@ -766,12 +783,13 @@ function PosPageInner() {
 
   // H163: vende el artículo por bulto. El precio unitario se resuelve para la
   // cantidad total (el servidor valida ese precio en el renglón expandido).
-  function addSaleUnitLine(p: PickInput, su: SaleUnit & { id: string }, packs = 1) {
+  function addSaleUnitLine(p: PickInput, suRaw: SaleUnit & { id: string }, packs = 1) {
     if (p.unit === "kg" || p.has_variants || p.is_serialized || isOpenPrice(p)) {
       toast({ title: `${p.name} no se vende por bulto`, variant: "error" });
       return;
     }
     const n = Math.max(1, Math.round(packs));
+    const su = packWithList(p.id, p.price, suRaw.units * n, suRaw);
     if (!branchStockGate(p.id, null, su.units * n)) return;
     const base = priceFor(p.id, null, p.price, su.units * n);
     const allowDiscount = discountsOn && !p.no_discount;

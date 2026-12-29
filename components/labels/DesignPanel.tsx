@@ -32,7 +32,7 @@ import { buildLabelDocument, type RenderContext } from "@/lib/labels/render";
 import type { LabelTemplate } from "@/modules/labels/hooks";
 import { LabelFrame, PX_PER_MM } from "./LabelFrame";
 
-const FIELD_ORDER: FieldKey[] = ["name", "variant", "brand", "price", "prevPrice", "unitPrice", "plu", "sku", "barcode", "qr", "date", "logo", "image"];
+const FIELD_ORDER: FieldKey[] = ["name", "variant", "brand", "price", "prevPrice", "unitPrice", "packPrice", "plu", "sku", "barcode", "qr", "date", "logo", "image"];
 const PRO_FEATURE = "etiquetas_pro";
 
 export function DesignPanel({

@@ -24,6 +24,8 @@ import {
 import { VAT_RATES } from "@/lib/purchases/invoices";
 import { suggestPurchaseQty } from "@/lib/purchases/suggest";
 import { CURRENCIES, CURRENCY_LABEL } from "@/lib/purchases/suppliers";
+import { packLabel, packToUnits, validPackQty } from "@/lib/purchases/packs";
+import { usePurchasePacks } from "@/modules/products/hooks";
 import { variantLabel, type Product, type ProductVariant } from "@/modules/products/api";
 import { useCurrentStoreId, useStores } from "@/modules/stock/hooks";
 import {
@@ -53,6 +55,8 @@ interface Line {
   unit_cost: string;
   discounts: string;
   tax_rate: number;
+  /** PLT-61: bulto de la línea (qty y costo son por bulto). null = por unidad. */
+  pack: { id: string; label: string; units: number } | null;
 }
 
 const numStr = (n: number) => String(n).replace(".", ",");
@@ -114,10 +118,14 @@ export function OrderWizardModal({
         sku: i.sku,
         supplier_sku: i.supplier_sku,
         unit: i.unit,
-        qty: numStr(i.qty_ordered),
-        unit_cost: numStr(i.unit_cost),
+        qty: numStr(i.sale_unit_id && i.sale_unit_qty != null ? i.sale_unit_qty : i.qty_ordered),
+        unit_cost: numStr(i.sale_unit_id && i.sale_unit_cost != null ? i.sale_unit_cost : i.unit_cost),
         discounts: formatDiscounts(i.discounts),
         tax_rate: i.tax_rate,
+        pack:
+          i.sale_unit_id && i.sale_unit_units
+            ? { id: i.sale_unit_id, label: (i.sale_unit_label ?? "").replace(/ x \d+$/, ""), units: i.sale_unit_units }
+            : null,
       })),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -180,6 +188,7 @@ export function OrderWizardModal({
           unit_cost: c.cost,
           discounts: "",
           tax_rate: p.tax_rate ?? 21,
+          pack: null,
         },
       ];
     });
@@ -201,6 +210,23 @@ export function OrderWizardModal({
 
   function patch(key: string, p: Partial<Line>) {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...p } : l)));
+  }
+
+  // PLT-61: comprar por bulto. Cambiar la unidad convierte cantidad y costo.
+  const { data: packsByProduct } = usePurchasePacks(open);
+  function setPack(l: Line, packId: string) {
+    const next = packId ? ((packsByProduct?.get(l.product_id) ?? []).find((u) => u.id === packId) ?? null) : null;
+    const qty = parseNum(l.qty);
+    const cost = parseNum(l.unit_cost);
+    const curUnits = l.pack?.units ?? 1;
+    const nextUnits = next?.units ?? 1;
+    const units = qty * curUnits;
+    const unitCost = cost / curUnits;
+    patch(l.key, {
+      pack: next ? { id: next.id, label: next.label, units: next.units } : null,
+      qty: numStr(next ? Math.max(1, Math.round(units / nextUnits)) : units),
+      unit_cost: l.unit_cost.trim() === "" ? "" : numStr(Math.round(unitCost * nextUnits * 10000) / 10000),
+    });
   }
 
   const suggested = useMemo(
@@ -242,13 +268,21 @@ export function OrderWizardModal({
   }));
   const gd = parseNum(globalDisc);
   const totals = orderTotals(
-    parsed.map((x) => ({ qty: x.qty, unit_cost: x.cost, discounts: x.disc, tax_rate: x.l.tax_rate })),
+    parsed.map((x) => ({
+      qty: x.qty,
+      unit_cost: x.cost,
+      discounts: x.disc,
+      tax_rate: x.l.tax_rate,
+      units_per: x.l.pack?.units ?? null,
+    })),
     gd,
   );
   const foreign = currency !== "ARS";
 
   const lineProblems =
-    parsed.some((x) => !(x.qty > 0) || x.cost < 0 || !validDiscounts(x.disc)) || !(gd >= 0 && gd < 100);
+    parsed.some(
+      (x) => !(x.qty > 0) || (x.l.pack != null && !validPackQty(x.qty)) || x.cost < 0 || !validDiscounts(x.disc),
+    ) || !(gd >= 0 && gd < 100);
   const datosOk = Boolean(supplierId && storeId) && (!foreign || parseNum(fx) > 0);
 
   async function save(send: boolean) {
@@ -273,6 +307,7 @@ export function OrderWizardModal({
           discounts: x.disc,
           tax_rate: x.l.tax_rate,
           supplier_sku: x.l.supplier_sku,
+          sale_unit_id: x.l.pack?.id ?? null,
         })),
       });
       if (send) await m.sendOrder.mutateAsync(id);
@@ -549,7 +584,7 @@ export function OrderWizardModal({
                     <tr>
                       <th className="px-3 py-2 text-left">Producto</th>
                       <th className="px-3 py-2 text-right">Cantidad</th>
-                      <th className="px-3 py-2 text-right">Costo unit.</th>
+                      <th className="px-3 py-2 text-right">Costo</th>
                       <th className="px-3 py-2 text-right">Desc. %</th>
                       <th className="px-3 py-2 text-right">IVA</th>
                       <th className="px-3 py-2 text-right">Neto</th>
@@ -572,14 +607,45 @@ export function OrderWizardModal({
                           <input
                             aria-label="Cantidad"
                             inputMode="decimal"
-                            className={cn(inputCls, "ml-auto h-9 w-20 text-right", !(qty > 0) && "border-danger")}
+                            className={cn(
+                              inputCls,
+                              "ml-auto h-9 w-20 text-right",
+                              (!(qty > 0) || (l.pack != null && !validPackQty(qty))) && "border-danger",
+                            )}
                             value={l.qty}
                             onChange={(e) => patch(l.key, { qty: e.target.value })}
                           />
+                          {(() => {
+                            const packs = packsByProduct?.get(l.product_id) ?? [];
+                            if (packs.length === 0 && !l.pack) return null;
+                            const opts = l.pack && !packs.some((u) => u.id === l.pack!.id) ? [l.pack, ...packs] : packs;
+                            return (
+                              <>
+                                <select
+                                  aria-label="Unidad de compra"
+                                  className="mt-1 h-8 w-full rounded-lg border border-input bg-background px-2 text-xs"
+                                  value={l.pack?.id ?? ""}
+                                  onChange={(e) => setPack(l, e.target.value)}
+                                >
+                                  <option value="">Unidad</option>
+                                  {opts.map((u) => (
+                                    <option key={u.id} value={u.id}>
+                                      {packLabel(u)}
+                                    </option>
+                                  ))}
+                                </select>
+                                {l.pack && qty > 0 && (
+                                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                    = {formatQty(packToUnits(qty, l.pack.units))} u
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="px-3 py-2 text-right">
                           <input
-                            aria-label="Costo unitario"
+                            aria-label={l.pack ? "Costo del bulto" : "Costo unitario"}
                             inputMode="decimal"
                             className={cn(inputCls, "ml-auto h-9 w-28 text-right")}
                             value={l.unit_cost}

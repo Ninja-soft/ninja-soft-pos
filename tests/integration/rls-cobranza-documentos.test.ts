@@ -212,7 +212,8 @@ rollback;`);
     expect(r.nd).toBe("debit_note:B:7:10000:true:true");
     expect(r.nc).toBe("credit_note:B:8:4000:true");
     expect(r.big).toBe("0");
-    expect(r.bigaudit).toBe("1");
+    // Una falla auditada por vuelta (corrió dos veces); el pendiente sigue para revisión.
+    expect(r.bigaudit).toBe("2");
     expect(r.cap).toBe("credit_note_exceeds_assoc|full_ok");
   });
 

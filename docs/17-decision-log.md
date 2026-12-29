@@ -9101,3 +9101,36 @@ La comparación de planes prometía `backup` (Enterprise) y `soporte_prioritario
 `select cron.unschedule('tenant-backup');` (la tabla, el bucket y las RPC pueden quedar). Para volver a marketing: restaurar las entradas en `featureGatingExceptions.ts` y el copy.
 ---
 
+
+## ADR-250: Documentos fiscales de la plataforma: modelo, RLS y RPC del worker (FIS-048)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207160000_fis048_platform_documents.sql` · **Base:** spec `docs/40-cobranza-saas.md` §6.4, §6.6, §7 y §16; ADR-072 (claim con lease y un comprobante en vuelo por serie), ADR-110/115 (`platform_issuer_profile`, letra), ADR-128 (`platform_fiscal_pending`), ADR-245 (FIS-053), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+H130 necesita el modelo fiscal de la plataforma antes del worker (FIS-049). `platform_issuer_profile` existe (homologación activa, producción inactiva, sin CUIT ni punto de venta). No existían `platform_documents`, sus líneas ni sus eventos; `platform_fiscal_pending` (ADR-128) acumula ND / NC `pending_h130`, y FIS-053 dejó `platform_auto_documents.document_id` sin FK esperando esta tabla.
+
+### Decisión
+
+1. **Modelo.** `platform_documents` (factura, NC, ND; letra A/B/C, `cbte_tipo`, PV, número, ambiente, concepto 2 con fechas de servicio y vencimiento, snapshot `receptor` / `issuer`, importes con IVA incluido, `charge_id`, `ledger_movement_ids`, `fiscal_pending_id`, `assoc_document_id`, CAE, intentos, `pdf_path`, `email_status`, `idempotency_key` única). Estados del spec: `draft | scheduled | pending | sending | approved | rejected | requires_action | cancelled`. `platform_document_lines` (copia congelada de las líneas del cargo) y `platform_document_events` (cada intento, sin Token ni Sign: se tachan en la RPC) son append-only. Nada se borra (`platform_mora_no_delete`).
+2. **Serie propia (§16.5).** Índice único del número por `(environment, pto_vta, cbte_tipo, cbte_nro)` y **un comprobante en vuelo por serie** como índice único parcial (`status = 'sending'`), además del chequeo del claim. El PV vive en `platform_issuer_profile.pto_vta`, lo carga sólo super_admin con `internal_set_platform_issuer_pos` (motivo y `audit_logs`), que rechaza un PV que use un negocio con la misma CUIT y el cambio con un comprobante en vuelo.
+3. **Guardas en el servidor (trigger, valen para `service_role`).** NC / ND con asociado del mismo negocio, que no sea una NC, y con la misma letra (§16.3); **tope Σ NC ≤ total + Σ ND vivas del asociado** (bloqueo del asociado con `for update` para serializar NC concurrentes; se mide al crear, al cambiar importe o asociado y al volver de un rechazo, no en cada cambio de estado para no trabar el claim); un aprobado no cambia sus datos fiscales (sólo PDF y email).
+4. **RLS.** Staff de **Cobranzas** (`platform_staff_billing_role()` en `cobranzas | admin | super_admin`, que ya exige `internal_scope()`) lee las tres tablas; soporte sin el permiso no. El dueño o la encargada (`is_tenant_manager`, igual que `platform_charges`) leen sólo los **aprobados** de su negocio y sus líneas; los eventos, nunca. Escritura: sólo `service_role` y las RPC definer. Sin `is_internal()`.
+5. **Encolado.** `platform_doc_enqueue_for_charge(charge, scheduled_for)` idempotente por `inv:{charge_id}` (5 llamadas = 1 documento), rechaza cargos anulados, de punitorios (van por ND), en cero o de negocios exentos. `platform_doc_consume_fiscal_pending(limit)` convierte `platform_fiscal_pending` en ND (asociada a la factura del cargo) y NC de condonación (asociada a la ND que facturó el punitorio), con la clave del pendiente como `idempotency_key`; si el asociado todavía no existe, espera; si el tope lo bloquea, queda en `audit_logs` y sigue con el resto. Al aprobarse, el pendiente pasa a `issued`.
+6. **Snapshot.** Al pasar a `pending` se congelan receptor (`_tenant_billing_profile_eff`), emisor activo, letra (la NC / ND toma la del asociado), tipo e IVA incluido (A y B: neto = total / 1,21 redondeado y el IVA es el resto; C: neto = total). Mientras no tenga número, el claim vuelve a congelar si la foto está incompleta o es de otro ambiente.
+7. **Worker (sólo `service_role`), espejo de ADR-072.** `platform_doc_claim(limit)` → `{environment, items: [{id, recovering}]}`: lease de 3 min, recuperación del `sending` vencido, NC / ND esperan al asociado aprobado, cancela lo que perdió su origen (cargo anulado, pendiente cancelado) y pasa a `requires_action` la factura sin condición del receptor o A sin CUIT verificado. `platform_doc_mark_sending` guarda el número antes de mandar. `platform_doc_apply_result` (`approved | rejected | retry | requires_action`, dead-letter a los 10 intentos) escribe el evento y `audit_logs`.
+8. **Emisión apagada hasta el checklist.** `_platform_issuer_checklist(env)` = §16.1 (emisor activo, CUIT, datos, PV dado de alta, certificado vigente con aviso a 30 días, servicios autorizados; en producción además 3 FC + 1 NC + 1 ND aprobadas en homologación y prueba de producción de los últimos 7 días). Las verificaciones contra ARCA las marca el worker con `platform_issuer_record_check`. El claim no devuelve nada (`skipped: issuer_not_ready`) si el emisor del ambiente activo no está completo; en producción exige el checklist entero. Hoy, sin CUIT, nada se emite.
+
+**Alternativas descartadas.** (a) Reemplazar `_platform_auto_invoice_checklist` (FIS-053) por el checklist completo: el corte fiscal ya está en el claim y cambiarlo rompía el criterio de FIS-053 sin ganancia; queda para cuando FIS-049 enlace los documentos programados. (b) Recibos y avisos de cobro (`receipt`, `payment_notice`) en la misma tabla: no están en el alcance y piden numeración X propia; se suman con su tarjeta.
+
+### Riesgos y seguimiento
+
+- FIS-049 tiene que enlazar `platform_auto_documents` → `platform_doc_enqueue_for_charge` (y completar `document_id`), armar el request con el snapshot y marcar las verificaciones con `platform_issuer_record_check`.
+- El tope cuenta las ND vivas (no sólo las aprobadas): una ND rechazada después de emitir la NC no la revierte. Se revisa con FIS-054 (NC / ND manuales con tope por nivel).
+- Las fechas de servicio de un cargo sin período toman el vencimiento; FIS-049 las ajusta según §16.2 (`on_payment` vs `on_charge`).
+- Staff `support` sin el permiso Cobranzas no ve comprobantes (la tarjeta lo pide así; §18.1 los mostraba a support).
+
+### Rollback
+
+Sin datos en prod no hay nada que revertir en caliente: el claim no emite sin CUIT. Para sacar todo: `drop trigger platform_documents_guard on platform_documents;`, las funciones nuevas, las FK `platform_auto_documents_document_fk` y `platform_fiscal_pending_document_fk` y las tres tablas; las columnas nuevas de `platform_issuer_profile` pueden quedar.
+---

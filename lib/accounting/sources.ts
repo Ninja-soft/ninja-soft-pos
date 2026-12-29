@@ -159,3 +159,14 @@ export function accErrorMessage(e: unknown): string {
   for (const [re, text] of map) if (re.test(msg)) return text;
   return msg || "No se pudo completar la operación.";
 }
+
+/**
+ * H172: qué movimientos de cuenta corriente tienen asiento propio
+ * (`cc_movement`). Espeja el trigger acc_cam_ins: cobros, punitorios,
+ * condonaciones, ajustes y cargos que no vienen de una venta (la venta
+ * ya tiene el suyo).
+ */
+const CC_POSTED_KINDS = new Set(["payment", "interest", "interest_waiver", "adjust_debit", "adjust_credit"]);
+export function ccMovementHasEntry(kind: string, saleId: string | null | undefined): boolean {
+  return CC_POSTED_KINDS.has(kind) || (kind === "charge" && !saleId);
+}

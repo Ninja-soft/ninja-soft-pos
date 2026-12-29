@@ -19,6 +19,7 @@ import { ProductThumb } from "@/components/products/ProductThumb";
 import { PaymentLogo } from "@/components/sales/SalePaymentLogo";
 import { FiscalStatus } from "@/components/arca/FiscalStatus";
 import { SaleDeliveries } from "@/components/sales/SaleDeliveries";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { useSaleDetail } from "@/modules/sales/hooks";
 import { useSaleDetailExtras, useSalesExtras } from "@/modules/sales/listExtras";
 import { useSalePaymentIntents } from "@/modules/sales/providerData";
@@ -182,6 +183,13 @@ export function SaleDetailModal(props: Props) {
         <p className="mt-0.5 text-sm text-muted-foreground">
           {absoluteDateTime(sale.created_at)} · {relativeTime(sale.created_at)}
         </p>
+        {/* H172: el asiento de la venta y el de cada devolución (se ocultan sin contabilidad). */}
+        <div className="no-print -ml-2 flex flex-wrap">
+          <ViewEntryButton sourceType="sale" sourceId={sale.id} />
+          {(detailQ.data?.returns ?? []).map((r) => (
+            <ViewEntryButton key={r.id} sourceType="sale_return" sourceId={r.id} label={`Asiento de la devolución #${r.number}`} />
+          ))}
+        </div>
       </div>
     </div>
   ) : undefined;

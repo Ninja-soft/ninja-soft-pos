@@ -29,6 +29,8 @@ import { exportXlsx } from "@/lib/utils/xlsx";
 import { downloadCustomerStatement, movementConcept as concept, statementRows } from "@/components/account/statementExport";
 import { todayIso } from "@/lib/account/terms";
 import { interestConcept } from "@/lib/account/interest";
+import { ccMovementHasEntry } from "@/lib/accounting/sources";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { parseOverride, type AccountConfig } from "@/lib/account/config";
 import { useFeature } from "@/modules/saas/gating";
 import { useMyTenant } from "@/modules/tenants/hooks";
@@ -325,9 +327,17 @@ export default function CustomerAccountPage() {
                               </div>
                             </div>
                           </div>
-                          {canManage && !x.voided_at && (
-                            <div className="mt-1 flex gap-3">
-                              {x.kind === "payment" && (
+                          {canManage && (!x.voided_at || ccMovementHasEntry(x.kind, x.sale_id)) && (
+                            <div className="mt-1 flex items-center gap-3">
+                              {/* H172: el asiento del recibo, ajuste o punitorio (sin contabilidad no se ve). */}
+                              {ccMovementHasEntry(x.kind, x.sale_id) && (
+                                <ViewEntryButton
+                                  sourceType="cc_movement"
+                                  sourceId={x.id}
+                                  className="h-auto px-0 py-0 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground"
+                                />
+                              )}
+                              {x.kind === "payment" && !x.voided_at && (
                                 <button
                                   className="text-xs font-medium text-muted-foreground hover:text-danger"
                                   onClick={() =>
@@ -342,7 +352,7 @@ export default function CustomerAccountPage() {
                                   Anular cobro
                                 </button>
                               )}
-                              {x.kind === "interest" && open && punitorios && (
+                              {x.kind === "interest" && !x.voided_at && open && punitorios && (
                                 <button
                                   className="text-xs font-medium text-muted-foreground hover:text-foreground"
                                   onClick={() => setAction({ type: "waive", movementId: x.id, open: Number(open.open) })}

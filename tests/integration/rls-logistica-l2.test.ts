@@ -521,7 +521,7 @@ describe.skipIf(!enabled)("PLT-60 · H171: cobro contra entrega y rendición (RL
     const read = await rpc(cod.driver2, "route_collections", { p_route: cod.route });
     const who = await rpc(cod.driver2, "is_driver_member");
     expect(who.data, "driver2 es Repartidor").toBe(true);
-    expect(read.error?.message, JSON.stringify(read.data)).toMatch(/forbidden_capability/);
+    expect(read.error?.message ?? JSON.stringify(read.data)).toMatch(/forbidden_capability/);
     const foreign = await rpc(cod.stranger, "route_stop_collect", { p_event_id: uuid(), p_stop: cod.stopAna, p_amount: 100, p_method: "cash" });
     expect(foreign.error?.message).toMatch(/stop_not_found/);
     const foreignRead = await rpc(cod.stranger, "route_collections", { p_route: cod.route });

@@ -296,9 +296,10 @@ begin
     raise exception 'route_not_found';
   end if;
   -- Un Repartidor sólo ve las hojas propias (aunque su rol base vea logística).
-  if not (((v_r.driver_user_id = auth.uid() or v_r.helper_user_id = auth.uid())
-           and member_has_capability(v_tenant, 'logistics.deliver'))
-          or (member_has_capability(v_tenant, 'logistics.view') and not is_driver_member())) then
+  -- coalesce: sin acompañante la comparación da null y el if no cortaría.
+  if not coalesce(((v_r.driver_user_id = auth.uid() or v_r.helper_user_id = auth.uid())
+                   and member_has_capability(v_tenant, 'logistics.deliver'))
+                  or (member_has_capability(v_tenant, 'logistics.view') and not is_driver_member()), false) then
     raise exception 'forbidden_capability' using errcode = '42501', detail = 'capability:logistics.view';
   end if;
   with st as (

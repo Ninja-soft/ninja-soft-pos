@@ -55,6 +55,7 @@ export const ORIGIN_LABEL: Record<string, string> = {
   sale: "Venta",
   return: "Devolución",
   void: "Anulación",
+  financial_credit: "NC por importe",
 };
 
 // ---------------------------------------------------------------------------

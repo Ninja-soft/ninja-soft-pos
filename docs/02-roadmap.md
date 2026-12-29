@@ -1683,7 +1683,7 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 S** Tope de la NC de compra contra la factura asociada; número inicial de certificado de retención por régimen; envío masivo de OP y OC por mail.
   - [ ] *Criterio:* se importan los comprobantes recibidos de un mes desde ARCA y el Libro IVA Compras cuadra con el portal.
 - [ ] **H168 · Comprobantes de venta B2B.** · *OPTIONAL `entregas_remitos`, `presupuestos`, `cuenta_corriente` (existen).* Enriquece H32, H41 y H107.
-  - [ ] **P1 M** Nota de crédito financiera: importe libre o % de la factura, con o sin comprobante asociado, sin tocar stock, con permiso.
+  - [x] **P1 M** Nota de crédito financiera: importe libre o % de la factura, con o sin comprobante asociado, sin tocar stock, con permiso. *(PLT-53, 2026-12-29: tabla `financial_credit_notes` y RPC `financial_credit_note_create` con capacidad `sales.credit_note`, PIN opcional, tope por saldo de la factura, crédito en cuenta corriente, IVA prorrateado, NC en la cola con `CbtesAsoc` (o `PeriodoAsoc` sin factura) y asiento; ADR-254. Migración `20270207270000_plt53_nc_financiera`; tests `plt53Migration`, `plt53NcFinanciera`, `rls-plt53-nc-financiera`. Falta validar en homologación: PLT-54.)*
   - [ ] **P2 L** Circuito "remito primero": remito sin venta que baja el stock y queda pendiente de facturar; factura de uno o varios remitos; factura resumen de varios tickets.
   - [ ] **P2 L** Facturación periódica (abonos) por lote con vista previa y protección contra la doble facturación.
   - [ ] **P2 M** Venta bajo pedido que arma la OC al proveedor; presupuesto que convierte en partes y combina varios; rentabilidad y simulación de cuotas en el presupuesto.
@@ -1924,9 +1924,9 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
-| **F24** | 40/135 | 11 | 84 | 30% | 34% |
+| **F24** | 41/135 | 11 | 83 | 30% | 34% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 737/1350 | 320 | 293 | 55% | 66% |
+| **Total** | 738/1350 | 320 | 292 | 55% | 67% |
 <!-- roadmap-progress:end -->
 
 ---

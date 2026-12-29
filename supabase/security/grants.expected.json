@@ -904,6 +904,20 @@
       "sig": "_expedition_settings(p_tenant uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_fcn_result(p_note uuid, p_duplicate boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_fcn_tax_lines(p_tenant uuid, p_sale uuid, p_amount numeric, p_letter text)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -4569,6 +4583,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "arca_enqueue_financial_credit(p_note uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "arca_enqueue_return(p_return_id uuid)"
     },
     {
@@ -6278,6 +6299,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "finalize_catalog_purchase(p_intent_id uuid, p_payment_id text, p_price numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "financial_credit_note_create(p_customer uuid, p_sale uuid, p_amount numeric, p_pct numeric, p_reason text, p_idempotency_key text, p_store uuid)"
     },
     {
       "anon": false,
@@ -14130,6 +14158,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sale_returns_credit_cap()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_sale_returns_supervisor()"
     },
@@ -14146,6 +14181,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_sales_account_void()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_block_void_with_credit_notes()"
     },
     {
       "anon": false,
@@ -15950,6 +15992,15 @@
       "kind": "r",
       "name": "features",
       "policies": 3,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "financial_credit_notes",
+      "policies": 1,
       "rls": true
     },
     {

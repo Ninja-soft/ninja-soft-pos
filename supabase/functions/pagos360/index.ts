@@ -29,6 +29,12 @@
 // =============================================================================
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { loadPagos360, syncPagos360Intent } from "../_shared/pagos360_server.ts";
+import {
+  type Pagos360PaymentRequest,
+  buildPaymentRequest,
+  firstDueDateAr,
+  pickCheckoutUrl,
+} from "../_shared/pagos360.ts";
 import { edgeTimer } from "../_shared/timing.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope } from "../_shared/paymentSecrets.ts";
 
@@ -38,20 +44,6 @@ const cors = {
     "authorization, x-client-info, apikey, content-type, x-ninja-scope",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-
-// Fecha DD-MM-YYYY en hora argentina (primer vencimiento del link). Mañana:
-// evita el borde de medianoche AR vs UTC para un cobro de mostrador.
-function firstDueDateAr(): string {
-  const now = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  const ar = new Intl.DateTimeFormat("es-AR", {
-    timeZone: "America/Argentina/Buenos_Aires",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  }).formatToParts(now);
-  const get = (t: string) => ar.find((p) => p.type === t)?.value ?? "";
-  return `${get("day")}-${get("month")}-${get("year")}`;
-}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -120,15 +112,9 @@ Deno.serve(async (req: Request) => {
       fetch(`${conn.base}/payment-request`, {
         method: "POST",
         headers: conn.headers,
-        body: JSON.stringify({
-          payment_request: {
-            description: title,
-            first_due_date: firstDueDateAr(),
-            first_total: Math.round(amount * 100) / 100,
-            payer_name: "Consumidor final",
-            external_reference: intentId,
-          },
-        }),
+        body: JSON.stringify(
+          buildPaymentRequest({ intentId, amount, title, firstDueDate: firstDueDateAr() }),
+        ),
       }).catch(() => null),
     ]);
     timer.mark("provider");
@@ -145,12 +131,8 @@ Deno.serve(async (req: Request) => {
       timer.log({ action, error: "pagos360_error" });
       return json({ error: "pagos360_error", detail: detail.slice(0, 300) }, 502);
     }
-    const pr = (await r.json()) as {
-      id: number | string;
-      checkout_url?: string;
-      form_url?: string;
-    };
-    const initPoint = pr.checkout_url || pr.form_url || "";
+    const pr = (await r.json()) as Pagos360PaymentRequest;
+    const initPoint = pickCheckoutUrl(pr);
     if (!initPoint) {
       await admin
         .from("mp_payment_intents")

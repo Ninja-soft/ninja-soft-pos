@@ -8,6 +8,7 @@
 // =============================================================================
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { loadProviderSecret } from "./paymentSecrets.ts";
+import { type Pagos360PaymentRequest, decidePagos360, pagos360Base } from "./pagos360.ts";
 
 // deno-lint-ignore no-explicit-any
 type Admin = SupabaseClient<any, "public", any>;
@@ -41,7 +42,7 @@ export async function loadPagos360(
   const apiKey = ((loaded?.secrets ?? {}) as { api_key?: string }).api_key;
   if (!apiKey) return null;
   return {
-    base: methodRow?.sandbox ? "https://api.sandbox.pagos360.com": "https://api.pagos360.com",
+    base: pagos360Base(methodRow?.sandbox),
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     scopeStoreId: loaded?.scopeStoreId ?? null,
   };
@@ -76,25 +77,29 @@ export async function syncPagos360Intent(
 
   const r = await fetch(`${conn.base}/payment-request/${row.preference_id}`, { headers: conn.headers });
   if (!r.ok) return { ok: false, error: "pagos360_error", detail: (await r.text()).slice(0, 300) };
-  const pr = (await r.json()) as { state?: string; first_total?: number };
-  const state = String(pr.state ?? "").toLowerCase();
+  const pr = (await r.json()) as Pagos360PaymentRequest;
+  // Decisión pura (PAY-04): paid + monto exacto → approved; paid con otro monto
+  // → rejected; expired/canceled/reverted → cancelled; resto → pending.
+  const d = decidePagos360({
+    state: pr.state,
+    amount: pr.first_total,
+    expected: row.amount,
+    external_reference: pr.external_reference,
+    intentId: row.id,
+  });
+  const state = d.state;
 
-  if (state === "paid") {
-    const amountOk = Math.abs(Number(pr.first_total ?? 0) - Number(row.amount)) < 0.01;
-    if (amountOk) {
-      await admin
-        .from("mp_payment_intents")
-        .update({ status: "approved", mp_payment_id: String(row.preference_id) })
-        .eq("id", row.id)
-        .eq("status", "pending");
-      return { ok: true, status: "approved", mp_payment_id: String(row.preference_id) };
-    }
-    await admin.from("mp_payment_intents").update({ status: "rejected" }).eq("id", row.id).eq("status", "pending");
-    return { ok: true, status: "rejected", mp_payment_id: null };
+  if (d.status === "approved") {
+    await admin
+      .from("mp_payment_intents")
+      .update({ status: "approved", mp_payment_id: String(row.preference_id) })
+      .eq("id", row.id)
+      .eq("status", "pending");
+    return { ok: true, status: "approved", mp_payment_id: String(row.preference_id) };
   }
-  if (["expired", "canceled", "cancelled", "reverted"].includes(state)) {
-    await admin.from("mp_payment_intents").update({ status: "cancelled" }).eq("id", row.id).eq("status", "pending");
-    return { ok: true, status: "cancelled", mp_payment_id: null };
+  if (d.status === "rejected" || d.status === "cancelled") {
+    await admin.from("mp_payment_intents").update({ status: d.status }).eq("id", row.id).eq("status", "pending");
+    return { ok: true, status: d.status, mp_payment_id: null };
   }
   return { ok: true, status: "pending", mp_payment_id: null, state };
 }

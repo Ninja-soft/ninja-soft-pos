@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.11",
+    "date": "2026-12-29",
+    "time": "12:30",
+    "title": "Backups diarios, soporte prioritario y sellado de secretos",
+    "changes": [
+      "Backups diarios de los datos del negocio, descargables desde Configuración (plan Enterprise)",
+      "Soporte prioritario por WhatsApp desde Configuración (plan Business y superiores)",
+      "Refuerzo de seguridad: las claves de integraciones guardadas se cifran"
+    ]
+  },
+  {
     "version": "0.2.10",
     "date": "2026-12-29",
     "time": "10:36",

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.11] - 2026-12-29
+
 ### Added
 
 - **Backups diarios y soporte prioritario por WhatsApp (SEC-48 · ADR-249).** `backup` y `soporte_prioritario` dejan de ser promesas de marketing. Backup: el cron `tenant-backup` (04:09 a 05:59 ART, cada 10 min) llama a la Edge `tenant_backup_run`, que arma para cada negocio con la feature un ZIP con CSV de productos, stock, sucursales, clientes, proveedores y ventas de los últimos 90 días en el bucket privado `tenant-backups`, con retención de 7 días. Configuración › Backups los lista (`tenant_backups_list`) y los baja con una URL firmada de 60 s (Edge `tenant_backup_download`, auditada). Soporte: Configuración › Soporte muestra el WhatsApp con respuesta en menos de 4 h hábiles a los negocios con la feature (`tenant_priority_support`); el número se carga en `/internal/planes` (vacío por defecto: "Próximamente disponible"). Migración `20270206113000_sec48_backup_soporte.sql`; desplegar las dos Edges.

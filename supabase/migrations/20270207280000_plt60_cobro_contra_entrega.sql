@@ -92,6 +92,11 @@ begin
   select coalesce(sum(od.open_amount), 0) into v_open
     from account_open_debits(new.tenant_id, v_cust) od
    where od.sale_id = v_sale;
+  -- Lo cobrado y sin rendir al cliente (en cualquier hoja) todavía no bajó su
+  -- deuda: no se vuelve a pedir.
+  v_open := v_open - coalesce((select sum(c.amount) from route_stop_collections c
+                                where c.tenant_id = new.tenant_id and c.customer_id = v_cust
+                                  and c.status = 'a_rendir'), 0);
   -- Lo que ya está a cobrar en otra parada abierta de la misma venta (partes).
   select coalesce(sum(x.cod_amount), 0) into v_taken
     from route_stop_dispatches x
@@ -161,7 +166,7 @@ set search_path = public, pg_temp
 as $$
   select greatest(0, round(
            coalesce((select sum(x.cod_amount) from route_stop_dispatches x
-                      where x.stop_id = p_stop and x.outcome in ('pendiente', 'entregado')), 0)
+                      where x.stop_id = p_stop and x.outcome in ('pendiente', 'entregado', 'parcial')), 0)
          - coalesce((select sum(c.amount) from route_stop_collections c where c.stop_id = p_stop), 0), 2));
 $$;
 revoke all on function _route_stop_cod_pending(uuid) from public, anon, authenticated;
@@ -232,7 +237,20 @@ begin
   if v_stop.customer_id is null then
     raise exception 'nothing_to_collect';
   end if;
+  -- Cobros del mismo cliente en otras hojas van en fila (tope compartido).
+  perform pg_advisory_xact_lock(hashtext('route_cod_customer:' || v_stop.customer_id::text));
   v_pending := _route_stop_cod_pending(v_stop.id);
+  -- Tope: la deuda abierta hoy de las ventas de la parada menos lo cobrado y
+  -- sin rendir al cliente (pagó en el mostrador, se anuló el cargo o ya se
+  -- cobró en otra hoja).
+  v_pending := least(v_pending, greatest(0, round(
+      coalesce((select sum(od.open_amount)
+                  from account_open_debits(v_tenant, v_stop.customer_id) od
+                 where od.sale_id in (select d.sale_id from route_stop_dispatches x
+                                       join dispatches d on d.id = x.dispatch_id
+                                      where x.stop_id = v_stop.id and x.outcome in ('pendiente', 'entregado', 'parcial'))), 0)
+    - coalesce((select sum(c.amount) from route_stop_collections c
+                 where c.tenant_id = v_tenant and c.customer_id = v_stop.customer_id and c.status = 'a_rendir'), 0), 2)));
   if v_pending <= 0 then
     raise exception 'nothing_to_collect';
   end if;
@@ -283,7 +301,7 @@ begin
   with st as (
     select s.id, s.seq,
            coalesce((select sum(x.cod_amount) from route_stop_dispatches x
-                      where x.stop_id = s.id and x.outcome in ('pendiente', 'entregado')), 0) as due,
+                      where x.stop_id = s.id and x.outcome in ('pendiente', 'entregado', 'parcial')), 0) as due,
            coalesce((select sum(c.amount) from route_stop_collections c where c.stop_id = s.id), 0) as collected
       from route_stops s
      where s.route_id = v_r.id and s.deleted_at is null
@@ -398,7 +416,8 @@ begin
     end if;
     select ta.id, ta.name into v_dest, v_dest_nm from treasury_accounts ta
      where ta.id = p_account and ta.tenant_id = v_r.tenant_id and ta.deleted_at is null and ta.is_active
-       and ta.kind in ('cash', 'bank') and ta.currency = 'ARS' and ta.opening_date <= acc_ar_date(now());
+       and ta.kind in ('cash', 'bank') and ta.currency = 'ARS' and ta.opening_date <= acc_ar_date(now())
+       and (ta.holder_user_id is null or ta.holder_user_id = v_r.driver_user_id);
     if v_dest is null then
       raise exception 'treasury_account_not_found';
     end if;

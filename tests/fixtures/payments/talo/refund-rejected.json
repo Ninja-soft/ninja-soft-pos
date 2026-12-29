@@ -1,0 +1,14 @@
+{
+  "_source": "doc oficial Talo (https://docs.talo.com.ar/transfers/refunds); inferido: classifyRefundResponse (supabase/functions/_shared/talo.ts); datos sintéticos, sin datos personales",
+  "description": "POST /refunds 400: rechazo definitivo con el mensaje de Talo.",
+  "kind": "talo.refund_response",
+  "httpStatus": 400,
+  "payload": {
+    "message": "refund amount exceeds paid amount"
+  },
+  "expect": {
+    "refund": "failed",
+    "code": "refund amount exceeds paid amount",
+    "ref": null
+  }
+}

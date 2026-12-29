@@ -1,0 +1,40 @@
+{
+  "_source": "doc oficial Talo Payments API (https://docs.talo.com.ar/transfers/payments-api, GET /payments/{id}, ver docs/48-talo.md); inferido: campos que lee decideIntentUpdate (supabase/functions/_shared/talo.ts); datos sintéticos, sin datos personales",
+  "description": "El pago trae otro intent como external_id: se ignora.",
+  "kind": "talo.payment",
+  "case": "foreign_reference",
+  "intent": {
+    "id": "7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+    "amount": 25000,
+    "paymentId": "VAR-a1b2c3d4-7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e"
+  },
+  "payload": {
+    "data": {
+      "id": "VAR-a1b2c3d4-7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+      "external_id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+      "payment_status": "SUCCESS",
+      "price": {
+        "amount": 25000,
+        "currency": "ARS"
+      },
+      "quotes": [
+        {
+          "address": "0000003100012345678901",
+          "alias": "ninja.cobro.talo"
+        }
+      ],
+      "payment_url": "https://app.talo.com.ar/pay/sintetico",
+      "expiration_timestamp": "2027-01-03T10:00:00Z",
+      "transaction_fields": {
+        "total_paid": {
+          "amount": 25000
+        }
+      }
+    }
+  },
+  "expect": {
+    "status": "pending",
+    "amountCents": 2500000,
+    "reason": "reference_mismatch"
+  }
+}

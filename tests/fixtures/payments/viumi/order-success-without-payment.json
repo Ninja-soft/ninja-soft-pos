@@ -1,0 +1,41 @@
+{
+  "_source": "doc oficial Viumi Checkout API v2 (https://developers.viumi.com.ar, GET /api/v2/orders/{uuid}, ver docs/47-viumi.md); inferido: campos que lee decideIntentUpdate (supabase/functions/_shared/viumi.ts); datos sintéticos, sin datos personales",
+  "description": "Orden SUCCESS sin pago aprobado a la vista: no se acredita a ciegas.",
+  "kind": "viumi.order",
+  "intent": {
+    "id": "7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+    "amount": 1234.56,
+    "orderUuid": "4b6d8f0a-2c4e-4a6b-9c8d-0e2f4a6b8c0d"
+  },
+  "payload": {
+    "data": {
+      "type": "Order",
+      "id": "4b6d8f0a-2c4e-4a6b-9c8d-0e2f4a6b8c0d",
+      "attributes": {
+        "uuid": "4b6d8f0a-2c4e-4a6b-9c8d-0e2f4a6b8c0d",
+        "orderNumber": 4021,
+        "status": "SUCCESS",
+        "hasPendingPayment": false,
+        "price": {
+          "amount": 123456,
+          "currency": "032"
+        },
+        "items": [
+          {
+            "id": "7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+            "name": "Venta",
+            "quantity": 1,
+            "unitPrice": {
+              "currency": "032",
+              "amount": "123456"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": "pending",
+    "amountCents": 123456
+  }
+}

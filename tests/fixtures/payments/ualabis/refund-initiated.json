@@ -1,0 +1,13 @@
+{
+  "_source": "doc oficial Ualá Bis (https://developers.ualabis.com.ar/v2/refunds/create y /v2/refunds/create/webhook); inferido: classifyRefundResponse / refundStateFromOrder (supabase/functions/_shared/ualabis.ts); datos sintéticos, sin datos personales",
+  "description": "POST /refund aceptado: INITIATED queda esperando el webhook de devolución.",
+  "kind": "ualabis.refund_response",
+  "httpStatus": 200,
+  "payload": {
+    "status": "INITIATED"
+  },
+  "expect": {
+    "refund": "initiated",
+    "code": null
+  }
+}

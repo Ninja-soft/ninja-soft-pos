@@ -1,6 +1,8 @@
 // @vitest-environment node
 // PAY-05: test de contrato por proveedor (MP, Mobbex, Payway, Getnet) en forma
-// de tabla. PAY-06 suma Nave (QR y Point), GO Cuotas, Directo y Clover. Cada fixture de tests/fixtures/payments/<proveedor>/<caso>.json
+// de tabla. PAY-06 suma Nave (QR y Point), GO Cuotas, Directo y Clover; PAY-07,
+// Ualá Bis, Viumi, Talo, dLocal Go y el cupón de MP (Rapipago / Pago Fácil),
+// con sus devoluciones y la firma de dLocal. Cada fixture de tests/fixtures/payments/<proveedor>/<caso>.json
 // pasa por el parse*/decide* real de supabase/functions/_shared y se compara
 // con el estado esperado del intent y el monto leído en centavos.
 // Sin red ni base: sólo lógica pura.
@@ -61,6 +63,33 @@ import {
   decidePagos360,
 } from "@/supabase/functions/_shared/pagos360";
 import {
+  classifyRefundResponse as ualaRefundResponse,
+  decideIntentUpdate as decideUala,
+  parseWebhook as parseUalaWebhook,
+  refundStateFromOrder as ualaRefundFromOrder,
+} from "@/supabase/functions/_shared/ualabis";
+import {
+  decideIntentUpdate as decideViumi,
+  orderAttributes as viumiOrderAttributes,
+  orderTotalCents as viumiOrderTotalCents,
+  parseWebhook as parseViumiWebhook,
+} from "@/supabase/functions/_shared/viumi";
+import {
+  classifyRefundResponse as taloRefundResponse,
+  decideIntentUpdate as decideTalo,
+  parseWebhook as parseTaloWebhook,
+  unwrap as taloUnwrap,
+} from "@/supabase/functions/_shared/talo";
+import {
+  type DlocalCreds,
+  classifyRefundResponse as dlocalRefundResponse,
+  decideIntentUpdate as decideDlocal,
+  expectedSignature as dlocalExpectedSignature,
+  parseNotification as parseDlocalNotification,
+  verifySignature as verifyDlocalSignature,
+} from "@/supabase/functions/_shared/dlocalgo";
+import { parseVoucher } from "@/supabase/functions/_shared/mpCupon";
+import {
   type ContractStatus,
   type LoadedFixture,
   type PaymentFixture,
@@ -74,7 +103,16 @@ type Outcome = {
   status: ContractStatus;
   amountCents: number | null;
   reason?: string;
+  /** Talo: recibido, faltante y excedente (pesos). */
+  paid?: number | null;
+  missing?: number;
+  overpaid?: number;
   /** Id que el flujo re-consulta después (Nave: pago aprobado de la request). */
+  ref?: string | null;
+};
+type Refund = {
+  refund: NonNullable<PaymentFixture["expect"]["refund"]> | null;
+  code?: string | null;
   ref?: string | null;
 };
 type Notice = {
@@ -94,6 +132,28 @@ const pesosToCents = (v: unknown): number | null => {
 const intentOf = (fx: PaymentFixture) => {
   if (!fx.intent) throw new Error(`fixture ${fx.kind} sin intent`);
   return fx.intent;
+};
+const need = (v: string | undefined, what: string, fx: PaymentFixture) => {
+  if (!v) throw new Error(`fixture ${fx.kind} sin ${what}`);
+  return v;
+};
+
+// MP: misma decisión para la order de un QR / Point que para la de un cupón.
+const mpOrderOutcome = (fx: PaymentFixture): Outcome => {
+  const intent = intentOf(fx);
+  const order = fx.payload as MpOrder;
+  const r = resolveOrder(order, {
+    intentId: intent.id,
+    expectedAmount: intent.amount,
+  });
+  const paid = order.transactions?.payments?.find(
+    (p) => String(p.status ?? "").toLowerCase() === "processed",
+  );
+  return {
+    status: r.status,
+    amountCents: pesosToCents(paid?.amount),
+    reason: r.reason ?? undefined,
+  };
 };
 
 const mobbexOutcome = (
@@ -116,22 +176,7 @@ const mobbexOutcome = (
 
 // Decisión de cada tipo de fixture con la función real del módulo _shared.
 const DECIDE: Record<string, (fx: PaymentFixture) => Outcome> = {
-  "mp.order": (fx) => {
-    const intent = intentOf(fx);
-    const order = fx.payload as MpOrder;
-    const r = resolveOrder(order, {
-      intentId: intent.id,
-      expectedAmount: intent.amount,
-    });
-    const paid = order.transactions?.payments?.find(
-      (p) => String(p.status ?? "").toLowerCase() === "processed",
-    );
-    return {
-      status: r.status,
-      amountCents: pesosToCents(paid?.amount),
-      reason: r.reason ?? undefined,
-    };
-  },
+  "mp.order": mpOrderOutcome,
   // Espejo de handleMpWebhook (topic payment) sobre el pago re-leído.
   "mp.payment": (fx) => {
     const intent = intentOf(fx);
@@ -307,6 +352,86 @@ const DECIDE: Record<string, (fx: PaymentFixture) => Outcome> = {
       reason: d.reason,
     };
   },
+  // PAY-07 · Ualá Bis: la orden re-consultada (el monto viene en PESOS).
+  "ualabis.order": (fx) => {
+    const intent = intentOf(fx);
+    const d = decideUala(fx.payload, {
+      amount: intent.amount,
+      intentId: intent.id,
+      orderUuid: need(intent.orderUuid, "orderUuid", fx),
+    });
+    return {
+      status: d.status,
+      amountCents: pesosToCents(obj(fx.payload).amount),
+      reason: d.reason,
+    };
+  },
+  // Viumi: sin referencia externa; cuenta sólo la orden guardada en el intent.
+  "viumi.order": (fx) => {
+    const intent = intentOf(fx);
+    const d = decideViumi(fx.payload, {
+      amount: intent.amount,
+      orderUuid: need(intent.orderUuid, "orderUuid", fx),
+    });
+    const attrs = viumiOrderAttributes(fx.payload)?.attrs ?? {};
+    return {
+      status: d.status,
+      amountCents: viumiOrderTotalCents(attrs),
+      reason: d.reason,
+    };
+  },
+  // Talo: amountCents = el precio del pago, que es lo que se acredita (también
+  // en un OVERPAID: la diferencia queda aparte, para devolver).
+  "talo.payment": (fx) => {
+    const intent = intentOf(fx);
+    const d = decideTalo(fx.payload, {
+      amount: intent.amount,
+      intentId: intent.id,
+      paymentId: need(intent.paymentId, "paymentId", fx),
+    });
+    return {
+      status: d.status,
+      amountCents: pesosToCents(obj(taloUnwrap(fx.payload)?.price).amount),
+      reason: d.reason,
+      paid: d.paid,
+      missing: d.missing,
+      overpaid: d.overpaid,
+    };
+  },
+  "dlocalgo.payment": (fx) => {
+    const intent = intentOf(fx);
+    const d = decideDlocal(fx.payload, {
+      amount: intent.amount,
+      intentId: intent.id,
+      paymentId: need(intent.paymentId, "paymentId", fx),
+    });
+    return {
+      status: d.status,
+      amountCents: pesosToCents(obj(fx.payload).amount),
+      reason: d.reason,
+    };
+  },
+  // Cupón Rapipago / Pago Fácil: es una order online de MP (ADR-180).
+  "mp_cupon.order": mpOrderOutcome,
+};
+
+// PAY-07: devoluciones (respuesta del POST y estado re-consultado).
+const REFUND: Record<string, (fx: PaymentFixture) => Refund> = {
+  "ualabis.refund_response": (fx) => {
+    const r = ualaRefundResponse(fx.httpStatus ?? 200, fx.payload);
+    return { refund: r.state, code: r.code };
+  },
+  "ualabis.refund_order": (fx) => ({
+    refund: ualaRefundFromOrder(fx.payload, fx.refundHint ?? null),
+  }),
+  "talo.refund_response": (fx) => {
+    const r = taloRefundResponse(fx.httpStatus ?? 200, fx.payload);
+    return { refund: r.state, code: r.code, ref: r.ref };
+  },
+  "dlocalgo.refund_response": (fx) => {
+    const r = dlocalRefundResponse(fx.httpStatus ?? 200, fx.payload);
+    return { refund: r.state, code: r.code, ref: r.ref };
+  },
 };
 
 // Avisos de webhook: sólo dan la pista (id a re-consultar), nunca el estado.
@@ -360,20 +485,72 @@ const NOTICE: Record<string, (fx: PaymentFixture) => Notice> = {
       hint: { merchantId: m?.merchantId ?? null },
     };
   },
+  "ualabis.webhook": (fx) => {
+    const w = parseUalaWebhook(fx.payload);
+    return w
+      ? {
+          ref: w.uuid,
+          hint: { externalReference: w.externalReference, status: w.status },
+        }
+      : { ref: null };
+  },
+  "viumi.webhook": (fx) => {
+    const w = parseViumiWebhook(fx.payload);
+    return w
+      ? {
+          ref: w.uuid,
+          hint: { status: w.status, paymentStatus: w.paymentStatus },
+        }
+      : { ref: null };
+  },
+  "talo.webhook": (fx) => {
+    const w = parseTaloWebhook(fx.payload);
+    return w
+      ? { ref: w.paymentId, hint: { externalId: w.externalId } }
+      : { ref: null };
+  },
+  // La firma se verifica aparte (async): acá sólo la pista del cuerpo.
+  "dlocalgo.notification": (fx) => {
+    const n = parseDlocalNotification(fx.payload);
+    return { ref: n.paymentId, hint: { refundId: n.refundId } };
+  },
+  // El cupón listo para mostrar: ref = ticket_url oficial de MP.
+  "mp_cupon.voucher": (fx) => {
+    const v = parseVoucher(fx.payload, new Date("2026-12-29T10:00:00Z"));
+    return v
+      ? {
+          ref: v.ticket_url,
+          hint: {
+            method: v.payment_method,
+            barcode: v.barcode_content,
+            reference: v.reference,
+            expiresAt: v.expires_at,
+          },
+        }
+      : { ref: null };
+  },
 };
 
 const ALL = loadAllPaymentFixtures();
 const decisions = ALL.filter((f) => f.data.kind in DECIDE);
 const notices = ALL.filter((f) => f.data.kind in NOTICE);
+const refunds = ALL.filter((f) => f.data.kind in REFUND);
 const label = (f: LoadedFixture) => `${f.provider}/${f.name}`;
 const PAY05_PROVIDERS = ["mp", "mobbex", "payway", "getnet"];
 const PAY06_PROVIDERS = ["nave", "gocuotas", "directo", "clover"];
+const PAY07_PROVIDERS = ["ualabis", "viumi", "talo", "dlocalgo", "mp_cupon"];
+const CONTRACT_PROVIDERS = [
+  ...PAY05_PROVIDERS,
+  "pagos360",
+  ...PAY06_PROVIDERS,
+  ...PAY07_PROVIDERS,
+];
 
 describe("PAY-05 · fixtures de pagos", () => {
-  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet, Pagos360, Nave, GO Cuotas, Directo y Clover", () => {
+  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet, Pagos360, Nave, GO Cuotas, Directo, Clover, Ualá Bis, Viumi, Talo, dLocal Go y MP cupón", () => {
     expect(ALL.length).toBeGreaterThanOrEqual(20);
     expect(new Set(ALL.map((f) => f.provider))).toEqual(
-      new Set([...PAY05_PROVIDERS, "pagos360", ...PAY06_PROVIDERS]),
+      new Set(CONTRACT_PROVIDERS),
     );
   });
 
@@ -382,14 +559,16 @@ describe("PAY-05 · fixtures de pagos", () => {
     (_l, f) => {
       expect(typeof f.data._source).toBe("string");
       expect(f.data._source.trim().length).toBeGreaterThan(0);
-      expect(f.data.kind in DECIDE || f.data.kind in NOTICE).toBe(true);
+      expect(
+        f.data.kind in DECIDE || f.data.kind in NOTICE || f.data.kind in REFUND,
+      ).toBe(true);
       expect(f.data.kind.startsWith(`${f.provider}.`)).toBe(true);
       expect(f.data.expect).toBeTruthy();
     },
   );
 
   it("por proveedor hay al menos un aprobado y un no aprobado", () => {
-    for (const p of [...PAY05_PROVIDERS, "pagos360", ...PAY06_PROVIDERS]) {
+    for (const p of CONTRACT_PROVIDERS) {
       const statuses = decisions
         .filter((f) => f.provider === p)
         .map((f) => f.data.expect.status);
@@ -421,6 +600,11 @@ describe("PAY-05 · contrato de decisión (parse*/decide* de _shared)", () => {
     if (fx.expect.reason !== undefined)
       expect(got.reason).toBe(fx.expect.reason);
     if (fx.expect.ref !== undefined) expect(got.ref).toBe(fx.expect.ref);
+    if (fx.expect.paid !== undefined) expect(got.paid).toBe(fx.expect.paid);
+    if (fx.expect.missing !== undefined)
+      expect(got.missing).toBe(fx.expect.missing);
+    if (fx.expect.overpaid !== undefined)
+      expect(got.overpaid).toBe(fx.expect.overpaid);
     // Un aprobado siempre declara y cumple el monto exacto del intent. Única
     // excepción: Directo informa el capital del crédito, que puede diferir del
     // precio (ADR-181); aprueba igual y queda marcado capital_differs.
@@ -472,6 +656,119 @@ describe("PAY-06 · cobertura por proveedor (Nave, GO Cuotas, Directo, Clover)",
       expect(notices.some((f) => f.provider === p)).toBe(true);
     },
   );
+});
+
+describe("PAY-07 · contrato de devoluciones", () => {
+  it.each(refunds.map((f) => [label(f), f] as const))("%s", (_l, f) => {
+    const got = REFUND[f.data.kind]!(f.data);
+    expect(got.refund).toBe(f.data.expect.refund);
+    if (f.data.expect.code !== undefined)
+      expect(got.code).toBe(f.data.expect.code);
+    if (f.data.expect.ref !== undefined)
+      expect(got.ref).toBe(f.data.expect.ref);
+  });
+});
+
+describe("PAY-07 · cobertura (Ualá Bis, Viumi, Talo, dLocal Go, MP cupón)", () => {
+  it.each(PAY07_PROVIDERS)(
+    "%s tiene aprobado, no aprobado, monto distinto, referencia ajena y aviso",
+    (p) => {
+      const mine = decisions.filter((f) => f.provider === p).map((f) => f.data);
+      expect(mine.some((fx) => fx.expect.status === "approved")).toBe(true);
+      expect(mine.some((fx) => fx.expect.status !== "approved")).toBe(true);
+      for (const c of ["amount_mismatch", "foreign_reference"] as const) {
+        const cases = mine.filter((fx) => fx.case === c);
+        expect(cases.length, `${p} ${c}`).toBeGreaterThan(0);
+        for (const fx of cases)
+          expect(DECIDE[fx.kind]!(fx).status, `${p} ${c}`).not.toBe("approved");
+      }
+      expect(notices.some((f) => f.provider === p)).toBe(true);
+    },
+  );
+
+  // Viumi no publica devoluciones por API y el cupón se cobra en efectivo.
+  it.each(["ualabis", "talo", "dlocalgo"])("%s tiene devolución", (p) => {
+    expect(refunds.some((f) => f.provider === p)).toBe(true);
+  });
+
+  it("Ualá: PROCCESED (typo de la doc) se trata como pagado", () => {
+    const fx = loadPaymentFixture("ualabis", "order-proccesed-typo").data;
+    expect(obj(fx.payload).status).toBe("PROCCESED");
+    expect(DECIDE[fx.kind]!(fx).status).toBe("approved");
+  });
+
+  it("Talo: UNDERPAID queda pendiente con lo que falta; OVERPAID acredita el precio", () => {
+    const under = loadPaymentFixture("talo", "payment-underpaid").data;
+    const u = DECIDE[under.kind]!(under);
+    expect(u.status).toBe("pending");
+    expect(u.missing).toBe(5000);
+    const over = loadPaymentFixture("talo", "payment-overpaid").data;
+    const o = DECIDE[over.kind]!(over);
+    expect(o.status).toBe("approved");
+    expect(o.amountCents).toBe(Math.round(intentOf(over).amount * 100));
+    expect(o.overpaid).toBe(1500);
+  });
+});
+
+describe("PAY-07 · firma V2-HMAC-SHA256 de dLocal Go", () => {
+  // Clave de prueba armada en el test: nunca una credencial real.
+  const CREDS: DlocalCreds = {
+    apiKey: "pay07-test-api-key",
+    secretKey: "pay07-test-secret-key",
+  };
+  const header = (hex: string) => `V2-HMAC-SHA256, Signature: ${hex}`;
+  const signed = ALL.filter(
+    (f) => f.data.kind === "dlocalgo.notification" && f.data.signature,
+  );
+
+  const headerFor = async (fx: PaymentFixture, raw: string) => {
+    switch (fx.signature) {
+      case "valid":
+        return header(await dlocalExpectedSignature(CREDS, raw));
+      case "wrong_key":
+        return header(
+          await dlocalExpectedSignature(
+            { ...CREDS, secretKey: "otra-clave-de-prueba" },
+            raw,
+          ),
+        );
+      case "tampered_body":
+        return header(
+          await dlocalExpectedSignature(CREDS, `${raw.slice(0, -1)} }`),
+        );
+      default:
+        return `HMAC-SHA256 ${await dlocalExpectedSignature(CREDS, raw)}`;
+    }
+  };
+
+  it("hay notificaciones firmadas válidas e inválidas", () => {
+    expect(signed.some((f) => f.data.expect.signatureValid === true)).toBe(
+      true,
+    );
+    expect(signed.some((f) => f.data.expect.signatureValid === false)).toBe(
+      true,
+    );
+  });
+
+  it.each(signed.map((f) => [label(f), f] as const))("%s", async (_l, f) => {
+    const raw = JSON.stringify(f.data.payload);
+    const ok = await verifyDlocalSignature(
+      CREDS,
+      raw,
+      await headerFor(f.data, raw),
+    );
+    expect(ok).toBe(f.data.expect.signatureValid);
+  });
+
+  it("sin header o con la firma de un cuerpo distinto, se rechaza", async () => {
+    const raw = JSON.stringify({ payment_id: "DP-54354" });
+    expect(await verifyDlocalSignature(CREDS, raw, null)).toBe(false);
+    const other = await dlocalExpectedSignature(
+      CREDS,
+      JSON.stringify({ payment_id: "DP-99999" }),
+    );
+    expect(await verifyDlocalSignature(CREDS, raw, header(other))).toBe(false);
+  });
 });
 
 describe("PAY-06 · Nave anti-SSRF (resolvePaymentCheckUrl)", () => {

@@ -1,0 +1,19 @@
+{
+  "_source": "doc oficial Ualá Bis (https://developers.ualabis.com.ar/v2/orders/create/webhook): webhook sin firma, sólo pista de la orden; datos sintéticos, sin datos personales",
+  "description": "Webhook de orden: sólo da el uuid a re-consultar (el status del cuerpo no decide).",
+  "kind": "ualabis.webhook",
+  "payload": {
+    "uuid": "3e5a7c9b-1d2f-4e6a-8b0c-2d4f6a8c0e1b",
+    "external_reference": "7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+    "status": "APPROVED",
+    "created_date": "2026-12-29T10:00:00Z",
+    "api_version": "v2"
+  },
+  "expect": {
+    "ref": "3e5a7c9b-1d2f-4e6a-8b0c-2d4f6a8c0e1b",
+    "hint": {
+      "externalReference": "7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+      "status": "APPROVED"
+    }
+  }
+}

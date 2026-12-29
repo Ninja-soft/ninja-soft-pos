@@ -1,4 +1,4 @@
-// PAY-05: carga de los fixtures de contrato por proveedor de pago.
+// PAY-05 (y PAY-06 / PAY-07): carga de los fixtures de contrato por proveedor de pago.
 //
 // Cada archivo vive en tests/fixtures/payments/<proveedor>/<caso>.json y trae
 // `_source` (URL de doc, "grabado de sandbox, sin datos personales" o
@@ -34,6 +34,10 @@ export interface PaymentFixture {
     paymentRequestId?: string;
     /** Directo: merchantOrderId que devolvió create_order. */
     merchantOrderId?: string;
+    /** PAY-07 · Ualá Bis / Viumi: uuid de la orden guardada en el intent. */
+    orderUuid?: string;
+    /** PAY-07 · Talo / dLocal Go: id del pago guardado en el intent. */
+    paymentId?: string;
   };
   /** PAY-06: qué caso de contrato cubre (además de aprobado / rechazado). */
   case?: "amount_mismatch" | "foreign_reference";
@@ -43,6 +47,13 @@ export interface PaymentFixture {
   webhookType?: string;
   httpStatus?: number;
   query?: string;
+  /** PAY-07 · Ualá Bis: status del webhook de devolución (REFUNDED | NOT_REFUNDED). */
+  refundHint?: string;
+  /**
+   * PAY-07 · dLocal Go: cómo arma el test el header Authorization con la
+   * clave de prueba (la firma nunca vive en el fixture).
+   */
+  signature?: "valid" | "wrong_key" | "tampered_body" | "malformed";
   payload: unknown;
   expect: {
     status?: ContractStatus;
@@ -54,6 +65,15 @@ export interface PaymentFixture {
     url?: string | null;
     /** Pistas extra del aviso (referencia, comercio, código). */
     hint?: Record<string, string | null>;
+    /** PAY-07 · Talo: recibido, faltante (UNDERPAID) y excedente (OVERPAID), en pesos. */
+    paid?: number | null;
+    missing?: number;
+    overpaid?: number;
+    /** PAY-07: estado local de la devolución (null = no cambia) y su código / id. */
+    refund?: "initiated" | "refunded" | "not_refunded" | "failed" | null;
+    code?: string | null;
+    /** PAY-07 · dLocal Go: ¿la firma V2-HMAC-SHA256 es válida? */
+    signatureValid?: boolean;
   };
 }
 

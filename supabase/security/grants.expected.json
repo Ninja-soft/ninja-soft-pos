@@ -9756,7 +9756,28 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "platform_doc_link_auto_documents(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "platform_doc_mark_sending(p_doc uuid, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_doc_set_pdf(p_doc uuid, p_path text, p_sha256 text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_doc_snapshot(p_doc uuid)"
     },
     {
       "anon": false,
@@ -9890,6 +9911,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "platform_interest_schedule(p_policy jsonb, p_due date, p_original bigint, p_reductions jsonb, p_as_of date, p_accrue_from date, p_pauses jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_invoicing_context()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_invoicing_due()"
     },
     {
       "anon": false,

@@ -9194,3 +9194,39 @@ FIS-048 dejó el modelo y la RLS de `platform_documents`, pero el checklist del 
 `drop policy "platform_documents_pdf_read" on storage.objects;` y `drop function` de las cinco funciones nuevas. El bucket puede quedar (vacío hasta FIS-049).
 
 ---
+
+## ADR-252: Worker `platform_invoicing`: emisión con CAE de la plataforma y PDF en el servidor (FIS-049)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207190000_fis049_platform_invoicing.sql` · **Edge:** `platform_invoicing` · **Base:** ADR-250 (FIS-048), ADR-251 (FIS-050, bucket `platform-documents`), ADR-245 (FIS-053), ADR-072 (worker fiscal), ADR-208/242 (URL del cron desde `platform_secrets`), spec `docs/40-cobranza-saas.md` §12.2 y §16
+
+### Contexto
+
+FIS-048 dejó el modelo y las RPC del worker (`platform_doc_claim` / `mark_sending` / `apply_result`), FIS-050 el bucket privado y FIS-053 los documentos programados sin enlace fiscal. Faltaba el worker que emite con CAE, el PDF fiscal y el puente con FIS-053. NinjaSoft todavía no tiene CUIT.
+
+### Decisión
+
+1. **Reutilizar `processDocument`** (`_shared/arca/worker.ts`) con un `WorkerDb` propio (`_shared/platformInvoicing.ts`): la foto de `platform_doc_snapshot` se traduce al `Snapshot` del worker (factura y ND como `sale`, NC como `return` por su propio total, IVA incluido ya congelado, concepto 2, fecha = emisión, sin CAEA) y los resultados al dialecto de `platform_doc_apply_result` (`approved | rejected | retry | requires_action`, `cbte_fch` → `issue_date`). La recuperación de un resultado incierto es la misma de ADR-072: número guardado antes de mandar y `FECompConsultar` antes de reenviar.
+2. **Acceso:** `platformAuth` (certificado de `arca_platform`, ticket cacheado) y `createWsfeClient`; el ambiente es el del emisor activo. Si el certificado no es de la CUIT del emisor → `requires_action` (`issuer_cuit_mismatch`).
+3. **Preflight** antes de ARCA: sin condición del receptor (RG 5616), sin PV, sin CUIT del emisor o con el asociado sin número → `requires_action` (el worker de ARCA asumiría consumidor final).
+4. **Verificaciones del checklist (§16.1)** cada 24 h, marcadas con `platform_issuer_record_check`: WSAA de `wsfe` y `ws_sr_constancia_inscripcion` (`services`), `FEParamGetPtosVenta` con el PV (`pto_vta`) y, en producción, `FEDummy` + `FECompUltimoAutorizado` (`prod_probe`). Corren antes del claim, así producción puede quedar lista en la misma vuelta. En homologación una lista de PV vacía (602) se omite sin error.
+5. **Corrida degradada:** `platform_invoicing_context()` sin CUIT, condición, PV o certificado → 200 `{degraded: true, reason, pending_issuer}` sin llamar a ARCA ni escribir. Con el emisor configurado pero sin el checklist de producción, el claim responde `issuer_not_ready` y tampoco se encola nada. Los documentos esperan en `pending` (no hay un estado `pending_issuer` en el modelo de FIS-048: es el conteo de la respuesta).
+6. **Encolados sólo con el emisor listo:** `platform_doc_consume_fiscal_pending` y el puente nuevo `platform_doc_link_auto_documents` (FIS-053 → `platform_doc_enqueue_for_charge` del cargo o de los cargos que imputó el pago, sin punitorios, también los `failed` de FIS-053 (falló el email no fiscal, no el cobro); lo programado conserva su `scheduled_at`; on_payment pone `FchVtoPago` = fecha del pago, §16.2). Un error queda en `platform_auto_documents.fiscal_link_error` (columna nueva) y en `audit_logs`, y no se reintenta solo.
+7. **PDF** con `pdf-lib` (`_shared/pdf/documentPdf.ts`, que ahora dibuja el QR vectorial con `encodeQr` y zona de silencio de 4 módulos): letra y código, número `PPPPP-NNNNNNNN`, emisor con CUIT, condición, domicilio y PV, receptor, período y vencimiento, comprobante asociado, líneas, neto e IVA (A) o IVA contenido (B), CAE, vencimiento y QR (RG 4892). Homologación lleva "sin validez fiscal". Se sube a `platform-documents/<tenant_id>/<document_id>.pdf` (upsert) y `platform_doc_set_pdf` guarda ese nombre y el SHA-256 (sólo aprobados, sólo la carpeta del negocio). Un PDF que falla se rearma en la vuelta siguiente (aprobados sin `pdf_path`).
+8. **Cron `platform-invoicing`** cada 5 min (`1-56/5`), URL y credenciales desde `platform_secrets('internal_cron')`, sólo si `platform_invoicing_due()` (emisor configurado y cola vencida, lease vencido, pendientes fiscales o programados sin enlazar, aprobados sin PDF o, sólo en producción, verificaciones de más de un día). Hoy nunca llama. `verify_jwt = true` como `platform_auto_invoice`.
+9. **Producción sólo con el secret de Edge `PLATFORM_INVOICING_PRODUCTION=1`** en el proyecto de prod: una base restaurada o un branch con los mismos datos del emisor nunca emite en producción (corrida degradada `production_not_enabled`). Si `platform_doc_mark_sending` devuelve false (el comprobante ya no está en vuelo: otra corrida lo cerró), se corta antes de pedir el CAE. Lote de 3 por corrida para que el lease de 3 min no venza en medio de una corrida.
+10. **Errores:** una excepción del worker libera el comprobante con `retry` y `keep_number` (no traba la serie: un comprobante en vuelo por serie); vencido el presupuesto de 40 s lo reclamado vuelve a la cola sin llamar a ARCA.
+
+**Alternativas descartadas.** (a) Un worker propio en vez de `processDocument`: duplicaba la recuperación y la conciliación de numeración, que es justo el criterio de H130. (b) Armar el snapshot en la Edge con selects sueltos: más viajes y sin la última fecha de la serie de forma atómica.
+
+### Riesgos y seguimiento
+
+- El email del comprobante fiscal (plantilla y adjunto) no está en esta tarjeta: el PDF no fiscal de FIS-053 sigue saliendo; cuando haya CUIT conviene que FIS-053 adjunte el PDF fiscal (`document_id` ya enlazado) en vez del no fiscal.
+- B a consumidor final sobre el tope de identificación (§16.2) y FCE MiPyME (§16.6) no se detectan todavía.
+- En homologación `FEParamGetPtosVenta` suele volver vacío: la marca `pto_vta` sólo se logra en producción (no la exige el emisor de homologación).
+- Un pago que imputa a varios cargos genera una factura por cargo; `document_id` guarda la primera.
+
+### Rollback
+
+`select cron.unschedule('platform-invoicing');`, `drop function` de las cinco funciones nuevas y, si hace falta, `alter table platform_auto_documents drop column fiscal_link_error;` (vacía hasta que haya CUIT). La Edge se puede dejar desplegada: sin el cron no corre.
+
+---

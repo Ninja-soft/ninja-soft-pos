@@ -41,6 +41,8 @@ import { usePosProviderPlans } from "@/modules/pos/hooks";
 import { BASE_LABEL, BRAND_LABEL } from "@/modules/pos/planConstants";
 import { CardBrandLogo, ThemedLogo } from "@/components/ui/ThemedLogo";
 import { createClient } from "@/lib/supabase/client";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { formatCurrency } from "@/lib/utils/format";
 import { LocalQr } from "@/components/pos/LocalQr";
 import { paymentIcon } from "@/lib/payments/logos";
@@ -293,11 +295,15 @@ export function QrCheckoutModal({
     enabled: open && !prefetched,
     queryFn: async () => {
       const supabase = createClient();
-      const { data } = await supabase
-        .from("tenant_payment_methods")
-        .select("config, surcharge_pct")
-        .eq("provider_key", provider)
-        .maybeSingle();
+      const tenantId = await getCurrentTenantId();
+      const { data } = tenantId
+        ? await tenantScoped(
+          supabase.from("tenant_payment_methods").select("config, surcharge_pct"),
+          tenantId,
+        )
+            .eq("provider_key", provider)
+            .maybeSingle()
+        : { data: null };
       return {
         mode: ((data?.config as { plan_mode?: string } | null)?.plan_mode ?? "plans") as string,
         pct: Number(data?.surcharge_pct) || 0,

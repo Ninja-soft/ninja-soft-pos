@@ -1,4 +1,6 @@
 import { createClient } from "@/lib/supabase/client";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
 import type { CloseCount } from "@/lib/cash/arqueo";
 import type { CuponLimits } from "@/lib/payments/mpCupon";
 import { emitirVentaEnSegundoPlano } from "@/modules/arca/api";
@@ -949,9 +951,12 @@ export const posApi = {
     providerKey: string,
   ): Promise<{ enabled: boolean; connected: boolean }> => {
     const supabase = createClient();
-    const { data } = await supabase
-      .from("tenant_payment_methods")
-      .select("enabled, config")
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return { enabled: false, connected: false };
+    const { data } = await tenantScoped(
+      supabase.from("tenant_payment_methods").select("enabled, config"),
+      tenantId,
+    )
       .eq("provider_key", providerKey)
       .maybeSingle();
     return {
@@ -1005,9 +1010,12 @@ export const posApi = {
     Array<{ provider_key: string; surcharge_pct: number; config: Record<string, unknown> }>
   > => {
     const supabase = createClient();
-    const { data } = await supabase
-      .from("tenant_payment_methods")
-      .select("provider_key, surcharge_pct, config")
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const { data } = await tenantScoped(
+      supabase.from("tenant_payment_methods").select("provider_key, surcharge_pct, config"),
+      tenantId,
+    )
       .eq("enabled", true)
       .order("sort");
     return (data ?? []) as Array<{
@@ -1039,10 +1047,12 @@ export const posApi = {
     }>
   > => {
     const supabase = createClient();
-    const { data } = await supabase
-      .from("tenant_payment_methods")
-      .select("provider_key, enabled, config, surcharge_pct")
-      .order("sort");
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const { data } = await tenantScoped(
+      supabase.from("tenant_payment_methods").select("provider_key, enabled, config, surcharge_pct"),
+      tenantId,
+    ).order("sort");
     const rows = (data ?? []).map((r) => ({
       provider_key: r.provider_key as string,
       enabled: Boolean(r.enabled),
@@ -1088,7 +1098,12 @@ export const posApi = {
     const supabase = createClient();
     // Las columnas display_* (H25) y offer_warranty (H28) aún no están en los
     // tipos generados (no se regeneran): select("*") + cast del payload.
-    const { data: raw } = await supabase.from("pos_settings").select("*").maybeSingle();
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return null;
+    const { data: raw } = await tenantScoped(
+      supabase.from("pos_settings").select("*"),
+      tenantId,
+    ).maybeSingle();
     return (raw as Record<string, unknown> | null) ?? null;
   },
 

@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/ui/Toast";
 import { createClient } from "@/lib/supabase/client";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { useSaleDetail, useSaleNumberFormat } from "@/modules/sales/hooks";
 import { ExchangeTicketModal } from "@/components/sales/ExchangeTicketModal";
 import { brandDisplayName } from "@/lib/branding/businessName";
@@ -210,10 +212,12 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
     enabled: open,
     queryFn: async (): Promise<boolean> => {
       const supabase = createClient();
-      const { data } = await supabase
-        .from("pos_settings")
-        .select("auto_email_receipt")
-        .maybeSingle();
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) return false;
+      const { data } = await tenantScoped(
+        supabase.from("pos_settings").select("auto_email_receipt"),
+        tenantId,
+      ).maybeSingle();
       return Boolean(data?.auto_email_receipt);
     },
   });

@@ -1,3 +1,5 @@
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { createClient } from "@/lib/supabase/client";
 import type { Tables } from "@/types/database";
 import type { Paged } from "@/lib/utils/pagination";
@@ -187,10 +189,10 @@ export const customersApi = {
     const supabase = createClient();
     // require_customer_doc aún no está en los tipos generados (no se regeneran):
     // leemos con select("*") y casteamos vía unknown.
-    const { data } = await supabase
-      .from("pos_settings")
-      .select("*")
-      .maybeSingle();
+    const tenantId = await getCurrentTenantId();
+    const { data } = tenantId
+      ? await tenantScoped(supabase.from("pos_settings").select("*"), tenantId).maybeSingle()
+      : { data: null };
     const row = (data as unknown as {
       customer_required?: CustomerRequired;
       require_customer_doc?: boolean;

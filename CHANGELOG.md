@@ -13,6 +13,19 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ---
 
+## [0.2.10] - 2026-12-29
+
+### Added
+
+- **MFA del staff: elegir app autenticadora y nueva pantalla del código (SEC-23 · ADR-186).** El alta en `/internal/seguridad/mfa` arranca con "Elegí tu app": grilla con Google Authenticator, Microsoft Authenticator, Authy, 1Password y "Otra app", cada una con su logo y links de descarga (App Store / Google Play; 1Password a su web). El paso del QR muestra el logo y las instrucciones de esa app. Como TOTP no permite saber qué app genera el código, la elección se guarda en el `friendly_name` del factor (`"Authy (Twilio) · 2026-12-28 13:05"`); los factores viejos (`"NinjaSoft …"`) se ven como "App autenticadora". `/login/mfa` tiene un código en 6 casillas (un solo input: pega el código entero, `autocomplete="one-time-code"`, verifica solo al completar) y los logos de las apps compatibles en fila, encendiéndose de a uno con su nombre (sin animación con `prefers-reduced-motion`). Catálogo en `lib/auth/authenticatorApps.ts` (tests en `tests/unit/authenticatorApps.test.ts`), componentes `AuthenticatorLogo`, `AuthenticatorCarousel` y `OtpCodeInput` en `components/auth/`. Sin migraciones ni cambios en aal2/middleware/reset.
+- **Acerca de más completo, como en NovoFlow (PRD-71 · ADR-246).** La versión queda siempre a la vista al pie del menú lateral (`NinjaSoft POS · v0.2.8 · d0fcdc7`, link a Acerca de; en la barra finita del POS sólo `v0.2.8`), en el POS, el panel del dueño y el panel interno. El historial de versiones tiene buscador "Buscar en las versiones" (sin tildes ni mayúsculas; abre las coincidencias y muestra sólo los cambios que coinciden) y páginas de 6 versiones. La fila "Dirección" muestra el dominio oficial y, si se entró por otro host, "Entraste por <host>". Los valores largos hacen wrap en vez de cortarse. Sin migración ni Edges.
+
+### Changed
+
+- **Login: puntos más suaves y destellos de degradado en el panel de marca (ADR-247).** En el panel izquierdo de `/login` (desktop) la grilla de puntos es más chica y tenue y se desvanece hacia los bordes; detrás, tres destellos suaves de marca (fuego, violeta, índigo) derivan muy lento (28–40 s, sólo `transform`/`opacity`, quietos con `prefers-reduced-motion`, más tenues con tema claro). `TechBackground` suma `dotRadius` e `intensity`. Sin cambios de textos, layout ni lógica.
+
+---
+
 ## [0.2.9] - 2026-12-29
 
 ### Added

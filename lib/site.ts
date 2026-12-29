@@ -59,3 +59,16 @@ export function legacyHostRedirect(host: string | null, pathAndQuery: string): s
   if (h !== LEGACY_PROD_HOST) return null;
   return `${CANONICAL_APP_URL}${pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`}`;
 }
+
+// Dominio oficial que se muestra al cliente (Acerca de): el host canónico.
+export function officialHost(envUrl?: string): string {
+  return new URL(canonicalAppUrl(envUrl)).host;
+}
+
+// Acerca de (PRD-71): el host por el que se entró si NO es el dominio oficial
+// (alias de Vercel, preview, localhost), o null si es el oficial o no se sabe.
+export function enteredViaHost(host: string | null | undefined, envUrl?: string): string | null {
+  const h = String(host ?? "").trim().toLowerCase().replace(/\.$/, "");
+  if (!h) return null;
+  return h === officialHost(envUrl).toLowerCase() ? null : h;
+}

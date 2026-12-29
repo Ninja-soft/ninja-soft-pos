@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { Undo2 } from "lucide-react";
 import { usePathname } from "next/navigation";
+import { UserRound } from "lucide-react";
 import { LogoNinjaPos, LogoNinjaSoft } from "@/components/brand/Logo";
 import { ValuePanel } from "@/components/auth/ValuePanel";
 import { RememberedBusinessChip } from "@/components/auth/RememberedBusinessChip";
@@ -18,10 +19,14 @@ import { WITHDRAWAL_LINK_LABEL, WITHDRAWAL_PATH } from "@/lib/legal/arrepentimie
 // pantallas mantiene el formulario de 420px. Celular: una columna limpia con el
 // logo arriba.
 // Sigue el tema del usuario (ninja-dark por defecto, ver ThemeProvider): el
-// fondo es el plano del tema, sin manchas ni degradados.
+// fondo de la columna del formulario es el plano del tema, sin manchas ni
+// degradados (los destellos son sólo del panel de marca, ADR-247).
 const LAST_BUSINESS_SCRIPT = `try{var v=JSON.parse(localStorage.getItem(${JSON.stringify(
   LAST_BUSINESS_KEY,
 )})||"null");var d=document.documentElement;if(location.pathname==="/login"&&v&&typeof v.name==="string"&&v.name.trim()&&typeof v.logoUrl==="string"&&/^(https?:|data:image\\/)/i.test(v.logoUrl)){d.setAttribute("data-last-business","")}else{d.removeAttribute("data-last-business")}}catch(e){}`;
+
+/** "Ingreso staff": el login propio del panel interno (/login-internal). */
+const STAFF_LOGIN_HREF = "/login-internal";
 
 export default function AuthLayout({
   children,
@@ -99,6 +104,19 @@ export default function AuthLayout({
               <LogoNinjaSoft className="h-4 w-auto" />
             </a>
           </span>
+          {/* Acceso directo al panel interno (staff NinjaSoft): lleva al login
+              interno, que al entrar va a /internal en vez del negocio. Sutil a
+              propósito: gris, sin borde, sólo se resalta al pasar el mouse. Para
+              quien no es staff no abre nada: app/internal/layout.tsx lo manda a /dashboard. */}
+          {isLogin && (
+            <Link
+              href={STAFF_LOGIN_HREF}
+              className="inline-flex items-center gap-1.5 rounded-sm text-muted-foreground/70 outline-none transition hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <UserRound size={14} aria-hidden />
+              Ingreso staff
+            </Link>
+          )}
         </footer>
       </div>
     </div>

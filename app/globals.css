@@ -977,3 +977,21 @@ html {
 @media (prefers-reduced-motion: reduce) {
   .ninja-marquee-track { animation: none; flex-wrap: wrap; width: auto; }
 }
+
+/* Apps autenticadoras en /login/mfa (AuthenticatorCarousel, "foco en fila"):
+   los 4 logos visibles y se enciende uno por vez (2 s c/u, ciclo de 8 s) con
+   su nombre debajo. Sin animación si el sistema pide menos movimiento. */
+@keyframes mfa-spot {
+  0%, 30%, 100% { opacity: .35; transform: scale(.85); filter: grayscale(.6); }
+  5%, 22% { opacity: 1; transform: scale(1.18); filter: none; }
+}
+@keyframes mfa-spot-name {
+  0%, 27%, 100% { opacity: 0; }
+  5%, 22% { opacity: 1; }
+}
+.mfa-spot-logo { opacity: .35; transform: scale(.85); filter: grayscale(.6); animation: mfa-spot 8s ease-in-out infinite; }
+.mfa-spot-name { opacity: 0; animation: mfa-spot-name 8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .mfa-spot-logo { animation: none; opacity: 1; transform: none; filter: none; }
+  .mfa-spot-names { display: none; }
+}

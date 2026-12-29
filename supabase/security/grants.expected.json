@@ -2308,6 +2308,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_route_driver_treasury_account(p_tenant uuid, p_user uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_route_lock(p_route uuid, p_mode text)"
     },
     {
@@ -2337,6 +2344,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_route_release(p_route uuid, p_outcome text, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_route_stop_cod_pending(p_stop uuid)"
     },
     {
       "anon": false,
@@ -11436,6 +11450,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "route_collections(p_route uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "route_detail(p_route uuid)"
     },
     {
@@ -11513,7 +11534,21 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "route_settle(p_route uuid, p_account uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "route_start(p_route uuid, p_event jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "route_stop_collect(p_event_id uuid, p_stop uuid, p_amount numeric, p_method text, p_occurred_at timestamp with time zone)"
     },
     {
       "anon": false,
@@ -13521,6 +13556,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_cam_route_cash_void()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_cash_movements_guard()"
     },
@@ -14090,6 +14132,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_role_write_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_route_stop_dispatches_cod()"
     },
     {
       "anon": false,
@@ -17749,6 +17798,15 @@
       "columns": {},
       "kind": "r",
       "name": "route_positions_last",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "route_stop_collections",
       "policies": 1,
       "rls": true
     },

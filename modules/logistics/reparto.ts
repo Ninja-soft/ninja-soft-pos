@@ -13,6 +13,7 @@ import { repartoKv, repartoQueueStore } from "@/lib/logistics/idb";
 import { syncQueue, type QueuedAction, type Transport } from "@/lib/logistics/offline";
 import { LOGISTICS_BUCKET, normalizeRouteDetail, type RouteDetail } from "@/modules/logistics/api";
 import { normalizeRouteItems, type RouteItems } from "@/modules/logistics/expedition";
+import { collectArgs, normalizeRouteCollections, type RouteCollections } from "@/lib/logistics/collections";
 import type { RouteStatus, VehicleKind } from "@/lib/logistics/logic";
 
 export interface MyRoute {
@@ -90,6 +91,22 @@ export function useDriverRouteItems(id: string | null) {
   });
 }
 
+/** PLT-60 (H171): total, cobrado y pendiente de la hoja (con respaldo sin señal). */
+export function useDriverRouteCollections(id: string | null) {
+  return useQuery({
+    queryKey: ["reparto", "collections", id],
+    queryFn: () =>
+      withFallback<RouteCollections>(`collections:${id}`, async () => {
+        const { data, error } = await createClient().rpc("route_collections" as never, { p_route: id } as never);
+        if (error) throw error;
+        return normalizeRouteCollections(data);
+      }),
+    enabled: Boolean(id),
+    refetchInterval: 45_000,
+    retry: 0,
+  });
+}
+
 /** Negocio activo (del token guardado: sirve sin señal) para la carpeta de las fotos. */
 export async function currentTenantId(): Promise<string | null> {
   const { data } = await createClient().auth.getSession();
@@ -109,9 +126,11 @@ const transport: Transport = {
         ? sb.rpc("route_start" as never, { p_route: a.routeId, p_event: a.payload } as never)
         : a.kind === "close"
           ? sb.rpc("route_close" as never, { p_route: a.routeId, p_event: a.payload } as never)
-          : a.eventType === "parcial"
-            ? sb.rpc("delivery_items_record" as never, { p: a.payload } as never)
-            : sb.rpc("delivery_event_record" as never, { p: a.payload } as never);
+          : a.kind === "collect"
+            ? sb.rpc("route_stop_collect" as never, collectArgs(a) as never)
+            : a.eventType === "parcial"
+              ? sb.rpc("delivery_items_record" as never, { p: a.payload } as never)
+              : sb.rpc("delivery_event_record" as never, { p: a.payload } as never);
     const { data, error } = await call;
     if (error) throw error;
     return data;

@@ -1701,7 +1701,7 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 L** Conector WooCommerce.
   - [ ] **P2 M** Pantalla Actividad (tareas, reintentar, "error resuelto") y panel "Para atender" por canal; comparación stock y precio POS contra el canal; crear productos desde publicaciones en lote; bandeja de órdenes con fechas y búsqueda.
 - [ ] **H171 · Reparto: cobro y rendición.** · *OPTIONAL `reparto_propio` (existe).* Enriquece H145, H146 y H149.
-  - [ ] **P1 M** Cobro contra entrega por parada con total, cobrado y pendiente por hoja; el cobro genera recibo y movimiento de caja o Tesorería.
+  - [x] **P1 M** Cobro contra entrega por parada con total, cobrado y pendiente por hoja; el cobro genera recibo y movimiento de caja o Tesorería. *Hecho (PLT-60, migración `20270207280000_plt60_cobro_contra_entrega`): `route_stop_collect` idempotente por `event_id`, `route_collections` y `route_settle` con recibo por `account_collect_multi` y el efectivo a la cuenta "A rendir" del chofer en Tesorería (o a la caja sin Tesorería).*
   - [ ] **P2 M** Recepción de la hoja desde la oficina para el chofer sin app ("aplicar a todos", corregir una hoja cerrada con permiso).
   - [ ] **P2 S** Listado de hojas por rango y búsqueda con export; planilla de carga en bultos; totales (importe, kg, bultos) al agregar entregas.
 - [ ] **H172 · Contabilidad e impuestos que faltan.** · *OPTIONAL `contabilidad`, `impuestos_iva`, `percepciones_retenciones` (existen).* Enriquece H108, H109, H110 y H155.
@@ -1924,9 +1924,9 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
-| **F24** | 42/135 | 11 | 82 | 31% | 35% |
+| **F24** | 43/135 | 11 | 81 | 32% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 739/1350 | 320 | 291 | 55% | 67% |
+| **Total** | 740/1350 | 320 | 290 | 55% | 67% |
 <!-- roadmap-progress:end -->
 
 ---

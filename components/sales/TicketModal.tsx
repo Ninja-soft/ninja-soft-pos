@@ -21,6 +21,8 @@ import type { SampleTicketData as TicketData } from "@/lib/tickets/sample";
 import { useBranches } from "@/modules/branches/hooks";
 import { ticketLocation } from "@/lib/tickets/location";
 import { printTargetLabel } from "@/lib/print/printers";
+import { escposPrinterFor, saleInputFromTicket, saleTicketLines } from "@/lib/print/documentJobs";
+import { enqueueDocument } from "@/lib/print/printDocument";
 import { SalePayments } from "@/components/sales/SalePayments";
 import { useSaleTaxLines } from "@/modules/tax/hooks";
 import { saleTaxTicket } from "@/lib/tax/ticket";
@@ -240,8 +242,13 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
     mark: Boolean(printMark),
   };
 
+  // HW-03: con el perfil en ESC/POS y una impresora directa, el ticket va a la
+  // cola del equipo (encolar nunca bloquea la venta; si la impresora falla, el
+  // aviso de la cola ofrece imprimir por el navegador). Si no, web print.
+  const escposRef = useRef<(() => boolean) | null>(null);
   const printNow = useCallback((): boolean => {
-    const ok = printTicketIsolated(printRef.current, saleCopies);
+    const queued = escposRef.current?.() ?? false;
+    const ok = queued || printTicketIsolated(printRef.current, saleCopies);
     setPrintFailed(!ok);
     if (ok && saleId) {
       const c = printCtx.current;
@@ -394,6 +401,17 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
         ? "58"
         : "80";
   const invoiceDoc = ticketData ? invoiceFromTicket(ticketData, docOptions(invoice.style)) : null;
+  const escpos = printFormat === "ticket" && Boolean(escposPrinterFor(printTarget));
+  escposRef.current =
+    escpos && ticketData && printTarget
+      ? () =>
+          enqueueDocument({
+            doc: "sale_ticket",
+            label: `Venta ${ticketData.sale.numberLabel}`,
+            lines: saleTicketLines(saleInputFromTicket(ticketData, brandDisplayName(ticketData.brand))),
+            target: printTarget,
+          })
+      : null;
   const rollStyle = ticketStyle(invoice.style, brand?.ticket_show_logo);
   const emailFormat: PrintFormat = invoice.style.emailFormat === "a4" ? "a4" : "ticket";
   const getEmailNode = (): HTMLElement | null => emailRef.current;
@@ -471,6 +489,7 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
     printFormat === "a4" ? "Hoja A4" : `Ticket ${rollPaper} mm`,
     saleCopies > 1 ? `${saleCopies} copias` : null,
     printTarget ? printTargetLabel(printTarget) : null,
+    escpos ? "Directa (ESC/POS)" : null,
   ]
     .filter(Boolean)
     .join(" · ");

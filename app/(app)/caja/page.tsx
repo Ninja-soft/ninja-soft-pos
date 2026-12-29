@@ -28,8 +28,11 @@ import { useShiftMovements, useAddMovement } from "@/modules/cash/hooks";
 import { useDropDestinations } from "@/modules/treasury/hooks";
 import { summarize } from "@/modules/cash/api";
 import { ZClosuresHistory } from "@/components/cash/ZClosuresHistory";
-import { usePrintProfiles } from "@/modules/tickets/hooks";
+import { usePrintProfiles, usePrintTarget, useTicketBranding } from "@/modules/tickets/hooks";
 import { webPrintCopies } from "@/lib/print/webPrint";
+import { escposPrinterFor, zReportLines } from "@/lib/print/documentJobs";
+import { enqueueDocument } from "@/lib/print/printDocument";
+import { brandDisplayName } from "@/lib/branding/businessName";
 import { formatCurrency } from "@/lib/utils/format";
 import { exportXlsx } from "@/lib/utils/xlsx";
 import { PAYMENT_METHOD_LABELS as METHOD_LABELS } from "@/lib/utils/paymentMethods";
@@ -57,6 +60,11 @@ export default function CajaPage() {
   // Perfil de impresión del "cierre Z" (H22): copias configuradas por el negocio.
   const { data: printProfiles } = usePrintProfiles();
   const zCopies = printProfiles?.z_close.copies ?? 1;
+  // HW-03: con el perfil del Z en ESC/POS y una impresora directa, va a la
+  // cola del equipo; si no, el diálogo del navegador como siempre.
+  const zTarget = usePrintTarget("z_close");
+  const { data: brand } = useTicketBranding(true);
+  const zEscpos = Boolean(escposPrinterFor(zTarget));
 
   const [modalType, setModalType] = useState<"income" | "expense" | null>(null);
   const [amount, setAmount] = useState("");
@@ -107,6 +115,29 @@ export default function CajaPage() {
         variant: "error",
       });
     }
+  }
+
+  function printZ() {
+    if (zEscpos && shift && summary) {
+      const queued = enqueueDocument({
+        doc: "z_report",
+        label: `Cierre Z · turno ${shift.id.slice(0, 8)}`,
+        lines: zReportLines({
+          business: brandDisplayName(brand ?? null),
+          where,
+          shiftId: shift.id,
+          openedAt: shift.opened_at,
+          printedAt: new Date(),
+          ...summary,
+        }),
+        target: zTarget,
+      });
+      if (queued) {
+        toast({ title: "Cierre Z enviado a la impresora", variant: "success" });
+        return;
+      }
+    }
+    webPrintCopies(zCopies);
   }
 
   async function exportZ() {
@@ -215,7 +246,7 @@ export default function CajaPage() {
               </Button>
               <Button
                 variant="secondary"
-                onClick={() => webPrintCopies(zCopies)}
+                onClick={printZ}
                 title={zCopies > 1 ? `Imprimir Z (${zCopies} copias)` : "Imprimir Z"}
               >
                 <Printer size={16} /> Imprimir Z

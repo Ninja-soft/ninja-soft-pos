@@ -8,7 +8,7 @@ import {
   type ProductPackage,
   type ProductPackageRow,
 } from "@/lib/products/packages";
-import { sanitizeIlike } from "@/lib/utils/search";
+import { hasSearchWords, sanitizeIlike } from "@/lib/utils/search";
 import {
   diffAltCodes,
   diffSaleUnits,
@@ -102,6 +102,36 @@ function searchOr(s: string, altIds: string[]): string {
   return altIds.length ? `${base},id.in.(${altIds.join(",")})` : base;
 }
 
+// PLT-49: la RPC no existe todavía (base sin la migración).
+function isMissingFn(error: { code?: string } | null): boolean {
+  return error?.code === "PGRST202";
+}
+
+// PLT-49 · H161: el query base del listado. Con búsqueda usa la RPC
+// product_search (sin acentos y con las palabras en cualquier orden, también
+// por marca, etiquetas y códigos alternativos); la RLS sigue decidiendo las
+// filas y PostgREST embebe el rubro, filtra, ordena y pagina encima. Con
+// `altIds` (los códigos alternativos que matchean) es la búsqueda de antes
+// (ilike del texto entero), para una base sin la migración. Devuelve el
+// builder SIN ejecutar (no es async: un await lo correría).
+function productsQuery(s: string, altIds: string[] | null, rpcLimit: number | null, count?: "exact") {
+  const supabase = createClient();
+  const cols = "*, categories(name)";
+  const opts = count ? { count } : undefined;
+  const base = supabase.from("products").select(cols, opts).is("deleted_at", null);
+  // Sin palabras útiles la RPC no filtraría: el listado común, con su límite.
+  if (!s || !hasSearchWords(s)) return base;
+  if (!altIds) {
+    return supabase
+      .rpc("product_search" as never, { p_q: s, p_limit: rpcLimit } as never, opts)
+      .select(cols)
+      .is("deleted_at", null) as unknown as typeof base;
+  }
+  // Matchea también por PLU (código corto de 6 dígitos) para tipearlo en el
+  // POS y por los códigos alternativos (H163).
+  return base.or(searchOr(s, altIds));
+}
+
 // H163: la columna sólo viaja si el form la manda (base sin la migración).
 export function usageColumns(input: { usage?: ProductUsage | null }) {
   return input.usage ? { usage: input.usage } : {};
@@ -189,24 +219,20 @@ export const productsApi = {
     categoryId?: string | null,
     brandId?: string | null,
   ): Promise<Product[]> => {
-    const supabase = createClient();
-    let q = supabase
-      .from("products")
-      .select("*, categories(name)")
-      .is("deleted_at", null)
-      .order("name")
-      .limit(200);
     const s = sanitizeIlike(search);
-    if (s) {
-      // Matchea también por PLU (código corto de 6 dígitos) para tipearlo en el
-      // POS y por los códigos alternativos (H163).
-      q = q.or(searchOr(s, await altCodeProductIds(s)));
-    }
-    if (categoryId) q = q.eq("category_id", categoryId);
-    if (brandId) q = q.eq("brand_id", brandId);
-    const { data, error } = await q;
-    if (error) throw error;
-    return (data ?? []) as unknown as Product[];
+    // PLT-49: con filtros de rubro o marca el límite va por fuera de la RPC
+    // (si no, cortaría antes de filtrar).
+    const rpcLimit = categoryId || brandId ? null : 200;
+    const run = (altIds: string[] | null) => {
+      let q = productsQuery(s, altIds, rpcLimit).order("name").limit(200);
+      if (categoryId) q = q.eq("category_id", categoryId);
+      if (brandId) q = q.eq("brand_id", brandId);
+      return q;
+    };
+    let res = await run(null);
+    if (s && isMissingFn(res.error)) res = await run(await altCodeProductIds(s));
+    if (res.error) throw res.error;
+    return (res.data ?? []) as unknown as Product[];
   },
 
   // Cantidad de productos ACTIVOS del tenant (head count, sin traer filas). Lo usa
@@ -248,30 +274,27 @@ export const productsApi = {
     return (data ?? []) as unknown as Product[];
   },
 
-  // Listado paginado server-side (.range + count exact). Búsqueda server-side por
-  // nombre/SKU/código (ilike, saneada para no romper el filtro). Cargar bajo
+  // Listado paginado server-side (.range + count exact). Búsqueda server-side
+  // con product_search (PLT-49; saneada para no romper el filtro). Cargar bajo
   // demanda: trae solo la página pedida.
   listPaged: async (params: ProductsPageParams): Promise<Paged<Product>> => {
-    const supabase = createClient();
     const { page, pageSize, search, categoryId, brandId, serviceTypeId } = params;
     const start = Math.max(0, (page - 1) * pageSize);
     const end = start + pageSize - 1;
 
-    let q = supabase
-      .from("products")
-      .select("*, categories(name)", { count: "exact" })
-      .is("deleted_at", null)
-      .order("name");
     const s = sanitizeIlike(search);
-    if (s) q = q.or(searchOr(s, await altCodeProductIds(s)));
-    if (categoryId) q = q.eq("category_id", categoryId);
-    if (brandId) q = q.eq("brand_id", brandId);
-    // ADR-122: la columna todavía no está en los tipos generados.
-    if (serviceTypeId) q = (q as unknown as { eq: (c: string, v: string) => typeof q }).eq("service_type_id", serviceTypeId);
-
-    const { data, error, count } = await q.range(start, end);
-    if (error) throw error;
-    return { rows: (data ?? []) as unknown as Product[], total: count ?? 0 };
+    const run = (altIds: string[] | null) => {
+      let q = productsQuery(s, altIds, null, "exact").order("name");
+      if (categoryId) q = q.eq("category_id", categoryId);
+      if (brandId) q = q.eq("brand_id", brandId);
+      // ADR-122: la columna todavía no está en los tipos generados.
+      if (serviceTypeId) q = (q as unknown as { eq: (c: string, v: string) => typeof q }).eq("service_type_id", serviceTypeId);
+      return q.range(start, end);
+    };
+    let res = await run(null);
+    if (s && isMissingFn(res.error)) res = await run(await altCodeProductIds(s));
+    if (res.error) throw res.error;
+    return { rows: (res.data ?? []) as unknown as Product[], total: res.count ?? 0 };
   },
 
   // Busca por código exacto (escaneo) con EL resolver de la base (H163,

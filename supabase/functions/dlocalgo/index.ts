@@ -22,6 +22,9 @@
 //     encargado) sin venta vigente (la venta se anula primero). Fila en
 //     dlocalgo_refunds (una devolución viva por cobro) + POST /v1/refunds. El
 //     resultado final llega por dlocalgo_webhook (re-consulta la devolución).
+//   * refund {intent_id, return_refund_id} (PAY-20) → pata de una devolución
+//     del wizard (mp_refunds), con la venta vigente: sólo el cobro completo.
+//     Ver _shared/returnRefundLeg.ts.
 //
 // Gating real: tenant_has_feature_for(tenant,'dlocalgo') en create y refund (y
 // el alta del medio vía payment_method_plan_key('dlocalgo')).
@@ -50,6 +53,13 @@ import {
   type IntentRow,
 } from "../_shared/dlocalgo_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
+import {
+  afterProviderWrites,
+  priorAttempt,
+  returnRefundId,
+  runReturnLeg,
+  type PriorLedgerRow,
+} from "../_shared/returnRefundLeg.ts"; // PAY-20
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
@@ -242,6 +252,87 @@ Deno.serve(async (req: Request) => {
   }
 
   if (action === "refund") {
+    // PAY-20: pata de una devolución del wizard (mp_refunds, return_refund_id).
+    // La autorizó return_sale_v2 (PIN 'reintegro_mp'); el claim valida que la
+    // pida quien la registró o un dueño o encargado, y la feature reintegro_mp.
+    const legId = returnRefundId(b);
+    if (legId) {
+      const { data: legAllowed } = await admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "dlocalgo" });
+      if (legAllowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
+      const out = await runReturnLeg(
+        admin,
+        { refundId: legId, tenantId, userId: user.id, provider: "dlocalgo", intentId: row.id },
+        async (leg) => {
+          // Sólo el cobro completo (return_sale_v2 ya lo exige: provider_refund_full_only).
+          if (row.status !== "approved" || !row.preference_id) return { state: "failed", code: "not_refundable" };
+          const amount = Number(row.amount);
+          if (Math.abs(leg.amount - amount) > 0.005) return { state: "failed", code: "full_only" };
+          // Lo que ya se pidió para ESTA pata: no se vuelve a mandar si pudo salir.
+          const { data: prior, error: priorErr } = await admin
+            .from("dlocalgo_refunds")
+            .select("id, status, error_code, refund_ref")
+            .eq("tenant_id", tenantId)
+            .eq("return_refund_id", leg.id);
+          if (priorErr) return { state: "failed", code: "needs_review:prior_read" };
+          const again = priorAttempt((prior ?? []) as PriorLedgerRow[]);
+          if (again) return again;
+          const { data: refund, error: insErr } = await admin
+            .from("dlocalgo_refunds")
+            .insert({
+              tenant_id: tenantId,
+              intent_id: row.id,
+              return_refund_id: leg.id,
+              payment_id: row.preference_id,
+              amount,
+              status: "requested",
+              requested_by: user.id,
+            })
+            .select("id")
+            .single();
+          if (insErr || !refund) {
+            const dup = (insErr as { code?: string } | null)?.code === "23505";
+            return { state: "failed", code: dup ? "refund_in_progress" : "retry_insert" };
+          }
+          const refundId = (refund as { id: string }).id;
+          const r = await clientFor(creds, envOfIntent(row)).refund(
+            row.preference_id,
+            amount,
+            `${hooksBase()}/dlocalgo?refund=${refundId}`,
+          );
+          const c = classifyRefundResponse(r.httpStatus, r.body);
+          const ledgerUpd = await admin
+            .from("dlocalgo_refunds")
+            .update({ status: c.state, error_code: c.code, refund_ref: c.ref })
+            .eq("id", refundId)
+            .eq("status", "requested");
+          const auditIns = await admin.from("audit_logs").insert({
+            tenant_id: tenantId,
+            actor_user_id: user.id,
+            entity_type: "dlocalgo_refunds",
+            entity_id: refundId,
+            action: `dlocalgo_refund_${c.state}`,
+            after_data: {
+              intent_id: row.id,
+              payment_id: row.preference_id,
+              amount,
+              code: c.code,
+              env: envOfIntent(row),
+              return_refund_id: leg.id,
+              sale_id: leg.sale_id,
+            },
+          });
+          if (ledgerUpd.error || auditIns.error) {
+            console.error("dlocalgo return leg write failed", { leg: leg.id, refundId, ledger: ledgerUpd.error?.message, audit: auditIns.error?.message });
+          }
+          return afterProviderWrites(
+            { state: c.state, code: c.code, ref: c.ref ?? refundId },
+            { ledger: ledgerUpd, audit: auditIns },
+            refundId,
+          );
+        },
+      );
+      return json(out.body, out.http);
+    }
     if (!isManager) return json({ error: "forbidden" }, 403);
     const { data: allowed } = await admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "dlocalgo" });
     if (allowed !== true) return json({ error: "payment_method_not_allowed" }, 403);

@@ -25,6 +25,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ### Fixed
 
+- **Login: "Ingreso staff" alineado bajo la marca.** En el pie de `/login` el acceso del staff quedaba solo en una segunda línea a la izquierda; ahora va debajo de "Un producto de NinjaSoft", a la derecha en desktop y centrado en mobile.
 - **Getnet y Fiserv dejan de ofrecerse como terminal operativa (HW-10 · ADR-053).** Sus adaptadores esperan el kit del adquirente (`specStatus = "pending_kit"`) y toda operación devuelve `spec_pending`. En Configuración › Terminales el protocolo de esas marcas aparece deshabilitado con "Próximamente: falta el kit de <proveedor>" (`adapterOptions`, espejo estático `ADAPTER_SPEC_STATUS`), y en el cobro una caja cuyo adaptador está en `pending_kit` no ve "Tarjeta en terminal" (`chargeableIntegratedTerminal`): queda la Tarjeta en posnet. La conexión física en Diagnóstico sigue disponible para soporte. Sin migración.
 - **Registro de release sin PRs ya publicados.** `release:prepare` / `release:record` ya no suma a la versión los PRs que trae un merge de sincronización de `main` en la tanda (excluye lo alcanzable desde `--from`).
 

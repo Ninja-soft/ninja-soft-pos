@@ -1498,6 +1498,7 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] Worker `platform_invoicing` sobre `_shared/arca`.
   - [ ] PDF en el servidor con `pdf-lib` y Storage privado.
   - [ ] Checklist de producción.
+  - [x] Pantallas de comprobantes, interno y del cliente (FIS-050 · [ADR-251](./17-decision-log.md)): ficha del negocio › Comprobantes, Cobranzas › Comprobantes (estado, reintentar, PDF con URL firmada de 10 min y checklist del emisor con semáforo) y Mi suscripción › Facturas. Sin CUIT muestran "Facturación pendiente". Migración `20270207180000_fis050_platform_documents_screens`; `tests/components/PlatformDocumentsScreens.test.tsx`, `tests/integration/rls-cobranza-comprobantes-pantallas.test.ts`.
   - [ ] *Criterio:* 3 facturas, 1 NC y 1 ND aprobadas en homologación; un timeout incierto no duplica número.
 - [ ] **H131 · F20-5: facturación automática.**
   - [x] Interruptor general y por negocio; factura inmediata o a X días (0 a 60); disparo al cobrar o al generar el cargo (FIS-053 · ADR-245: `auto_invoice_enabled` / `invoice_trigger` / `invoice_delay_days` + override en `tenant_billing_terms`; contracargo o reintegro dentro de la demora cancela; `tests/integration/fis053-platform-auto-invoice.test.ts`).
@@ -1918,13 +1919,13 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F17** | 102/133 | 18 | 13 | 77% | 83% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
-| **F20** | 37/80 | 0 | 43 | 46% | 46% |
+| **F20** | 38/81 | 0 | 43 | 47% | 47% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 730/1348 | 320 | 298 | 54% | 66% |
+| **Total** | 731/1349 | 320 | 298 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

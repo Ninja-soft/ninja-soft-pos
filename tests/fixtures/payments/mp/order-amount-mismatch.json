@@ -1,0 +1,37 @@
+{
+  "_source": "inferido: campos que lee resolveOrder (supabase/functions/_shared/mpOrders.ts); datos sintéticos, sin datos personales; forma de GET /v1/orders/{id} (Orders API, ADR-032)",
+  "description": "Order processed pero cobrada por menos que el intent: no se acredita.",
+  "kind": "mp.order",
+  "intent": {
+    "id": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "amount": 1500
+  },
+  "payload": {
+    "id": "ORD01JQ4S4KY8HWQ6NA5PXB65B3D3",
+    "type": "qr",
+    "external_reference": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "status": "processed",
+    "status_detail": "accredited",
+    "total_amount": "1400.00",
+    "transactions": {
+      "payments": [
+        {
+          "id": "PAY01JQ4S4KY8HWQ6NA5PXMISMA1",
+          "amount": "1400.00",
+          "status": "processed",
+          "status_detail": "accredited",
+          "payment_method": {
+            "id": "visa",
+            "type": "credit_card",
+            "installments": 1
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": "rejected",
+    "amountCents": 140000,
+    "reason": "amount_mismatch"
+  }
+}

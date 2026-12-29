@@ -1,0 +1,23 @@
+{
+  "_source": "inferido: campos que lee resolveOrder (supabase/functions/_shared/mpOrders.ts); datos sintéticos, sin datos personales; forma de GET /v1/orders/{id} (Orders API, ADR-032)",
+  "description": "Order QR vencida sin pago.",
+  "kind": "mp.order",
+  "intent": {
+    "id": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "amount": 1500
+  },
+  "payload": {
+    "id": "ORD01JQ4S4KY8HWQ6NA5PXB65B3D3",
+    "type": "qr",
+    "external_reference": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "status": "expired",
+    "status_detail": "expired",
+    "total_amount": "1500.00",
+    "transactions": {
+      "payments": []
+    }
+  },
+  "expect": {
+    "status": "expired"
+  }
+}

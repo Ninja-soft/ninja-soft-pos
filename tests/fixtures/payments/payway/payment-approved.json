@@ -1,0 +1,24 @@
+{
+  "_source": "inferido: campos que lee decidePaymentStatus (supabase/functions/_shared/payway.ts); datos sintéticos, sin datos personales; forma de GET {v2}/payments/{id} (monto en centavos)",
+  "description": "Pago aprobado con monto exacto en centavos.",
+  "kind": "payway.payment",
+  "intent": {
+    "id": "7c3e9a1b-2d4f-4e6a-8b0c-1d2e3f4a5b6c",
+    "amount": 12500,
+    "siteTransactionId": "7c3e9a1b-2d4f-4e6a-8b0c-1d2e3f4a5b6c"
+  },
+  "payload": {
+    "id": 98765432,
+    "site_transaction_id": "7c3e9a1b-2d4f-4e6a-8b0c-1d2e3f4a5b6c",
+    "status": "approved",
+    "amount": 1250000,
+    "currency": "ars",
+    "payment_method_id": 1,
+    "bin": "450799",
+    "installments": 1
+  },
+  "expect": {
+    "status": "approved",
+    "amountCents": 1250000
+  }
+}

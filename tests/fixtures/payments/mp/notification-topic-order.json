@@ -1,0 +1,24 @@
+{
+  "_source": "inferido: campos que lee parseOrderNotification (supabase/functions/_shared/mpOrders.ts); datos sintéticos, sin datos personales; aviso de webhook de Mercado Pago",
+  "description": "Aviso topic order (order.processed). Sólo se toma data.id; la order se re-lee de la API.",
+  "kind": "mp.notification",
+  "query": "",
+  "payload": {
+    "action": "order.processed",
+    "api_version": "v1",
+    "date_created": "2026-11-17T10:00:00.000-03:00",
+    "live_mode": true,
+    "type": "order",
+    "user_id": "4242",
+    "data": {
+      "id": "ORD01JQ4S4KY8HWQ6NA5PXB65B3D3",
+      "external_reference": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+      "status": "processed",
+      "total_amount": "1500.00"
+    }
+  },
+  "expect": {
+    "type": "order",
+    "ref": "ORD01JQ4S4KY8HWQ6NA5PXB65B3D3"
+  }
+}

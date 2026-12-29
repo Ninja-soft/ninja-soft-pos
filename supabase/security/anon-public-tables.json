@@ -1,5 +1,5 @@
 {
-  "_doc": "Tablas de `public` que anon puede LEER a propósito por el Data API (SEC-49c · ADR-211). El barrido de superficie (scripts/security/surface-sweep.mjs) las reporta como `allowlisted` en vez de `medium`. Sólo `select`: anon nunca escribe por el Data API (SEC-07). tests/unit/anonAllowlist.test.ts exige que cada una tenga select de anon en grants.expected.json y RLS activa.",
+  "_doc": "Tablas de `public` que anon puede LEER a propósito por el Data API (SEC-49c · ADR-211). El barrido de superficie (scripts/security/surface-sweep.mjs) las reporta como `allowlisted` en vez de `medium`. Sólo `select`: anon nunca escribe por el Data API (SEC-07). tests/unit/anonAllowlist.test.ts exige que cada una tenga select de anon en grants.expected.json y RLS activa. Desde SEC-67 (ADR-238) son las ÚNICAS tablas con SELECT de anon: el test exige que el SELECT de anon en grants.expected.json sea exactamente esta lista.",
   "tables": [
     {
       "name": "features",

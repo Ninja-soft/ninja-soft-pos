@@ -200,6 +200,19 @@ function ArcaAdjustments({ config, canWrite }: { config: ArcaConfig; canWrite: b
             aria-label="Facturas de prueba"
           />
         </SettingRow>
+        {s?.email_on_cae !== undefined && (
+          <SettingRow
+            label="Reenviar la factura con CAE por email"
+            description="Si le mandaste el comprobante al cliente antes de que ARCA lo autorizara, cuando llega el CAE le llega otro email con los datos de la factura y el enlace para verificarla. Una sola vez por factura, con el email de tu negocio."
+          >
+            <Switch
+              checked={Boolean(s.email_on_cae)}
+              onCheckedChange={(v) => save({ email_on_cae: v })}
+              disabled={!canWrite || m.saveSettings.isPending}
+              label="Reenviar con CAE"
+            />
+          </SettingRow>
+        )}
       </SettingsCard>
 
       <SettingsCard title="Certificados" description="La clave privada nunca se muestra: queda cifrada en el servidor.">

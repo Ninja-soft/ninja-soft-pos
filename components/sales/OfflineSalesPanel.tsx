@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CloudOff } from "lucide-react";
+import { CloudOff, Printer } from "lucide-react";
 import { Segmented } from "@/components/ui/Segmented";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Button } from "@/components/ui/Button";
@@ -21,6 +21,9 @@ import {
 } from "@/modules/pos/offline/api";
 import { provisionalCode } from "@/lib/pos/offline/queue";
 import { conflictLabel, offlineErrorLabel, reasonLabel } from "@/lib/pos/offline/sync";
+import { useProvisionalMarks, useSalesCaeStatus } from "@/modules/arca/hooks";
+import { needsCaeReprint } from "@/lib/tickets/caeReprint";
+import { TicketModal } from "@/components/sales/TicketModal";
 
 // "Ventas offline con problemas" (ADR-077): lo que no se pudo registrar al
 // sincronizar queda acá para el dueño o encargado; nunca se pierde. También
@@ -56,6 +59,16 @@ export function OfflineSalesPanel({ storeId, canResolve }: { storeId: string | n
   );
   const { data: products } = useProductsByIds(productIds);
   const nameOf = (id?: string | null) => (id ? (products ?? []).find((p) => p.id === id)?.name ?? null : null);
+
+  // FIS-002: si el ticket OFF-… de la venta se imprimió en este equipo (sin
+  // CAE) y su factura ya está autorizada, se ofrece reimprimirla (nunca sola).
+  const marks = useProvisionalMarks();
+  const markedSaleIds = useMemo(
+    () => (rows ?? []).filter((r) => r.status === "synced" && r.sale_id && marks[r.sale_id]).map((r) => r.sale_id!),
+    [rows, marks],
+  );
+  const caeStatus = useSalesCaeStatus(markedSaleIds);
+  const [reprintSaleId, setReprintSaleId] = useState<string | null>(null);
 
   const [noteFor, setNoteFor] = useState<{ row: OfflineSaleRow; action: NoteAction } | null>(null);
   const [note, setNote] = useState("");
@@ -144,6 +157,15 @@ export function OfflineSalesPanel({ storeId, canResolve }: { storeId: string | n
                   </ul>
                 )}
                 {r.resolution_note && <p className="text-xs text-muted-foreground">Nota: {r.resolution_note}</p>}
+                {r.sale_id &&
+                  needsCaeReprint({ mark: marks[r.sale_id], hasCae: Boolean(caeStatus.data?.[r.sale_id]) }) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <span className="text-xs text-success">Ya tiene CAE: el ticket impreso era provisorio.</span>
+                      <Button size="sm" variant="secondary" onClick={() => setReprintSaleId(r.sale_id)}>
+                        <Printer size={15} aria-hidden /> Reimprimir con CAE
+                      </Button>
+                    </div>
+                  )}
                 {canResolve && attention && (
                   <div className="flex flex-wrap gap-2 pt-1">
                     {r.status === "needs_review" ? (
@@ -180,6 +202,15 @@ export function OfflineSalesPanel({ storeId, canResolve }: { storeId: string | n
             );
           })}
         </ul>
+      )}
+
+      {reprintSaleId && (
+        <TicketModal
+          open
+          onOpenChange={(o) => !o && setReprintSaleId(null)}
+          saleId={reprintSaleId}
+          startWith="print"
+        />
       )}
 
       <Modal

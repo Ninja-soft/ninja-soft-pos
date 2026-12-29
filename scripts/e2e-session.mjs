@@ -37,7 +37,17 @@ if (!email) fail("falta E2E_EMAIL (owner del tenant QA)");
 const host = new URL(url).hostname;
 const ref = process.env.E2E_SUPABASE_REF ?? host.split(".")[0];
 
-const gen = await fetch(`${url}/auth/v1/admin/generate_link`, {
+// Errores de red con un mensaje fijo: el stack de fetch incluye el host del
+// proyecto y el nightly (OPS-19) corre en un repo público.
+async function post(what, target, init) {
+  try {
+    return await fetch(target, init);
+  } catch {
+    fail(`${what}: error de red`);
+  }
+}
+
+const gen = await post("generate_link", `${url}/auth/v1/admin/generate_link`, {
   method: "POST",
   headers: {
     apikey: service,
@@ -50,7 +60,7 @@ if (!gen.ok) fail(`generate_link falló (HTTP ${gen.status})`);
 const { hashed_token: tokenHash } = await gen.json();
 if (!tokenHash) fail("generate_link no devolvió hashed_token");
 
-const ver = await fetch(`${url}/auth/v1/verify`, {
+const ver = await post("verify", `${url}/auth/v1/verify`, {
   method: "POST",
   headers: { apikey: anon, "Content-Type": "application/json" },
   body: JSON.stringify({ type: "magiclink", token_hash: tokenHash }),

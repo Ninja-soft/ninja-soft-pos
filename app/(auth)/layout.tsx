@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import type { Route } from "next";
+import { Undo2 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { UserRound } from "lucide-react";
 import { LogoNinjaPos, LogoNinjaSoft } from "@/components/brand/Logo";
@@ -8,6 +10,7 @@ import { ValuePanel } from "@/components/auth/ValuePanel";
 import { RememberedBusinessChip } from "@/components/auth/RememberedBusinessChip";
 import { cn } from "@/lib/utils/cn";
 import { LAST_BUSINESS_KEY } from "@/lib/auth/rememberedBusiness";
+import { WITHDRAWAL_LINK_LABEL, WITHDRAWAL_PATH } from "@/lib/legal/arrepentimiento";
 
 // Layout de auth (login, signup, recuperar, blanquear, login interno).
 // Desktop (lg+): dos columnas, panel de marca fijo a la izquierda y el
@@ -80,7 +83,16 @@ export default function AuthLayout({
             isSignup ? "py-5" : "py-6",
           )}
         >
-          <span className="flex items-center gap-2">
+          {/* Res. 424/2020 SCI: link "Botón de arrepentimiento" de acceso
+              directo desde la página de inicio, sin registro (FIS-055). */}
+          <Link
+            href={WITHDRAWAL_PATH as Route}
+            className="inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-sm font-semibold text-foreground underline underline-offset-4 outline-none transition hover:text-ninja-flameSoft focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Undo2 size={15} aria-hidden />
+            {WITHDRAWAL_LINK_LABEL}
+          </Link>
+          <span className="inline-flex items-center gap-2">
             <span>Un producto de</span>
             <a
               href="https://soft.ninja"

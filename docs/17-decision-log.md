@@ -8386,6 +8386,540 @@ No había ninguna tabla de errores ni de incidentes: los fallos de crons quedaba
 
 `select cron.unschedule('ops-collector');` (la tabla y las funciones pueden quedar: sin el job nadie escribe salvo el server de Next).
 
+---
+
+## ADR-231: Workflow nocturno contra producción: healthcheck, smoke QA opt-in y drift (OPS-19)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-098 (smoke de piloto y healthcheck), SEC-04 (`drift.yml`), ADR-220 (OPS-32, `ops=1` + `x-health-token`), ADR-226 (OPS-18, Playwright en CI)
+
+### Contexto
+
+El roadmap F1.5 pide la primera corrida verde del smoke con sesión QA contra producción (`docs/13-deployment.md` §11.2) y no había nada automático que la repitiera. `drift.yml` ya corría `deploy-check --remote --advisors` cada noche a la misma hora. El repo es público: los artefactos y los logs los ve cualquiera, y las trazas de Playwright llevan las cookies de sesión.
+
+### Decisión
+
+1. **`.github/workflows/nightly.yml`** (`0 9 * * *` UTC + `workflow_dispatch`) con `prod-health`, `prod-smoke`, `prod-drift` y `nightly-report`.
+2. **`prod-drift` reusa `drift.yml`** por `workflow_call` (con sus dos secrets explícitos, nunca `secrets: inherit`) y `drift.yml` pierde su `schedule`: una sola corrida por noche, el mismo issue `drift`.
+3. **`prod-health`** pega a `/api/health?deep=1` (público, sólo lectura) con 3 intentos; con el secret `HEALTH_OPS_TOKEN` suma `ops=1` y `x-health-token` (OPS-32: si el endpoint todavía no lo soporta, lo ignora). No necesita secrets, así que corre siempre.
+4. **`prod-smoke` es opt-in doble:** los 5 secrets del environment `prod-smoke` **y** la variable `NIGHTLY_PROD_SMOKE=1`. El smoke escribe en el tenant QA (producto, turno, venta anulada); la variable permite apagarlo sin tocar secrets y deja el resto del nightly estrictamente de sólo lectura. Sin reintentos (`--retries=0`): un smoke a medias no se repite en prod. Al final cierra la sesión QA (`/auth/v1/logout`).
+5. **Secretos:** el service role sólo entra al paso "Sesión QA" (`e2e-session.mjs`); los tokens se enmascaran antes de pasar a `$GITHUB_ENV`; nunca se suben artefactos ni trazas (`--trace=off`); al resumen del healthcheck sólo va el `ok` de cada chequeo. `tests/unit/nightlyWorkflow.test.ts` lo vigila.
+6. **Falla → issue "Nightly rojo"** (label `nightly`), abierto o comentado, con el resultado de cada job.
+
+**Alternativas descartadas.** (0) Confiar sólo en el chequeo de `github.ref` del workflow: una rama puede cambiarlo; la barrera real es *deployment branches = main* del environment. (a) Copiar el job de drift dentro de `nightly.yml`: dos lógicas de issue y dos corridas por noche contra la Management API. (b) Environment con *required reviewers*: la corrida nocturna quedaría esperando una aprobación; se usa *deployment branches = main*. (c) Smoke prendido con sólo cargar los secrets: escribiría en prod sin una decisión explícita.
+
+### Riesgos y seguimiento
+
+- Los `schedule` corren desde `main`: el nightly arranca cuando la tanda llega a `main`. La primera corrida verde y los secrets son OPS-20 (Lucas).
+- Si el tenant QA de prod pierde el owner, la caja o la feature que usa el smoke, el nightly queda rojo: es lo esperado.
+- El job `prod-smoke` usa el environment aunque se saltee: GitHub lo crea si no existe y registra un deployment por noche.
+
+### Rollback
+
+Borrar la variable `NIGHTLY_PROD_SMOKE` (apaga el smoke) o deshabilitar el workflow; para volver al drift propio, restaurar el `schedule` de `drift.yml`.
+
+---
+
+## ADR-232: Ticket que se actualiza con el CAE y "Reimprimir con CAE" sugerido, nunca automático (FIS-002)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Base:** ADR-072, ADR-077, ADR-111, ADR-169
+
+### Contexto
+
+Una venta fiscal puede salir del mostrador con un ticket sin CAE: el "Imprimir provisorio" de la ventana del ticket (ADR-111) cuando ARCA tarda o falla, o el ticket `OFF-…` de una venta hecha sin conexión (ADR-077). Cuando el comprobante queda aprobado, nadie avisaba que había que reimprimirlo, y la pantalla Ventas offline no ofrecía la reimpresión. `docs/33` §9 pide "reimpresión y reenvío automático del ticket con CAE" (el reenvío por email es FIS-003).
+
+### Decisión
+
+1. **Hook `useFiscalDocStatus(saleId)`** (`modules/arca/hooks.ts`): lee `fiscal_documents` por RLS (nunca `service_role`), comparte la caché con `useSaleFiscalDocuments`. Consulta sólo mientras hay un comprobante `pendiente` / `enviando`: cada 5 s hasta 2 min y después se detiene, con un botón **"Actualizar estado"** manual. La ventana del ticket recién cobrado mantiene los 2 s de ADR-111 durante los primeros 20 s (`fastMs` / `fastForMs`); antes consultaba cada 2 s sin tope mientras estuviera abierta. Lógica pura en `fiscalPollDelay` (`lib/tickets/caeReprint.ts`).
+2. **El ticket se actualiza solo**: al pasar a `aprobado`, la ventana reemplaza el aviso de provisorio por la factura (tipo y número, CAE, vencimiento y QR) sin recargar — el comprobante se arma desde el mismo documento fiscal.
+3. **Marca local "último ticket impreso sin CAE"** en `localStorage` del equipo (`ninja:fis002:provisional-prints`, sale_id → `provisionalAt` / `offline` / `caeAt`; máximo 300 ventas y 45 días). Se marca al imprimir sin CAE; el ticket `OFF-…` impreso sin conexión se recuerda por `client_sale_id` (`ninja:fis002:offline-printed`) y al sincronizar (`onSynced` del POS) pasa a la marca de la venta; se limpia al imprimir con CAE. "Impreso" = se mandó a imprimir (el navegador no avisa si se cancela el diálogo). No es dato de negocio: si se pierde, sólo se pierde la sugerencia. Sin migración ni cambio de esquema.
+4. **"Reimprimir con CAE"** visible sólo si el último ticket impreso en este equipo era provisorio u `OFF-…` (marca local) **y** el comprobante ya tiene CAE: en la ventana del ticket / detalle de la venta (aviso "Llegó el CAE"), en **Ventas offline** (filas registradas con marca, consulta mínima `fiscal_documents` por `sale_id in (…)` en lotes de 100, índice `fiscal_documents_sale_idx`) y en la **ficha del cliente** (sólo ventas con marca local; el botón Reimprimir pasa a "Reimprimir con CAE").
+5. **Nunca se reimprime solo** (default de la tarjeta): se avisa y se ofrece el botón, para no gastar papel ni duplicar tickets en el mostrador.
+
+**Alternativas descartadas.** (a) Columna `sales.last_printed_without_cae` en la base: compartiría la marca entre equipos, pero exige migración, RPC y una escritura por impresión para una sugerencia; la tarjeta pide local. (b) IndexedDB: la cola offline ya lo usa, pero para un mapa chico `localStorage` es síncrono y alcanza.
+
+### Riesgos y seguimiento
+
+- La marca es por equipo: un provisorio u `OFF-…` impreso en otra caja no se sugiere en esta.
+- Consulta del comprobante: el polling sólo mira el de la venta (`origin = 'sale'`); una NC en camino no lo mantiene.
+- FIS-003 suma el reenvío automático por email al aprobar.
+
+### Rollback
+
+Revertir el PR (sin migración ni Edges). Las marcas en `localStorage` quedan huérfanas y no molestan.
+
+---
+
+## ADR-233: Grabador de fixtures SOAP reales de ARCA, saneados (FIS-004)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-072 (cliente ARCA y fixtures sintéticos), ADR-110 / ADR-117 (padrón A5)
+
+### Contexto
+
+Los tests de ARCA usan sobres armados a mano (`tests/fixtures/arcaSoap.ts`, `padronA5.ts`): si ARCA contesta algo distinto de lo que dice el WSDL, los parsers no se enteran. El criterio de F3 pide tests con fixtures grabados, y FIS-006 (runner de 100 comprobantes) y FIS-008 (banco de caos) necesitan un ARCA falso. El repo es público: un grabado no puede llevar Token, Sign, CUIT, CAE ni datos del certificado.
+
+### Decisión
+
+1. **`scripts/arca-record-fixtures.mjs` + núcleo `scripts/arca/recorder.ts`.** Reusa `createWsfeClient` / `loginCms` / `postSoap` de `_shared/arca/client.ts` con un `fetch` que guarda request y response crudos. Endpoints fijos de homologación (`wsaahomo`, `wswhomo`, `awshomo`); `assertHomologacion` corta cualquier otra URL antes de salir a la red y el CLI aborta con un certificado cuyo emisor no sea "Computadores Test". Lo corre Lucas (FIS-005); el agente nunca llama a ARCA.
+2. **Saneador `tests/fixtures/arca/sanitize.ts`** con estado por sesión, así el mismo CAE o la misma CUIT dan el mismo reemplazo en todos los archivos (FECompConsultar sigue cruzando con FECAESolicitar). Token / Sign / `in0` por placeholders; CUIT válidas (también con guiones y dentro del ticket escapado de WSAA) por CUIT falsas válidas desde `20000000001`; DNI por `12345678`; CAE / CAEA por patrones fijos de 14 dígitos; nombres, domicilio y CN del certificado por textos fijos. **Fechas:** se corren de mes (la grabación cae en enero de 2026, mismo día y hora) en vez de un placeholder literal: los parsers siguen leyendo AAAAMMDD / ISO y los intervalos (vencimiento del CAE, quincena del CAEA, vigencia del ticket) siguen cerrando. Las de catálogo (`FchDesde` / `FchHasta`) quedan.
+3. **Dos chequeos:** `assertClean` en el grabador (falla sin mostrar el valor y ese archivo no se escribe; nada se escribe hasta terminar la corrida) y `findLeaks`, sin estado, en el test sobre lo ya commiteado.
+4. **Casos que no se logran** (ARCA no aprueba la B, no devuelve 10016, el 501 que no se puede provocar) no se graban "a medias": quedan en `manifest.skipped` con el motivo y sigue valiendo el sintético. La Factura A se nombra por lo que contestó ARCA (`a-observaciones`, `a-aprobado` o `a-rechazado`).
+5. **ARCA falso `tests/fixtures/arca/fakeArca.ts`** sobre los sintéticos, con numeración por serie (10016 si no es último + 1), CAE recordados para FECompConsultar y `enqueue(op, reply)` (XML, HTTP o timeout) para FIS-006 / FIS-008. `--dry-run` y la semilla de `arcaRecorded.test.ts` lo usan: el camino completo grabar → sanear → escribir → parsear corre en CI sin certificado.
+6. Los grabados conviven con los sintéticos (decisión por defecto de la tarjeta); `tests/fixtures/arca/recorded/` arranca vacía y el test se saltea.
+
+**Alternativas descartadas.** Fechas por un literal (`FECHA`): rompe parsers y los intervalos. Una sola CUIT falsa para todo: pierde la diferencia emisor / receptor. Sanear en el test en vez de en el grabador: el dato real llegaría al disco del repo. Grabar en `tests/fixtures/arcaSoap.ts`: mezcla sintético y real.
+
+### Riesgos residuales
+
+- El saneador conoce los tags de hoy: un campo nuevo de ARCA con un dato personal que no sea CUIT, CAE ni uno de los nombres listados pasaría. Mitigación: revisar el diff antes de commitear (docs/33 §7) y sumar el tag a `NAME_TAGS`.
+- Graba en homologación de verdad (una B, una A y un rechazo por corrida): consume números de la serie de homologación.
+
+### Rollback
+
+Borrar `scripts/arca-record-fixtures.mjs`, `scripts/arca/`, `tests/fixtures/arca/` y los tres tests. No toca la base ni las Edges.
+
+---
+
+## ADR-234: Reversa proporcional de percepciones en devoluciones: registro, reporte del mes y asiento (FIS-014)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar con contador) · **Migración:** `20270204130000_fis014_reversa_percepciones_devolucion.sql` · **Base:** ADR-068 (percepciones, resto mayor), ADR-072 (NC con `Tributos` escalados), ADR-171 / H158 (asiento con percepciones a su pasivo), ADR-076 (Libro IVA Digital)
+
+### Contexto
+
+La NC de una devolución ya escalaba los `Tributos` al total devuelto (`scaleBreakdown` en `supabase/functions/_shared/arca/comprobante.ts`), pero el registro de percepciones practicadas no: `report_iva_ventas` (base de la DDJJ de percepciones de IIBB e IVA y, más adelante, de SICORE / ARBA / e-ARCIBA, FIS-035 y FIS-036) sumaba sólo `sales.perception_total` y `sale_tax_lines`. Una factura A con $30 de percepción ARBA y una devolución del 50 % seguía declarando $30. El asiento de la devolución (H158) mandaba todo el total devuelto a "Devoluciones" + IVA, sin bajar el pasivo de percepciones.
+
+### Decisión
+
+1. **Tabla `sale_return_tax_lines`** (uuid, `tenant_id`, `return_id`, `sale_id`, `sale_tax_line_id`, impuesto, jurisdicción, régimen, `base` y `amount` **negativos**; único por devolución × línea de percepción). RLS de lectura igual a `sale_tax_lines` (negocio actual o `internal_scope()`); `authenticated` sólo `SELECT`; la escribe un trigger.
+2. **Proporcional al total devuelto, nunca por ítem** (default de la tarjeta). `_sale_return_perception_split(return)` replica en SQL `breakdownFromSale` + `scaleBreakdown`: mismos componentes (no gravado, exento, base e IVA por alícuota ascendente, cada tributo en orden `created_at, id`, neto suelto), mismos atajos (letra C, venta sin desglose al 21 %), y el resto mayor de `_tax_allocate` (el de ADR-068). Así la reversa de cada percepción es **la misma que lleva el `Tributos` de la NC**, al centavo. Devolución ≥ total de la venta → cada percepción entera.
+3. **Trigger `sale_return_tax_lines_sync`** (after insert / update of `total` en `sale_returns`): arma o corrige las líneas en la misma transacción, para `return_sale`, `return_sale_v2` y cualquier otro camino. No depende de la feature `percepciones_retenciones` ni de `facturacion_afip`: si la venta tuvo percepción, la reversa se registra igual (corrección fiscal aunque el addon se haya dado de baja después). Backfill de las devoluciones existentes (en prod hoy no hay percepciones practicadas: 0 filas).
+4. **`report_iva_ventas`**: `perception_total` y `perceptions[]` = ventas del período − reversas de las devoluciones **con fecha (AR) en el período**, de ventas vigentes (`completed`; una venta anulada sale entera, con sus devoluciones). Claves nuevas `perception_returned` y, por régimen, `returned` / `returns`. `by_store` sigue siendo de las ventas (sin cambio). El resto del reporte (IVA, totales) no cambia: fuera de alcance.
+5. **Asiento de la devolución (`acc_sync_sale_return`)**: con `vat_mode <> 'none'` y reversas, debita "Percepciones practicadas a depositar" (IIBB / IVA, las cuentas de H158) y separa el IVA sobre `total − percepciones`. Asientos ya generados no se tocan.
+6. **Auditoría**: las líneas son derivadas de la devolución (que ya queda registrada); no escriben `audit_logs`.
+
+**Alternativas descartadas.** (a) Líneas negativas en `sale_tax_lines`: el worker de ARCA y el Libro IVA leen esas líneas para armar la factura; mezclar reversas rompería la factura original. (b) Prorrateo por ítem devuelto o sólo entre percepciones: no coincide al centavo con el `Tributos` de la NC.
+
+### A revisar con un contador (decidido por agente)
+
+- La reversa se imputa al **mes de la devolución** (fecha de la NC), no al de la factura.
+- La reversa se registra aunque el negocio no emita la NC electrónica (sin `facturacion_afip`), porque el reintegro al cliente incluye la percepción.
+- Proporción por el total devuelto (con la percepción incluida, como `return_sale` calcula el reintegro).
+
+### Riesgos
+
+- El resto mayor en SQL es exacto y el de TS usa `number`: en un empate de restos muy improbable podrían diferir en 1 centavo de una percepción. El total de la NC no cambia.
+- Varias devoluciones parciales: cada una escala por separado (como cada NC), así que su suma podría pasar la percepción facturada por 1 centavo. El registro **tiene tope**: una devolución no revierte más de lo que queda sin revertir de esa percepción. En ese caso puntual el registro difiere en 1 centavo del `Tributos` de la última NC. **Seguimiento:** el worker (`planDocument`, `scaleBreakdown`) tiene el mismo efecto en la NC y conviene escalar por el acumulado devuelto en TS y SQL a la vez.
+- `allocate` en TS usa `number`: con ventas muy grandes (desde unos $2M) el producto pasa 2^53 y la NC puede diferir en 1 centavo del cálculo exacto en SQL. Seguimiento: pasar `allocate` a BigInt.
+- `by_store[].perceptions` del reporte sigue siendo bruto (sólo ventas); el total y el detalle por régimen son netos.
+- El asiento de la devolución sigue separando el IVA por alícuota de producto (`acc_vat_split`, H161), no con el `ImpIVA` de la NC; cuadra, pero puede diferir en centavos del Libro IVA (deuda previa).
+
+### Rollback
+
+`drop trigger sale_return_tax_lines_sync on public.sale_returns;` y restaurar `report_iva_ventas` (20261028100200) y `acc_sync_sale_return` (20270112100000). La tabla puede quedar.
+
+---
+
+## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270204140000_fis046_platform_run_guard.sql` · **Base:** ADR-229 (OPS-35, recolector de incidentes), ADR-131 (H136, conciliación de MP), ADR-208 (no aplica: el job no hace http)
+
+### Contexto
+
+La tarjeta FIS-046 (cola autónoma, contexto de 2026-11) decía que `platform_mp_reconcile` no grababa corridas desde el 2026-11-04 aunque pg_cron marcaba "succeeded". **Verificado en prod el 2026-12-27: no era así.** `platform_mp_recon_runs` tiene 75 corridas, todas `ok`, una por día desde el 2026-10-15 sin huecos (incluidas las del 04/11 al 16/11). La última es del 2026-12-27 07:00 UTC, y `function_edge_logs` muestra `POST | 200` de la Edge a esa hora. No hubo un fallo que corregir: fue un error de lectura cuando se armó la tarjeta.
+
+El punto ciego que la motivó sí existe. pg_cron marca `succeeded` apenas encola el `net.http_post`. Si la Edge falla (401 por `verify_jwt`, secreto rotado, error antes de `platform_recon_begin`), el recolector de OPS-35 no lo ve, porque sólo mira `cron.job_run_details`.
+
+### Decisión
+
+1. **`ops_platform_run_signals(p_now)`**, SECURITY DEFINER, sólo `service_role`. Para cada cron de plataforma con tabla de corridas propia, si el job existe y está activo:
+   - `norun:<jobname>` (high): la última corrida **de cron** (no manual) es más vieja que la ventana. Ventanas:
+     - `platform-mp-reconcile` / `platform_mp_recon_runs`: 26 h (es diario).
+     - `platform-fx-sync` / `platform_fx_runs`: 26 h, o 74 h si la última corrida fue un viernes UTC. Corre lun-vie 13-18 UTC y graba una fila por corrida, feriados incluidos. De viernes 18 a lunes 13 son 67 h.
+   - `badrun:<jobname>` (medium): la última corrida de cron quedó `degraded` o `error`, o sigue `running` hace más de 1 h. Así una credencial de MP vencida, que la Edge ya graba como `degraded`, también avisa: la decisión por defecto de la tarjeta.
+   - Costo: una lectura de 1 fila por índice (`started_at desc` / `created_at desc`) por job.
+2. **`ops_collect_incidents()`** se recrea con el cuerpo de OPS-35 completo, más la sección 1b:
+   - Hace upsert de cada señal como incidente `cron`: count 1 al abrir y 0 mientras siga.
+   - Resuelve los `norun:` / `badrun:` cuya señal desapareció.
+   - Excluye esos prefijos de la resolución de fallos de cron por "24 h sin fallos".
+   - Suma `platform_runs` al resultado.
+3. Los incidentes salen por el mismo canal que el resto (OPS-36 avisará al staff). No se agrega UI.
+
+**Alternativas descartadas.**
+- (a) Una tabla registro de crons vigilados: más superficie para dos jobs. El día que haya un tercero, se suma una fila al `values` y una rama de lectura.
+- (b) Comparar contra `net._http_response`: se purga a las 6 h y no dice si la Edge grabó la corrida.
+- (c) Mirar sólo el código HTTP de la Edge en los logs: no es accesible desde SQL.
+
+### Riesgos y seguimiento
+
+- `nubceo_runs`, `catalog_sync_runs` y `staff_payout_runs` son por negocio y no entran.
+- Si cambia el horario de un job, revisar su ventana.
+- Todas las corridas de conciliación dieron "0 pagos de Mercado Pago en 72 h": que eso sea real lo revisa FIS-047, con Lucas.
+- El cron `platform-mp-reconcile` en prod todavía tiene la URL del proyecto escrita en el comando (job 40). No hace daño en prod, pero no sigue ADR-208. Queda fuera de alcance.
+- Un job desactivado a propósito (`cron.job.active = false`) no da señal y resuelve sus `norun:` / `badrun:` abiertos. Si hace falta avisar también de eso, sumar una señal aparte.
+- `sample` pasa por `ops_redact`, que no reconoce tokens de MP (`APP_USR-…`). Hoy la Edge sólo graba en `message` textos fijos (`mpErrorMessage`, `NO_CREDENTIALS`) y conteos, nunca la respuesta cruda de MP.
+
+### Rollback
+
+Recrear `ops_collect_incidents()` desde `20270203180000_ops35_ops_incidents.sql` (sin la sección 1b) y `drop function public.ops_platform_run_signals(timestamptz);`.
+
+---
+
+## ADR-236: Adjuntos en la cola de emails de sistema por referencia a Storage (FIS-052)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270204150000_fis052_system_email_attachments.sql` · **Base:** H131, SEC-65 (buckets públicos sólo imágenes), ADR-229 (`ops_incidents`), ADR-123 (adjuntos en `_shared/mailer.ts`)
+
+### Contexto
+
+`system_emails` no tenía columna de adjuntos (verificado en prod el 2026-12-27) y `process_pending_emails` mandaba sólo HTML por Resend o SMTP. FIS-053 necesita mandar la factura y el recibo de plataforma con el PDF por la cola.
+
+### Decisión
+
+1. **`system_emails.attachments jsonb`** (nullable): lista de `{bucket, path, filename, content_type}`. Nunca el binario. CHECK `system_emails_attachments_shape`: array de hasta 10 elementos. La forma de cada elemento la valida la Edge (una referencia mala no frena el email).
+2. **Bucket privado `system-email-attachments`** (5 MB por archivo; PDF, XML, texto, CSV, PNG, JPEG). Ruta `<tenant_id>/...` o `platform/...`. Escribe sólo `service_role` (sin policies de escritura); lee por RLS el **dueño** del negocio de su carpeta (`current_tenant_id()` + `stock_my_role() = 'owner'`). El staff no lee por RLS: lo sirve el server con `service_role`.
+3. **`process_pending_emails`** resuelve los adjuntos en cada intento con `_shared/emailAttachments.ts` (módulo puro, testeado en vitest): descarga con `service_role`, base64 por bloques, **tope de 5 MB por email** (suma). Sólo acepta buckets de `ATTACHMENT_BUCKETS` (hoy uno) y rutas cuya primera carpeta es el `tenant_id` de la fila o `platform` (como lee con `service_role`, la RLS no lo frena): el despachador no puede servir de puente a otros buckets ni mandar el archivo de un negocio en el email de otro. El `content_type` declarado se limita a los tipos del bucket (si no, `application/octet-stream`). Resend recibe `attachments[{filename, content, content_type}]`; SMTP, el formato de nodemailer con `encoding: base64`.
+4. **Decisión por defecto de la tarjeta**: si un archivo no existe, falla la descarga o se pasa del tope, el email **sale igual sin ese adjunto**, con un bloque antes de `</body>` con el **link firmado** (72 h: es un token al portador, se acota; si no se puede firmar, el aviso "no disponible") y un **evento de error** `ops_incident_upsert('edge', 'process_pending_emails:attachment', 'medium', ...)` con el id del email y la ruta (sin PII). El audit `pending_emails_processed` suma `attachment_problems`.
+
+**Alternativas descartadas.** (a) Guardar el binario en base64 en la fila: infla la tabla y el WAL, y la cola se lee cada 5 min. (b) Reintentar el email hasta que aparezca el archivo: un PDF que nunca se generó bloquearía la factura; con el link el cliente igual la recibe y el staff ve el incidente.
+
+### Riesgos y seguimiento
+
+- Los incidentes `edge` no los resuelve el recolector de OPS-35: el staff los reconoce/resuelve desde `/internal/ops`.
+- El link firmado de un archivo que falta no se puede generar (Storage firma sólo objetos existentes): en ese caso sale el aviso sin link.
+- Deploy: aplicar la migración **antes** de redeployar `process_pending_emails` (la Edge nueva lee la columna). La Edge vieja ignora la columna. Compatible hacia atrás.
+- FIS-053: subir el PDF a `system-email-attachments/platform/...` (o `<tenant>/...`) con `service_role` y encolar con `attachments`.
+
+### Rollback
+
+Redeployar la versión anterior de `process_pending_emails`. La columna, el CHECK y el bucket pueden quedar.
+
+---
+
+## ADR-237: Botón de arrepentimiento con pedido por RPC, aprobación en Cobranzas y reintegro idempotente (FIS-055)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar con abogado) · **Migración:** `20270204160000_fis055_boton_arrepentimiento.sql` · **Edge:** `platform_withdrawal_refund` · **Hito:** H133 · **Base:** ADR-115 (ledger), ADR-128 (NC pendiente de H130), ADR-205 / ADR-216 (rate limit público e IP confiable), ADR-215 (tope en el middleware), ADR-052 (`internal_scope()`), ADR-067 (reintegro por MP)
+
+### Contexto
+
+El dueño decidió sumar el botón de arrepentimiento (spec cobranza §22 #14). Requisitos verificados en las fuentes oficiales el 2026-12-27:
+
+- **Res. 424/2020 SCI** (B.O. 05/10/2020, `boletinoficial.gob.ar/detalleAviso/primera/235729/20201005`): link "BOTÓN DE ARREPENTIMIENTO" de "acceso fácil y directo desde la página de inicio", en "un lugar destacado, en cuanto a visibilidad y tamaño" (art. 2); "el proveedor no podrá requerir al consumidor registración previa ni ningún otro trámite" (art. 2); "dentro de las VEINTICUATRO (24) horas y por el mismo medio" se informa el "código de identificación de arrepentimiento o revocación" (art. 1).
+- **Ley 24.240 art. 34** (`argentina.gob.ar/normativa/nacional/ley-24240-638/actualizacion`): "DIEZ (10) días corridos contados a partir de la fecha en que se entregue el bien o se celebre el contrato, lo último que ocurra, sin responsabilidad alguna"; la facultad "no puede ser dispensada ni renunciada"; los gastos de devolución son del proveedor. El art. 34 no dice expresamente cómo se reintegra el precio (eso está en el art. 1110 y ss. del Código Civil y Comercial, que no se leyó).
+
+Antes de esto sólo existía la baja a fin de período (`cancel_at_period_end`). No hay landing: `/` redirige a `/pos` y, sin sesión, a `/login`, que es la página de inicio real del sitio.
+
+### Decisión
+
+1. **Dónde está el link:** en el pie del layout de auth (`/login`, `/signup`, `/recover`…), con el texto exacto "Botón de arrepentimiento", tamaño `text-sm` y subrayado; lleva a `/arrepentimiento` (pública en el middleware, con tope de 60 por minuto por IP en el borde). En el panel del dueño, una tarjeta en Suscripción mientras corre el plazo o hay un pedido. La tarjeta pedía `components/landing`, que no existe.
+2. **Contratación y plazo** (`platform_withdrawal_contract`): la fecha más tardía entre el alta de la suscripción y el primer pago (análogo de "celebración o entrega, lo último que ocurra"); plazo hasta esa fecha de Argentina + 10 días, inclusive. Se mide a la **fecha del pedido**, no a la de la resolución. Vitalicios: no aplica. Default de la tarjeta: aplica a todo cliente dentro del plazo, sin preguntar si es consumidor final.
+3. **Tabla `platform_withdrawal_requests`** con código `ARR-AAMMDD-XXXXXX`, origen (`public` | `owner`), negocio opcional, email, CUIT o DNI, motivo, estado (`received`, `approved`, `refunded`, `rejected_out_of_term` y, además de los de la tarjeta, `rejected_no_contract` para pedidos de la web que no corresponden a ninguna contratación), plan de reintegro congelado y quién resolvió. Sin baja física (registro legal). RLS: SELECT sólo operadores de cobranza (`internal_scope()` y rol Cobranzas, admin o super_admin: hay datos personales); anon sin ningún privilegio; nadie escribe por el Data API.
+4. **Web pública `public_withdrawal_request`** (anon, SECURITY DEFINER): honeypot, validación (email; documento de 7 a 11 dígitos), `_public_rate_hit` 5 por IP (`cf-connecting-ip`), 3 por email y 300 global cada 10 minutos, dedupe 24 h por email + documento. Es la función 20 de `anon-allowlist.json`, así que el umbral del advisor `anon_security_definer_function_executable` en `scripts/security-baseline.json` pasa de 19 a 20. Vincula el negocio sólo si el email es del dueño activo de exactamente uno (no lo revela). El código vuelve en la respuesta (mismo medio, en el acto) y se encola por email (`withdrawal_received`); las variables que escribe el usuario van escapadas.
+5. **Dueño** (`owner_withdraw_subscription`): dentro del plazo crea el pedido `received` y marca `cancel_at_period_end` (frena el próximo cobro; la UI pausa el preapproval); fuera de plazo queda `rejected_out_of_term` con el motivo, y también recibe código. Un pedido vigente se devuelve en vez de duplicarse.
+6. **Staff en Cobranzas › Arrepentimientos** (operador de cobranza: Cobranzas, admin o super_admin). Aprobar: la suscripción y el negocio pasan a `cancelled` ya (mismo criterio que `internal_set_subscription_status`), la UI cancela el preapproval, y se congela el plan: pagos aprobados desde la contratación, los cargos que pagaron y los cargos abiertos desde la contratación. Un pedido fuera de término no se aprueba (`out_of_term`) y uno en término no se rechaza por plazo (`in_term`).
+7. **Reintegro** (`_withdrawal_apply_refund`, idempotente): anula los cargos (`charge_void`, clave `wdr-void:`), revierte los pagos (`refund` al debe, clave `wdr-rev:`, pago `refunded`), deja la NC en `platform_fiscal_pending` (`credit_note`, concept nuevo `withdrawal`, clave `wdr-nc:`, `pending_h130`) y marca el pedido `refunded`. Repetirlo devuelve el pedido sin tocar nada. Por Mercado Pago, la Edge `platform_withdrawal_refund` devuelve el total de cada pago de MP del plan con la credencial de plataforma y `X-Idempotency-Key` fija por pedido y pago (`classifyMpRefund` de ADR-067) y marca el pedido sólo si MP devolvió todo y no quedan pagos para registrar a mano; si no, el staff lo registra (transferencia, efectivo u otro, con referencia). Sin nada pagado, aprobar cierra el pedido directamente. **No aplica el tope de condonación de ADR-128**: es una obligación legal, no plata que se resigna.
+8. **`audit_logs`** en cada paso: `withdrawal_requested`, `withdrawal_cancel_scheduled`, `withdrawal_rejected`, `withdrawal_approved`, `withdrawal_refunded` y el intento de MP de la Edge.
+9. **No es una feature de plan**: es una obligación legal para todo negocio. No entra en `features` ni en `plans.limits.modules` (no se puede apagar por plan).
+10. **Texto legal en un solo archivo** (`lib/legal/arrepentimiento.ts`) más dos plantillas de email, marcado "a validar" para FIS-056.
+
+**Alternativas descartadas.** (a) Aprobar solo, sin staff: el reintegro por MP mueve plata real y los pedidos de la web pueden no tener negocio; la cancelación queda igual inmediata al aprobar y el pedido frena el próximo cobro desde el momento en que se hace. (b) INSERT de anon con RLS: la tarjeta lo prohíbe y no permite el rate limit ni el dedupe. (c) Medir el plazo a la fecha de resolución: perjudica al cliente si el staff tarda.
+
+### Puntos a revisar con un abogado (FIS-056)
+
+- Si "lo último que ocurra" se interpreta como el primer pago (como se implementó) o como el alta; qué pasa con un cambio de plan o una recontratación dentro de la misma suscripción (hoy no abre un plazo nuevo).
+- Si corresponde aplicarlo a clientes empresa (hoy se aplica a todos, opción más segura).
+- Si alcanza con el link en el pie de `/login` como "página de inicio" y con su tamaño actual.
+- El plazo de reintegro y el medio: hoy por el mismo medio de pago (MP) o el que registre el staff, sin plazo automático.
+- Si el código entregado en pantalla al instante y por email cumple "por el mismo medio".
+- Redacción de la página, del panel del dueño y de los dos emails.
+
+### Riesgos y seguimiento
+
+- La aprobación cancela el negocio (`tenants.status = 'cancelled'`) como la baja del staff: el dueño pierde el acceso al aprobar. FIS-059 (espejo `tenants.status`) puede reemplazar ese update.
+- Pedidos de la web sin negocio vinculado: el staff pega el ID del negocio al aprobar.
+- **Revisión independiente (corregido en el PR):** la tabla y la bandeja tienen datos personales, así que sólo las leen operadores de cobranza (no todo el staff); un pedido de la web pública sin resolver no bloquea el botón del dueño (lo puede haber hecho un tercero con su email) y el staff verifica la identidad antes de aprobarlo (la UI lo avisa); el pedido del dueño no se puede rechazar "sin contratación"; dos clics del dueño dejan un solo pedido (advisory lock por negocio); la NC sólo se encola por cargos cobrados (lo abierto nunca se facturó); si entra un pago después de aprobar, reintegrar falla con `plan_outdated` y aprobar de nuevo recongela el plan; la Edge contesta `ok: false` si MP devolvió pero no se pudo registrar.
+- **Aceptado, sin cambio:** sin `cf-connecting-ip` (llamada directa a la API sin pasar por Cloudflare, que en prod no ocurre) no hay tope por IP, como decidió SEC-34; quedan el de email (3 cada 10 min) y el global. Al anular los cargos, un crédito que no es pago (bonificación, condonación) que los cubría queda como saldo a favor del negocio cancelado, como en `internal_billing_void_charge`. Registrar a mano un reintegro que además se hizo por MP es error humano: la UI pide usar el botón de MP para pagos de MP.
+- La Edge necesita deploy; sin ella, el reintegro se registra a mano. La NC espera a H130.
+- El tope por email limita el relay de emails a terceros; el global corta una inundación (con riesgo de bloquear pedidos legítimos durante 10 minutos en un ataque).
+
+### Rollback
+
+La migración es aditiva: sin la Edge ni el front, las tablas y RPC quedan sin uso. El check ampliado de `platform_fiscal_pending` es compatible.
+
+---
+
+## ADR-238: anon sólo tiene SELECT por el Data API en las tablas de la allowlist (SEC-67)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada · Migración `20270204170000_sec67_anon_select_allowlist.sql` · **Base:** ADR-184 (SEC-07, grants explícitos), ADR-211 (SEC-49c, `anon-public-tables.json`)
+
+### Contexto
+
+SEC-07 le dejó a anon el SELECT que ya tenía en casi todas las tablas de `public` ("RLS decide las filas"). En prod, 245 tablas/vistas (241 en `grants.expected.json` + los 4 catálogos de SEC-49c, todavía sin aplicar en prod), entre ellas `offline_sales`, `sales`, `customers`, `tenants`, `users`, `audit_logs`, `payments`. RLS le devuelve 0 filas a anon en todas salvo `plans` y `features`, pero el grant es superficie: un error en una policy o en un helper (`is_internal`, `current_tenant_id`) se vuelve una fuga por `/rest/v1`.
+
+### Decisión
+
+1. **`revoke select … from anon` en 239 tablas/vistas**, una línea por tabla (sin `on all tables`, como SEC-07): todas las que tenían `s` para anon en `grants.expected.json` salvo `plans` y `features`. Incluye la vista `acc_journal_lines`. authenticated y service_role no cambian.
+2. **Allowlist sin cambios: `plans` y `features`** (alta y login sin sesión, ADR-211). Nada más tiene lector anon.
+3. **Guardas:** `tests/unit/anonAllowlist.test.ts` exige que el SELECT de anon en `grants.expected.json` sea exactamente la allowlist (ni por columna), con tope de 2 tablas (agrandarla obliga a tocar el test y justificarlo en un ADR), y que la migración revoque cada tabla que SEC-07 dejó abierta. La paridad estricta del job `rls` (`GRANTS_PARITY_STRICT=1`) hace que una tabla con SELECT de anon fuera del esperado rompa CI, y `tests/integration/rls-sec67-anon-select.test.ts` recorre con la anon key cada tabla/vista del esperado: la allowlist responde, el resto da `42501 permission denied`; las RPC públicas siguen andando. Las tablas nuevas nacen sin grants para anon (default privileges de `postgres` no incluyen anon). `grantsMigration.test.ts` deshace SEC-67 al comparar contra el objetivo de SEC-07.
+4. El barrido de superficie (`scripts/security/surface-sweep.mjs`) no cambia: ya toma la allowlist de `anon-public-tables.json`; las tablas revocadas pasan de `ok` (vacío) a `ok` (denegado).
+
+### Evidencia de que nada anónimo se rompe (prod, sólo lectura, 2026-12-27)
+
+- Policies SELECT/ALL de `public` que aplican a anon/public y no dependen de sesión: sólo `features`, `feature_flags`, `payment_providers`, `plan_addons`, `shipping_providers` (`using (true)`); `plans_select` deja ver `tenant_id is null`. Las policies de `plans` y `features` no consultan otras tablas; `is_internal()` sale en `false` sin claim antes de leer `system_settings`.
+- Páginas públicas: `/c/[slug]` (`public_catalog`), `/c/[slug]/pedido/[token]` (`public_catalog_order_status`), `/p/[slug]/[code]` (`public_product_sheet`), `/presupuesto/[token]` (`quote_public_get`), `/pagar` y `/developers` (Edges), alta y login (`plans`, `features`, `ai_public_config`): todas SECURITY DEFINER o la allowlist. `/customer-display`, `(app)`, `(kds)` y `(reparto)` exigen sesión. `lib/health.ts` sondea `plans`.
+- Edges que usan la anon key crean el cliente con el `Authorization` del usuario (authenticated); las públicas usan service_role. Sin policies de `storage` para anon ni Realtime anónimo en páginas públicas.
+- Funciones INVOKER ejecutables por anon que leen tablas (`tax_param`, `acc_tenant_gone`, `adjust_product_stock`, `register_stock_waste`): no tienen llamador anónimo; los que las usan son DEFINER o autenticados. Llamadas directas de anon pasan de NULL/vacío a `42501`, sin fuga. Deuda (no bloquea): revocar EXECUTE de anon en esas INVOKER, o un test que detecte INVOKER ejecutables por anon que lean tablas fuera de la allowlist.
+
+### Alternativas descartadas
+
+- **`revoke select on all tables in schema public from anon` + grant a la allowlist:** más corto, pero barrería en silencio tablas que otra migración de la tanda abra a propósito; la lista explícita queda auditada y la paridad del esperado ya detecta la deriva.
+- **Dejar el SELECT y confiar en RLS:** es el estado que esta tarea cierra.
+
+### Deploy y rollback
+
+Compatible hacia atrás (el código de `main` no lee esas tablas como anon). Se aplica después de SEC-49c (`20270202150000`). Rollback: `grant select on table public.<t> to anon;` por tabla.
+
+---
+
+## ADR-240: Banco de caos de la cola fiscal y número incierto ya aprobado por otro (FIS-008)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205100000_fis008_snapshot_nro_taken.sql` · **Edge:** `arca_wsfe` (worker) · **Base:** ADR-072 (cola fiscal y CAEA), ADR-233 (ARCA falso), FIS-001 (`last_fch`)
+
+### Contexto
+
+`tests/unit/arcaWorker.test.ts` prueba `processDocument` de a un intento. Faltaba lo que pasa entre corridas: el mismo comprobante varias veces, con el reloj avanzando, la base guardando lo de la vez anterior y otras ventas de la serie en el medio. El criterio de F3 pide recuperación automática ante errores transitorios.
+
+### Decisión
+
+1. **`tests/unit/arcaChaos.test.ts`.** El worker real (`processDocument`, `informCaeaDocument`, cliente SOAP real) contra:
+   - una base en memoria que copia la semántica de las RPC de prod: `arca_claim` (uno por serie, lease de 3 min), `arca_mark_sending`, `arca_apply_result` (dead-letter al llegar a `max_attempts`, `keep_number`), `arca_caea_issue`, `arca_caea_inform_result`, `arca_snapshot` (`last_fch`, `nro_taken`) y el índice único `fiscal_documents_number_uq`. Las md5 de prod de esas funciones se verificaron de solo lectura;
+   - un reloj falso que salta al próximo vencimiento;
+   - el ARCA falso de FIS-004 (`enqueue`) con timeouts de 30 ms.
+   La auth copia `authFor` de `arca_wsfe/index.ts` (ticket cacheado, `coe.alreadyAuthenticated` → `ta_ya_emitido`).
+2. **Invariante después de cada corrida, por serie:** ningún número aprobado dos veces; ningún CAE local que ARCA no haya dado; lo autorizado por ARCA es correlativo y cada número es de un aprobado o de uno que lo guarda para recuperarlo. Al asentarse, cada número autorizado queda aprobado en un único comprobante. CAEA: correlativo por serie e informado una sola vez.
+3. **ARCA falso:** `{ timeout: true, commit: true }` (ARCA procesa y autoriza, la respuesta se pierde: el incierto real), FECAEARegInformativo, `issued` e `informed` expuestos.
+4. **Bug encontrado y corregido.** A pide N, timeout sin autorización, queda pendiente con N y backoff de 1 min. B (misma serie, mismo importe, consumidor final) sale antes, ARCA dice último N-1, B queda aprobada con N. A se reintenta: ARCA tiene N, coincide importe y receptor, el worker lo "recupera" con el CAE de B y `arca_apply_result` choca con el índice único. La Edge loguea el error, A queda `enviando`, `arca_claim` la vuelve a tomar cada 3 min (sumando intentos sin pasar nunca por `arca_apply_result`, así que no llega al dead-letter) y la venta no se factura. **Fix:** `arca_snapshot` devuelve `nro_taken` (el número del comprobante ya está aprobado en otro de la serie) y el worker en ese caso no lo trata como incierto (no recupera, no guarda ese número y puede salir por CAEA): ARCA no da un número dos veces, así que N no es de A, y A pide el siguiente. Cuerpo de prod copiado (md5 `d5baddcb…`) + la clave. Compatible hacia atrás en los dos sentidos. En prod: 0 comprobantes en ese estado.
+5. **`scripts/arca/chaos.ts`:** timeouts de `--chaos` (consultas 4 s, pedido de CAE 250 ms, `--chaos-emit-ms=N` entre 50 y 30 000) para que el runner de homologación de FIS-006 provoque incertidumbre real. El runner todavía no existe: FIS-006 lo engancha.
+
+**Alternativas descartadas.**
+- (a) Serializar la serie en `arca_claim` mientras haya un incierto: frena la contingencia CAEA de toda la serie durante una caída, justo cuando más hace falta.
+- (b) Asignar `max(último, retenidos) + 1`: si el retenido no se autorizó, B recibe 10016 en loop y llega al dead-letter antes que A.
+- (c) Mover `authFor` a `_shared` para que el banco use el de la Edge: obligaba a redeployar por un refactor. Queda la copia, con el comentario.
+
+### Riesgos y seguimiento
+
+- La base en memoria es una copia: si cambian `arca_claim` o `arca_apply_result`, actualizar el banco. El caso de `nro_taken` también tiene test de integración en `tests/integration/rls-arca.test.ts` (job `rls`).
+- Con dos inciertos con el mismo número (A y B con timeout, uno autorizado), el primero que se reprocesa adopta el comprobante de ARCA y el otro pide el siguiente: dos ventas, dos números, sin saltos. El adoptado coincide en importe total y, si no es consumidor final, en documento del receptor; con consumidor final (DocTipo 99) puede diferir el desglose de IVA o la fecha. Mejora posible: comparar también el desglose antes de adoptar. El banco es secuencial: la exclusión por serie depende del lease de 3 min de `arca_claim` (sin casos de dos workers en paralelo).
+- Pasos: aplicar `20270205100000` y desplegar `arca_wsfe`, en ese orden o al revés: los dos son compatibles.
+
+### Rollback
+
+Recrear `arca_snapshot` desde `20270128100000_fis001_offline_cbte_date.sql` y revertir el `&& !snap.nro_taken` de `worker.ts`. El banco y el ARCA falso son sólo tests.
+
+---
+
+## ADR-241: Runner de N comprobantes consecutivos en homologación de ARCA (FIS-006)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · Sin migración · **Base:** ADR-072 (cliente ARCA), ADR-233 (grabador, guardas y ARCA falso)
+
+### Contexto
+
+El criterio de cierre de F3 pide "100 comprobantes consecutivos en homologación sin error de integración". El smoke (`arca-homo-smoke.mjs`) emite una sola B y el grabador (FIS-004) un caso de cada operación: ninguno mide una serie larga ni mezcla los casos fiscales que arma `comprobante.ts`. El agente no puede llamar a ARCA: el runner lo corre Lucas con su certificado de homologación (FIS-007), y antes tiene que estar probado contra el ARCA falso.
+
+### Decisión
+
+1. **`scripts/arca-homo-runner.mjs` + núcleo `scripts/arca/runner.ts`**, directo contra ARCA con `createWsfeClient` / `loginCms` de `_shared/arca/client.ts` (decisión por defecto de la tarjeta: sin Edge ni base, no deja `fiscal_documents` en ningún tenant). Reusa las guardas de ADR-233: `HOMO_ENDPOINTS` y `assertHomologacion` antes de cada `fetch`, sin redirects, certificado de "Computadores Test", clave y `ta-wsfe.json` fuera del repo (el cache de tickets es el mismo del grabador).
+2. **Mezcla determinística** (mulberry32 con `--seed`): los primeros casos recorren toda la mezcla (facturas antes que NC) y el resto se sortea; importes de $10 a $5.000 por línea. Los importes salen de `breakdownFromSale` / `scaleBreakdown` / `serviceDates` / `pickCbteDate` (lo mismo que usa el worker) y se verifican con `breakdownCloses` antes de mandar. Cada NC acredita una factura previa del lote, con su documento y `CbtesAsoc`, y cada factura se acredita una sola vez. La C va con `--emisor monotributo` (un RI no puede emitir C ni un monotributista A/B, así que no se mezclan).
+3. **Qué cuenta como consecutivo:** por serie, cada número es el último autorizado + 1 **y** el anterior aprobado por el runner + 1; `FECompConsultar` coincide en CAE, total, fecha y documento; al cerrar, `FECompUltimoAutorizado` de cada serie es el último aprobado (ningún número de más). Sólo así el resumen dice `N/N consecutivos` y el proceso sale con 0.
+4. **Reintento y corte.** Transitorios (`classifyWsfeErrors` = transient, transporte, 5xx) se reintentan con el mismo número; ante un timeout o un 10016 primero se consulta ese número y, si ARCA lo autorizó con el mismo total, se reconcilia sin pedir otro. Todo lo demás corta: un rechazo (los casos se arman válidos, así que un rechazo de datos es un error de integración), un error de configuración (600/601/602, WSAA, `coe.alreadyAuthenticated`), una diferencia con la consulta o una serie que avanzó por fuera del runner. El corte lleva etapa, códigos, motivo y el "qué hacer" de `HUMAN_ERRORS`.
+5. **Reporte** `arca-homo-run-<fecha>.json` / `.md` junto al certificado (`--out`, nunca dentro del repo; el CLI lo valida antes de emitir): aprobados, observaciones, latencias p50 / p95 de `FECAESolicitar` y por comprobante, reintentos por tipo, series y cada número. No lleva la CUIT del emisor ni la del receptor, ni token o sign.
+6. **ARCA falso:** sólo se agrega, sin cambiar lo que ya hacía (FIS-008 también lo usa): las opciones `approveA` (la A se aprueba en vez de rechazarse con observaciones) y `echoConsulta` (`FECompConsultar` devuelve la fecha y el documento del comprobante pedido). Apagadas, el falso contesta exactamente como antes.
+7. **Reconciliación tardía:** si un `FECAESolicitar` quedó sin respuesta y ARCA lo autoriza recién después de la consulta, el siguiente `FECompUltimoAutorizado` lo muestra: se reconcilia como propio (consulta + mismo total) en vez de cortar por "otro proceso". Los reconciliados no entran en la latencia de `FECAESolicitar`, y los textos de ARCA del corte pasan por un filtro de CUIT / DNI antes del reporte.
+
+**Alternativas descartadas.** Correr por la Edge `arca_wsfe` con un tenant QA: deja documentos en la base de prod y mezcla la prueba del protocolo con la cola del worker. Mezcla aleatoria sin semilla: una corrida que corta no se puede repetir igual. Seguir de largo ante un rechazo y contarlo: el criterio es "sin error de integración", así que el primero tiene que frenar y explicarse.
+
+### Riesgos residuales
+
+- La B identificada usa un DNI de prueba (`--dni`, por defecto `20111222`) y la A la CUIT del certificado como receptor: si homologación los rechaza, se cambian por opción sin tocar código.
+- Consume ~100 números de las series de homologación del punto de venta y emite B de más de $10.000.000 (tope de identificación): es homologación, no tiene efecto fiscal.
+- Si otro proceso emite en el mismo punto de venta durante la corrida, corta: conviene un `--pv` exclusivo.
+- `--chaos` (FIS-008, ADR-240) usa los timeouts de `scripts/arca/chaos.ts`; con un corte demasiado corto todos los pedidos quedan inciertos y la corrida puede agotar `--max-retries`: subir `--chaos-emit-ms`.
+
+### Rollback
+
+Borrar `scripts/arca-homo-runner.mjs`, `scripts/arca/runner.ts` y `tests/unit/arcaRunner.test.ts`, y revertir las dos opciones de `fakeArca.ts`. No toca la base ni las Edges.
+
+---
+
+## ADR-242: Los crons viejos leen la URL de las Edge de `platform_secrets.internal_cron` (OPS-61)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205120000_ops61_cron_urls_from_secret.sql` · **Base:** ADR-208 (OPS-58, la URL de los crons nuevos sale de `platform_secrets`), ADR-228 (OPS-33, historial de pg_cron)
+
+### Contexto
+
+ADR-208 obligó a los crons **nuevos** a armar la URL en cada corrida con `(select secrets ->> 'url' from platform_secrets where key = 'internal_cron') || '/functions/v1/<fn>'`, pero dejó a los viejos con el host de prod escrito en el `command` y lo tapó en CI y dev con `scripts/db/unschedule-prod-crons.mjs`. Una base nueva creada fuera de esos comandos (un branch de Supabase, por ejemplo) seguía llamando a las Edge de producción.
+
+Lectura de prod (2026-12-27, sólo SELECT): **19 jobs** con un `https://` literal, todos con la misma forma `url := 'https://<ref>.supabase.co/functions/v1/<fn>'` y los headers ya leídos de `internal_cron` (`apikey`, `token`). Ninguno tiene un JWT literal. Todos son de `postgres`, están activos y usan `pg_cron` 1.6.4. Son `account-reminders`, `alerts-email`, `arca-wsfe`, `audit-anchor`, `catalog-sync-continue`, `delivery-channels`, `dispatch-system-emails`, `ml-full-sync`, `ml-reconcile`, `ml-reputation`, `ml-tokens`, `ml-worker`, `nubceo-sync`, `pending-charges-sync`, `platform-fx-sync`, `platform-mp-amount-sync`, `platform-mp-reconcile` (job 40), `settlements-sync` y `shipping-worker`. `platform_secrets.internal_cron` tiene `token` y `apikey` y **no tiene `url`**.
+
+### Decisión
+
+1. **`public.cron_edge_urls_from_secret(p_require_url boolean default true)`**, SECURITY INVOKER, `search_path=''`, sin `EXECUTE` para `anon`, `authenticated` ni `service_role` (la llaman la migración y los tests, como `postgres`). En cada job cuyo `command` tenga `'https://<ref>.supabase.co/functions/v1/`, reemplaza **sólo ese prefijo** por la lectura de `internal_cron ->> 'url'`. El resto del comando (headers, body, timeout y el `WHERE` de guarda) queda igual. Devuelve cuántos jobs reescribió.
+2. **`cron.alter_job(jobid, command := …)`** en vez de `unschedule` + `schedule`: tiene el mismo efecto por nombre y conserva `jobid` (el job 40 sigue siendo el 40), horario, `active`, usuario e historial, sin una ventana sin job. Es idempotente: una segunda corrida no encuentra URLs literales y devuelve 0. Los jobs que no existen no se tocan.
+3. **Falla segura.** Todos los casos abortan sin cambiar nada:
+   - Con `p_require_url` y sin `url`, si hay jobs por reescribir, aborta con el mensaje `OPS-61: falta platform_secrets.internal_cron.url y hay N jobs…` y el `update` que hay que correr.
+   - Una `url` que no sea un origen (`https?://host[:puerto]`, sin path ni barra final) aborta siempre.
+   - Si después de reescribir queda algún job con un host `*.supabase.co` literal (una forma que la regla no reconoce), aborta con los nombres. Las URLs `https` de terceros no se tocan ni frenan la migración.
+4. **Cuándo es obligatoria la `url`.** La migración pasa `p_require_url = true` si hay **cualquiera** de dos señales independientes: una corrida de hace más de 1 h en `cron.job_run_details`, o un usuario de `auth.users` creado hace más de 1 día. Basta una, así que falla cerrado. En prod están las dos (historia desde 2026-06-08, que OPS-33 retiene 14 días, y usuarios de meses). En un dev local viejo, al menos una. En una base recién creada (CI, `db reset`, un branch) no hay historia: reescribe igual, y esos crons quedan **sin destino** en vez de llamar a prod. Con eso queda resuelta de raíz la deuda de ADR-208. El script de CI sigue como red.
+5. **Plan (CLAUDE.md §6).** Sin key nueva: es operación interna de la plataforma.
+
+### Paso previo en prod (antes de aplicar)
+
+Cargar la `url` con un merge jsonb, sin tocar `token` ni `apikey`:
+
+```sql
+update platform_secrets
+   set secrets = secrets || jsonb_build_object('url', 'https://<ref-prod>.supabase.co')
+ where key = 'internal_cron';
+```
+
+Si no se carga, la migración aborta en prod (punto 3) y no rompe ningún cron. Después de aplicar, verificar que `select count(*) from cron.job where command ilike '%https://%'` dé 0. Al día siguiente, revisar en `cron.job_run_details` / `net._http_response` que los jobs respondan como antes (200).
+
+### Alternativas descartadas
+
+- **Lista fija de jobs por nombre:** un job que existiera sólo en otra base, o con otro nombre, quedaría con la URL de prod. La regla por forma cubre los 19 y el chequeo final ataja lo que no reconozca.
+- **Abortar siempre sin `url`:** rompería `supabase start` en CI y en dev, que no tienen `url`. Tampoco se puede sembrar la `url` en una migración, porque llevaría el host de prod (lo prohíbe el lint de ADR-208).
+- **Copiar la URL del `command` a `platform_secrets` si falta:** escribe secretos de prod desde una migración, y haría que las bases de CI vuelvan a apuntar a prod.
+
+### Riesgos
+
+- La heurística de "base con historia" sólo se equivoca si prod no tuviera ni corridas de cron de hace más de 1 h ni usuarios de hace más de 1 día. Eso no pasa con jobs de cada minuto, 14 días de retención y negocios reales. Si pasara, se reescribiría sin `url`: los crons dejarían de salir hasta cargarla, y ops-collector (OPS-35) lo vería como fallos de cron. Se descartó que CI marque la base de forma explícita (un GUC): `supabase start` aplica las migraciones antes de cualquier paso de CI y no hay dónde setearlo.
+- Un dev local viejo con jobs http sin desprogramar y sin `url` ve abortar `migration up`. Se arregla cargando una `url` local o corriendo `pnpm db:reset`.
+
+### Rollback
+
+Reemplazo inverso, con el ref real puesto a mano (no va en el repo):
+
+```sql
+select cron.alter_job(jobid, command := replace(command,
+  '(select secrets ->> ''url'' from platform_secrets where key = ''internal_cron'') || ''/functions/v1/',
+  '''https://<ref-prod>.supabase.co/functions/v1/'))
+  from cron.job where command like '%secrets ->> ''url''%';
+drop function public.cron_edge_urls_from_secret(boolean);
+```
+
+### Verificación
+
+`tests/integration/ops61-cron-urls-from-secret.test.ts` (job `rls`): después de las migraciones ningún cron tiene `https://`, y los que llaman a `/functions/v1/` leen `internal_cron`. Con `url`, reescribe sólo la URL, conserva `jobid`, horario, `active` y headers, y la segunda corrida da 0. Sin `url` y con `p_require_url`, aborta y no toca nada. Sin `url` en una base nueva, reescribe y la URL queda `null`. Una `url` inválida y un host de Supabase no reconocido abortan; una URL de un tercero no se toca. Ningún rol del Data API la ejecuta. También pasan `tests/unit/cronMigrationsLint.test.ts` y la paridad de grants (`grants.expected.json`).
+---
+
+## ADR-243: Conciliación periódica de numeración por serie dentro del tick de `arca-wsfe` (FIS-009)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205130000_fis009_arca_series_checks.sql` · **Base:** ADR-072 (cola fiscal ARCA), ADR-229 (OPS-35, `ops_incidents`), ADR-233 (FIS-004, ARCA falso para tests), ADR-208 (no aplica: no se programa ni reprograma ningún cron)
+
+### Contexto
+
+La numeración se concilia con ARCA sólo al emitir (`worker.ts`, pasos 3 y 4). Si alguien factura con el mismo punto de venta por fuera de NinjaSoft (otro sistema, la web de ARCA) y la serie está quieta, nadie lo ve hasta la próxima venta. La acción `ultimo_autorizado` de `arca_wsfe` existe, pero es manual. Verificado en prod el 2026-12-27 (sólo lectura): 24 comprobantes aprobados, todos de homologación, en 4 series; ningún comprobante de producción todavía (FIS-011).
+
+### Decisión
+
+1. **`arca_series_checks`**: una fila por serie (negocio, ambiente, PV, tipo) con `local_last`, `arca_last`, `status` (`ok`, `drift_ahead`, `drift_behind`, `error`), `message`, `drift_since` y `checked_at`. Es estado vigente, no historial: el historial de los desfasajes queda en `audit_logs`. RLS de lectura `tenant_id = (select current_tenant_id()) and (select arca_can_manage())` o `internal_scope()`. Escritura sólo `service_role`.
+2. **`arca_series_to_check(p_limit)`** (`service_role`): series con un aprobado CAE en los últimos 60 días (o con un desfasaje abierto, para que su incidente pueda resolverse aunque la serie quede quieta), sin chequear hace 6 h (1 h si el último dio error) y sin números en vuelo (`pendiente` / `enviando` con `cbte_nro`). Excluye el PV de CAEA, que tiene su propia numeración (`arca_caea_series`), y homologación con `auth_mode = 'delegado'`, porque usa la CUIT de la plataforma, compartida entre negocios, y el "desfasaje" sería ruido. La enumeración es un skip-scan recursivo sobre el índice parcial `fiscal_documents_number_uq`: una bajada de índice por serie, no un barrido de comprobantes.
+3. **`arca_series_check_record(...)`** (`service_role`): recalcula el último aprobado local en la misma transacción y clasifica. Si hay un número en vuelo o un aprobado de hace menos de 2 minutos, devuelve `busy` y no graba (carrera con el worker). Al **pasar** a desfasaje: `audit_logs` `arca_series_drift`. En producción, además, incidente `ops_incidents` (`arca`, `series_drift:<negocio>:<ambiente>:<pv>:<tipo>`, high) y, si es `drift_ahead`, aviso al dueño (`notifications`, tipo `afip`, 7 días). El mismo desfasaje en chequeos siguientes no repite el aviso. Un error de ARCA conserva el desfasaje detectado; al volver a `ok` se resuelve el incidente.
+4. **Sin cron nuevo.** `arca_any_due()` (cuerpo anterior copiado, md5 prod `5e64fefe…`) suma `or (minuto % 30 = 7 and exists (select 1 from arca_series_to_check(1)))`, así el job `arca-wsfe` existente despierta 2 veces por hora sólo si hay algo para chequear. La Edge, en modo cron, chequea hasta 20 series si está en la ventana de los minutos 7-8 / 37-38 (por si pg_net entrega tarde) y le quedan al menos 10 s del presupuesto, después de la cola. No se empieza una serie pasados los 28 s del tick (WSAA + 10 s de ARCA entran en los 40 s del presupuesto); si no hay tiempo se loguea `skipped: presupuesto`. Una respuesta sin `CbteNro` es error, no 0. Lógica pura en `_shared/arca/seriesCheck.ts`.
+5. **Sólo informa** (decisión por defecto de la tarjeta): nunca corrige números. La próxima emisión ya toma el último de ARCA.
+
+**Costo.** Por ventana: una enumeración por índice + hasta 20 `FECompUltimoAutorizado` (timeout 10 s, ticket WSAA cacheado). Cada serie se consulta a ARCA cada 6 h, unas 4 veces por día. En prod hoy: 0 series elegibles (las 4 de homologación tienen el último aprobado del 2026-12-05 y salen hasta 60 días después; con delegación no salen).
+
+**Alternativas descartadas.**
+- (a) Un cron nuevo cada 30 min: la tarjeta pide reutilizar el tick, y un job más es otra URL que mantener (ADR-208).
+- (b) Corregir la numeración local: el worker ya concilia al emitir; tocar números sin una venta es riesgo fiscal sin beneficio.
+- (c) Sumar el chequeo al flujo de cada tenant en `runTenant`: sólo correría para negocios con cola, justo lo contrario de "serie quieta".
+
+### Riesgos y seguimiento
+
+- FIS-010 suma la tarjeta "Numeración" en `ArcaMonitor` con "Chequear ahora".
+- Hasta que no haya negocios en producción (FIS-011), sólo homologación con certificado propio produce filas.
+- Si la ventana de la Edge y la de `arca_any_due` se desfasan (cambio de `SERIES_WAKE_MINUTE`), cambiar las dos.
+- En producción con delegación se chequea: la Edge usa la CUIT del negocio (no la de la plataforma), así que la serie es propia.
+- `drift_behind` no avisa al dueño: es más bien una mala configuración (CUIT, certificado o ambiente cruzados) y la ve el staff por el incidente.
+
+### Rollback
+
+Restaurar `arca_any_due()` con el cuerpo de `20261101100100_arca_facturacion.sql` y `drop function public.arca_series_check_record(uuid, text, integer, integer, bigint, text); drop function public.arca_series_to_check(integer); drop table public.arca_series_checks;`. La Edge sin la tabla sólo loguea el error del chequeo y sigue con la cola.
+
+---
+
+## ADR-244: Reenvío automático del comprobante con CAE por email (FIS-003)
+
+**Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205140000_fis003_cae_email_resend.sql` · **Base:** ADR-072 (cola fiscal), ADR-232 (FIS-002, ticket provisorio y "Reimprimir con CAE"), ADR-156 (complemento de email NinjaSoft)
+
+### Contexto
+
+Si el cajero manda el comprobante por email (`send_receipt_email`) antes de que ARCA autorice la factura, al cliente le llega un ticket provisorio, sin CAE. FIS-002 resolvió la reimpresión en el local, pero el cliente no se enteraba del CAE. `arca_apply_result` aprueba el documento y no había ningún disparo al aprobar.
+
+### Decisión
+
+1. **Flag operativo `arca_settings.email_on_cae`** (boolean, default `false`): FLAG-OPERATIVO del dueño, sin feature de plan (decisión por defecto de la tarjeta). Se guarda con `arca_settings_save` (cuerpo de prod + la clave, auditada) y se prende en Configuración → Facturación electrónica → Ajustes.
+2. **`arca_cae_email_enqueue(p_doc)`**, SECURITY DEFINER, sólo `service_role`. Encola (`system_emails` kind `receipt`, status `pending`) sólo si:
+   - el documento es una factura de venta aprobada con CAE (no CAEA);
+   - es de **producción**: un CAE de homologación no es una factura real y nunca va al cliente;
+   - el flag está prendido;
+   - la venta tiene `receipt_email_to` válido y `receipt_emailed_at` **anterior** a `approved_at` (lo que recibió era provisorio).
+   Idempotencia `cae:{doc_id}`: evento `fiscal_document_events` (`email_cae` / `encolado`, `error_code = cae:{doc}`) con índice único parcial por documento + advisory lock. Aprobar o recuperar el mismo documento otra vez no deja otro email. Si no corresponde devuelve `{ queued:false, reason }`.
+3. **Worker:** `processDocument` llama a `deps.afterApproved` (sólo `origin = sale`) después de `arca_apply_result` aprobado, también en una recuperación. En `arca_wsfe` eso es `resendOnCae` (`_shared/arca/caeEmail.ts`, puro e inyectable): encola, arma el email y lo manda con el proveedor del negocio (`sendTenantEmail`: SMTP, Resend o el complemento NinjaSoft con su cupo). Cierra con `system_emails` `sent`/`failed`, evento `email_cae` `enviado`/`fallido` y `audit_logs` `receipt_cae_emailed` / `receipt_cae_email_failed`. Nunca lanza: el email jamás afecta la factura.
+4. **Contenido:** sin adjunto. El PDF se arma en el navegador (`send_receipt_email` lo recibe en base64) y el worker no lo tiene. El email lleva tipo y número, fecha, total, CAE, vencimiento del CAE y el botón "Verificar en ARCA" (`qr_url`, sólo si es https de `afip.gob.ar` / `arca.gob.ar`). Todo escapado.
+5. El monitor no muestra los eventos `email_*` como "Errores recientes de ARCA".
+
+**Alternativas descartadas.**
+- (a) Trigger en `fiscal_documents` que encole: mandar el email igual necesita la Edge (credenciales del negocio) y un trigger no puede enviar. La cola + envío en el worker es un solo lugar.
+- (b) Despachar por `process_pending_emails`: ese despachador manda con los proveedores de la plataforma (kind `system`), no con el email del negocio.
+
+### Riesgos y seguimiento
+
+- **Adjuntar el PDF con CAE:** lo resuelve FIS-053 (ADR-245, helper de PDF de factura del servidor). El punto de enganche es `send` en `caeEmailDeps` de `arca_wsfe` (TODO en `_shared/arca/caeEmail.ts`): `sendTenantEmail` ya acepta `attachments` y la cola de FIS-052 (ADR-236) soporta adjuntos.
+- **Reintento de un envío fallido:** hoy queda `failed` con su evento y no se reintenta (la idempotencia lo bloquea). Un barrido de los `email_cae` `fallido` es el próximo paso si hace falta.
+- **Carreras sin barrido:** (i) `send_receipt_email` graba `receipt_emailed_at` después del SMTP: si el CAE llega mientras se manda el provisorio, el reenvío no sale; (ii) si la Edge muere entre `arca_apply_result` y el encolado, o entre el encolado y el cierre (email `pending` para siempre), nadie lo retoma. El seguimiento es un barrido de aprobados con CAE sin evento `email_cae` y de `receipt` `pending` viejos, bajo la misma idempotencia.
+- La venta anulada (`voided_at`) no recibe el reenvío; la dirección tiene que ser una sola (sin `,;<>"`).
+- **CAEA:** un comprobante emitido en contingencia no dispara el reenvío (no pasa por `arca_apply_result`).
+- El envío corre dentro del presupuesto del cron de `arca_wsfe` (hasta 25 s por email ante un SMTP colgado). En `emitir_venta` casi nunca aplica: la venta recién hecha todavía no tiene email.
+
+### Rollback
+
+`drop function public.arca_cae_email_enqueue(uuid); drop index if exists public.fiscal_document_events_cae_email_uq;` recrear `arca_settings_save` desde `20261101100100_arca_facturacion.sql` y `alter table public.arca_settings drop column email_on_cae;`. La Edge anterior no usa nada de esto.
+
+---
+
+## ADR-245: Facturación automática de la plataforma con documentos programados y PDF por la cola de emails (FIS-053)
+
+**Fecha:** 2026-12-28 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270205150000_fis053_platform_auto_invoice.sql` · Edge `platform_auto_invoice` · **Base:** H131, ADR-236 (adjuntos de la cola, FIS-052), ADR-128 (`platform_fiscal_pending`), ADR-208/242 (URL del cron desde `platform_secrets`)
+
+### Contexto
+
+La tarjeta pide interruptor, demora y disparo (al imputar un pago o al generar el cargo) y que el email salga con la factura y el recibo en PDF. Verificado en prod el 2026-12-27: no existen `platform_documents` ni el worker de emisión con CAE (FIS-048 y FIS-049 siguen pendientes); `system_emails.attachments` está en la tanda (FIS-052) pero no aplicado. `platform_issuer_profile` no tiene CUIT.
+
+### Decisión
+
+1. **Configuración.** `platform_billing_settings.auto_invoice_enabled` (false), `invoice_trigger` (`on_payment` | `on_charge`, default `on_payment`) e `invoice_delay_days` (0 a 60, default 0 = inmediata). Override por negocio en `tenant_billing_terms` (las mismas tres columnas, null = hereda; `false` lo excluye; nunca prende lo que el global tiene apagado). Los negocios exentos (`platform_effective_billing_mode = 'exempt'`) nunca se facturan. Se edita con `internal_billing_set_auto_invoice_settings` (super_admin) e `internal_billing_set_auto_invoice_terms` (admin o super_admin), con motivo y `audit_logs`; se lee con `internal_billing_auto_invoice_config(p_tenant)`.
+2. **Checklist para prender** (`_platform_auto_invoice_checklist()`): emisor activo en **producción**, CUIT de 11 dígitos, razón social + IVA + domicilio y `arca_platform_ready('production')`. Sin eso, prender responde `checklist_incomplete`. Hoy no se puede prender, que es la decisión por defecto ("apagado; se prende con el checklist de producción completo"). FIS-048 puede reemplazarlo por `_platform_issuer_checklist`.
+3. **Documentos programados** en una tabla propia `platform_auto_documents` (no `platform_documents`, que es de FIS-048): `source` payment/charge, `scheduled_at = now() + demora`, `idempotency_key` única `auto:pay:{payment}` / `auto:chg:{charge}`, estados `scheduled → processing → sent` o `cancelled` / `failed`, `document_id` (sin FK) para enlazar el documento fiscal cuando exista. RLS: sólo staff con `internal_scope()`; escribe `service_role` y las funciones definer.
+4. **Disparos** (triggers AFTER, envueltos en `exception when others` → `audit_logs` `platform_auto_document_hook_failed`; nunca frenan el pago ni el cargo y no hacen nada con el interruptor apagado):
+   - `on_payment`: alta en `platform_allocations` de un movimiento `payment` (pago `approved`) contra una deuda (`charge`, `interest`, `adjustment_debit`, `opening_balance`). La imputación contra su propia reversa no cuenta. Un documento por pago aunque se impute a varias deudas.
+   - `on_charge`: alta en `platform_charges` (salvo `interest`, que va por ND en `platform_fiscal_pending`).
+   - **Cancelación** de lo programado (scheduled / processing / failed, nunca lo enviado: eso es NC, FIS-054): movimiento `payment_reversal` o `refund` del pago, pago que pasa a `charged_back` / `refunded` / `partially_refunded`, o cargo anulado. Un pago `in_dispute` no se cancela: el claim lo **retiene** un día por vez (sin gastar intentos) hasta que vuelva a `approved` o pase a contracargo. En `on_charge` un contracargo del pago no cancela el comprobante del cargo (la deuda vuelve a deberse; el cargo sigue existiendo).
+   - **Apagar** el interruptor cancela lo programado (`disabled`): al prender de nuevo no sale el atraso.
+5. **Worker.** Cron `platform-auto-invoice` (`3-53/10 * * * *`, URL de `platform_secrets.internal_cron`, ADR-242; no llama si el interruptor está apagado o no hay nada vencido) → Edge `platform_auto_invoice` (`verify_jwt = true` + `X-Cron-Secret`). `platform_auto_invoice_claim` (sólo `service_role`, `for update skip locked`, reclama colgados de más de 15 min) devuelve los datos del PDF y los destinatarios (`platform_notice_recipients` + `email_facturacion` del perfil de facturación). La Edge arma el PDF con `_shared/pdf/documentPdf.ts` (pdf-lib **inyectado**, reutilizable), lo sube a `system-email-attachments/<tenant>/platform-billing/<id>.pdf` (upsert) y llama a `platform_auto_invoice_complete`, que valida el adjunto (bucket de la cola y carpeta del negocio), encola un `system_emails` por destinatario con la plantilla nueva `platform_document_issued` y la referencia en `attachments`, y deja `audit_logs`. Si se canceló mientras se armaba el PDF, no manda nada. Un error → `platform_auto_invoice_fail` (reintento cada 15 min × intento; al 5º, `failed`); un `processing` colgado con 5 intentos pasa a `failed` en el claim siguiente.
+6. **PDF no fiscal hasta FIS-049.** Mientras `document_id` sea null el PDF es "Comprobante de pago" / "Comprobante de cargo" con letra X y la leyenda "Documento no válido como factura." Cuando FIS-049 emita con CAE, enlaza `document_id` y pasa `fiscal` (CAE, vencimiento, QR) al mismo `renderDocumentPdf`.
+
+**Alternativas descartadas.** (a) Crear `platform_documents` acá: es el modelo de FIS-048 (letra, PV, número, CAE, eventos) y adelantarlo a medias obligaría a migrarlo. (b) Generar el PDF en la base o mandar el binario en la fila: ADR-236 ya fijó referencias a Storage. (c) Una Edge que mande directo sin la cola: perdería los reintentos, el failover de proveedores y la auditoría de `process_pending_emails`.
+
+### Riesgos y seguimiento
+
+- **Orden de deploy:** la migración de FIS-052 (`20270204150000`) antes que esta (usa `system_emails.attachments`); después la Edge `platform_auto_invoice` (nueva) y `process_pending_emails` (FIS-052). Sin la Edge desplegada el cron no hace nada mientras el interruptor siga apagado.
+- Con `on_payment`, un pago que se imputa en dos tandas (parte ahora, el saldo a favor después) tiene un solo comprobante con lo imputado en el primer momento; el resto lo ve en el estado de cuenta.
+- La demora máxima es 60 días (la tarjeta dice "demora libre"; el roadmap decía 0 a 10).
+- FIS-003 (reenvío con CAE del comprobante del negocio) puede reusar `renderDocumentPdf(lib, model)` con `fiscal` y mandar el resultado en base64 a la lógica de `send_receipt_email` (que ya acepta `pdfBase64`) o subirlo al bucket de la cola y encolar con `attachments`.
+- Criterio de H131 ("un pago de MP en sandbox termina en un email con la factura adjunta") queda pendiente de FIS-049 / FIS-051.
+
+### Rollback
+
+`select cron.unschedule('platform-auto-invoice');` y dejar `auto_invoice_enabled = false`. Para sacar todo: `drop trigger platform_allocations_auto_doc on platform_allocations; drop trigger platform_charges_auto_doc on platform_charges; drop trigger platform_ledger_auto_doc on platform_ledger; drop trigger platform_payments_auto_doc on platform_payments;` y las funciones nuevas. Las columnas y la tabla pueden quedar.
 ## ADR-230: Alertas por email al staff ante incidentes de operación y `/internal/ops` (OPS-36)
 
 **Fecha:** 2026-12-27 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270203210000_ops36_incident_alerts.sql` · **Base:** ADR-229 (OPS-35, `ops_incidents`), ADR-052 (`internal_scope()`), ADR-070 (sin servicios externos), H13 (cola `system_emails` + `process_pending_emails`), ADR-208 (no aplica: el job no hace http)

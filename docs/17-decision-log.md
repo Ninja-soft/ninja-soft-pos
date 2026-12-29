@@ -917,6 +917,8 @@ Hallazgos:
 
 > **Actualización 2026-12-26 (SEC-47 · ADR-197):** de las 7 SOLO-MARKETING, `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica` y `metricas_avanzadas` ya tienen gating real. Quedan como MARKETING-FUTURO `backup` y `soporte_prioritario` (servicios), y aparecen dos deudas de gating sólo de UI: `email_comprobantes` y `export_xlsx`. El guard `tests/unit/featureGatingCoverage.test.ts` lo vigila con la lista `lib/saas/featureGatingExceptions.ts`.
 
+> **Actualización 2026-12-28 (SEC-48 · ADR-247):** Lucas decidió mantener las dos promesas con un proceso real: `backup` = backup diario descargable (últimos 7 días) y `soporte_prioritario` = WhatsApp con respuesta en menos de 4 h hábiles. Las dos tienen gating server-side y salieron de `featureGatingExceptions.ts`: no queda ninguna MARKETING-FUTURO de esta auditoría.
+
 ### Decisión
 
 1. **Reclasificar a BASE** (`is_basic=true`, incluidas en todo plan) a `panel_dueno` y `devoluciones`: son piso de "pagar cualquier plan", no diferenciales. Esto elimina el gating decorativo.
@@ -8446,3 +8448,41 @@ OPS-35 junta los incidentes de operación en `ops_incidents`, pero nadie se ente
 ### Rollback
 
 Sacar `--summary` del paso de drift.yml (vuelve a publicar el detalle; no recomendado mientras el repo sea público).
+
+---
+
+## ADR-247: `backup` y `soporte_prioritario` pasan a ser funciones reales (SEC-48)
+
+**Fecha:** 2026-12-28 · **Estado:** aceptada (decisión de Lucas; implementación por agente, revisar) · **Migración:** `20270206113000_sec48_backup_soporte.sql` · **Edges:** `tenant_backup_run`, `tenant_backup_download` · **Base:** ADR-026 (clasificación de features), ADR-197 (SEC-47, guard de gating), ADR-052 (`internal_scope()`), ADR-204 (auditoría de Edges), ADR-207 (patrón de cron + bucket privado de `audit_anchor`), ADR-208 (crons en CI)
+
+### Contexto
+
+La comparación de planes prometía `backup` (Enterprise) y `soporte_prioritario` (Business) sin que existiera nada detrás (MARKETING-FUTURO, ADR-026 / SEC-47). El backup de plataforma (`docs/security-reviews/disaster-recovery.md`) es de toda la base, no por negocio, y no lo puede bajar el dueño. Lucas decidió (SEC-48) mantener las dos promesas con un proceso definido.
+
+### Decisión
+
+1. **`backup` = backup diario descargable de los datos del negocio.**
+   - **Cron `tenant-backup`** (`9-59/10 7-8 * * *` UTC = cada 10 min de 04:09 a 05:59 ART, en minutos que no usan los otros jobs nocturnos) → Edge **`tenant_backup_run`** (X-Cron-Secret de `platform_secrets('internal_cron')`, mismo patrón que `audit_anchor`). Cada corrida procesa hasta 10 negocios de `tenant_backup_due_tenants()` (vivos: `trial`/`active`/`past_due`, con `tenant_has_feature_for(t, 'backup')` y sin el backup del día AR); 12 corridas cubren hasta 120 negocios por noche. Un negocio que falla no frena a los demás y se reintenta en la corrida siguiente.
+   - **Contenido:** ZIP con un CSV por tabla (separador `;`, UTF-8 con BOM, fórmulas neutralizadas): productos, sucursales, stock por sucursal, clientes, proveedores y ventas / ítems / pagos de los últimos 90 días, más `manifest.json` y `LEEME.txt`. Columnas en lista cerrada (`_shared/tenantBackup.ts`): nada de `metadata`, credenciales ni configuración. Tope de 50.000 filas por archivo (queda marcado como parcial en `truncated`).
+   - **Guardado:** bucket **privado** `tenant-backups` (sin policies; 50 MB, sólo `application/zip`) en `<tenant_id>/<AAAA-MM-DD>.zip`, y fila en `tenant_backups` (unique por negocio y día; check de que la ruta esté en la carpeta del negocio). **Retención 7 días** contando hoy: la misma Edge borra los objetos vencidos y da de baja lógica la fila (`deleted_at`).
+   - **Panel del dueño:** Configuración › Backups (sección con `feature: "backup"`). `tenant_backups_list()` lista los últimos 7; la descarga va por la Edge **`tenant_backup_download`**: `requireTenantMember` (owner/manager) → `tenant_backup_authorize_download(id)` con el JWT del usuario (rol, feature, backup del negocio actual y vigente; escribe `audit_logs` `tenant_backup_downloaded`) → URL firmada de **60 s** con service_role.
+   - **Multi-tenant:** `tenant_backups` sin grants del Data API (sólo RPC / service_role). El tenant sale siempre de `current_tenant_id()`. Sin `OR is_internal()`; el staff no lo necesita hoy.
+2. **`soporte_prioritario` = soporte por WhatsApp con respuesta en menos de 4 h hábiles.**
+   - El número es un **setting de plataforma**: `system_settings('support_whatsapp')`, **vacío por defecto** (no se inventa un número). Lo edita el staff no support desde `/internal/planes` con `internal_support_whatsapp_save` (sólo dígitos, 10 a 15; vacío permitido; `audit_logs` `support_whatsapp_saved`, tenant NULL).
+   - **Gating server-side:** `tenant_priority_support()` (cualquier miembro activo del negocio actual) devuelve el número **sólo** si `tenant_has_feature_for(tenant, 'soporte_prioritario')`.
+   - **Panel del dueño:** Configuración › Soporte. Con la feature: tarjeta con botón de WhatsApp (`wa.me` con mensaje prellenado: nombre del negocio + id corto) y el compromiso de 4 h hábiles; sin número cargado, "Próximamente disponible" y el email. Sin la feature: el canal estándar (`soporte@soft.ninja`) y CTA de upgrade.
+3. **Catálogo:** salen de `featureGatingExceptions.ts` (el guard de SEC-47 ahora encuentra el gating), copy nuevo en `lib/saas/featureInfo.ts` y en `features.description`. La comparación de planes no cambia de estructura (deriva de la matriz). CLAUDE.md §6 deja de listarlas como MARKETING-FUTURO.
+4. **URL del cron:** como exige ADR-208, el job arma la URL en cada corrida con `(select secrets ->> 'url' from platform_secrets where key = 'internal_cron') || '/functions/v1/tenant_backup_run'`; la migración no trae el host ni un JWT literal. Requiere la `url` cargada en `platform_secrets.internal_cron` de prod (el mismo paso previo de OPS-61 · ADR-242).
+
+**Alternativas descartadas.** (a) Export mensual por email: un adjunto con datos de clientes por email es peor en privacidad y tamaño que una descarga firmada y auditada. (b) Storage policies para que el dueño firme la URL con su JWT: la descarga podría saltear la auditoría; la Edge garantiza `audit_logs` antes de dar la URL. (c) Un JSON único por negocio: el CSV por tabla se abre con Excel sin herramientas.
+
+### Riesgos y seguimiento
+
+- **Tamaño:** un negocio con muchas ventas llega al tope de 50.000 filas en `ventas_items` y el backup queda parcial (se avisa en el panel y en el LEEME). Si pasa seguido, paginar en varios ZIP o bajar la ventana.
+- **Escala:** 120 negocios por noche con la configuración actual; con más clientes Enterprise, subir `TENANTS_PER_RUN` o ampliar la ventana del cron.
+- **El compromiso de 4 h hábiles es operativo**: depende de que alguien atienda el WhatsApp. Lucas tiene que cargar el número en `/internal/planes`; hasta entonces el negocio ve "Próximamente disponible".
+- No hay restauración automática desde el backup: es una copia para el dueño. La recuperación de plataforma sigue siendo la de `disaster-recovery.md`.
+
+### Rollback
+
+`select cron.unschedule('tenant-backup');` (la tabla, el bucket y las RPC pueden quedar). Para volver a marketing: restaurar las entradas en `featureGatingExceptions.ts` y el copy.

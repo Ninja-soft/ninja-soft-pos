@@ -14181,6 +14181,48 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "write_audit_log()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_backup_due_tenants(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_backups_list()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_backup_authorize_download(p_backup_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_priority_support()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_support_whatsapp_get()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_support_whatsapp_save(p_number text)"
     }
   ],
   "tables": [
@@ -18120,6 +18162,15 @@
       "kind": "r",
       "name": "tax_withholdings",
       "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "tenant_backups",
+      "policies": 0,
       "rls": true
     },
     {

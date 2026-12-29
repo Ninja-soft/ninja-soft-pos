@@ -102,6 +102,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270203210000_ops36_incident_alerts.sql",
     sql: "revoke all on table public.ops_incident_alerts from public, anon, authenticated;",
   },
+  // SEC-48 (ADR-247): registro de backups diarios por negocio; sólo por RPC / service_role.
+  tenant_backups: {
+    migration: "20270206113000_sec48_backup_soporte.sql",
+    sql: "revoke all on table public.tenant_backups from public, anon, authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

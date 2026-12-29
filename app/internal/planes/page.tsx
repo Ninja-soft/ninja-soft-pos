@@ -1,9 +1,18 @@
 import { PlansManager } from "@/components/internal/plans/PlansManager";
 import { InviteCodesCard } from "@/components/internal/plans/InviteCodesCard";
+import { SupportWhatsappCard } from "@/components/internal/plans/SupportWhatsappCard";
 import { Tag } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { createClient } from "@/lib/supabase/server";
 
-export default function InternalPlanesPage() {
+export default async function InternalPlanesPage() {
+  // Support ve el WhatsApp del soporte prioritario pero no lo cambia (SEC-48).
+  const supabase = createClient({ scope: "internal" });
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const level = (user?.app_metadata as { internal_level?: string } | undefined)?.internal_level ?? "admin";
+
   return (
     <>
       <PageHeader
@@ -25,6 +34,10 @@ export default function InternalPlanesPage() {
 
       <div className="mt-10">
         <InviteCodesCard />
+      </div>
+
+      <div className="mt-10">
+        <SupportWhatsappCard canEdit={level !== "support"} />
       </div>
     </>
   );

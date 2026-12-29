@@ -31,6 +31,8 @@ import {
   Wallet,
   Wrench,
   ClipboardList,
+  DatabaseBackup,
+  LifeBuoy,
   FileSignature,
   Sparkles,
 } from "lucide-react";
@@ -81,7 +83,9 @@ export type SettingsSectionKey =
   | "pedidos"
   | "logistica"
   | "imagenes-ia"
-  | "alertas";
+  | "alertas"
+  | "backups"
+  | "soporte";
 
 export type SettingsSectionDef = {
   key: SettingsSectionKey;
@@ -182,6 +186,27 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
         feature: "alertas_programadas",
         keywords:
           "alerta aviso notificacion campana mail resumen diario stock minimo negativo bajo costo deuda vencida cheque factura proveedor caja abierta sin cerrar cae comprobante mercaderia parada ajuste descuento presupuesto cliente inactivo costo certificado anulacion programada umbral",
+      },
+      // SEC-48 (ADR-249): backup diario descargable (OPTIONAL, Enterprise).
+      {
+        key: "backups",
+        label: "Backups",
+        title: "Backups de tus datos",
+        description:
+          "Una copia diaria descargable de productos, stock, clientes, proveedores y ventas. Se guardan los últimos 7 días.",
+        icon: DatabaseBackup,
+        feature: "backup",
+        keywords: "backup respaldo copia seguridad exportar descargar datos zip csv excel",
+      },
+      // SEC-48 (ADR-249): canales de soporte; el prioritario por WhatsApp
+      // depende del plan (sin candado: sin la feature muestra el canal estándar).
+      {
+        key: "soporte",
+        label: "Soporte",
+        title: "Soporte",
+        description: "Cómo contactarnos. Con soporte prioritario te respondemos por WhatsApp en menos de 4 h hábiles.",
+        icon: LifeBuoy,
+        keywords: "ayuda soporte whatsapp contacto email consulta problema prioritario sla",
       },
     ],
   },
@@ -562,6 +587,10 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = SETTINGS_GROUPS.flatMap(
 /** Nombres alternativos aceptados en `?seccion=`. */
 export const SECTION_ALIASES: Record<string, SettingsSectionKey> = {
   cupones: "promociones",
+  backup: "backups",
+  respaldo: "backups",
+  ayuda: "soporte",
+  whatsapp: "soporte",
   avisos: "alertas",
   notificaciones: "alertas",
   arca: "facturacion",

@@ -11439,6 +11439,20 @@
       "sig": "seat_waitlist_entry(p_entry_id uuid, p_table_id uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "secrets_backfill_backup(p_suffix text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "secrets_backfill_set(p_table text, p_pk jsonb, p_column text, p_field text, p_old_sha256 text, p_new text)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -14440,6 +14454,48 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "write_audit_log()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_backup_due_tenants(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_backups_list()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_backup_authorize_download(p_backup_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "tenant_priority_support()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_support_whatsapp_get()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_support_whatsapp_save(p_number text)"
     }
   ],
   "tables": [
@@ -18415,6 +18471,15 @@
       "kind": "r",
       "name": "tax_withholdings",
       "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "tenant_backups",
+      "policies": 0,
       "rls": true
     },
     {

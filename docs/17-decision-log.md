@@ -917,6 +917,8 @@ Hallazgos:
 
 > **Actualización 2026-12-26 (SEC-47 · ADR-197):** de las 7 SOLO-MARKETING, `promociones`, `facturacion_afip`, `roles_permisos`, `api_publica` y `metricas_avanzadas` ya tienen gating real. Quedan como MARKETING-FUTURO `backup` y `soporte_prioritario` (servicios), y aparecen dos deudas de gating sólo de UI: `email_comprobantes` y `export_xlsx`. El guard `tests/unit/featureGatingCoverage.test.ts` lo vigila con la lista `lib/saas/featureGatingExceptions.ts`.
 
+> **Actualización 2026-12-28 (SEC-48 · ADR-249):** Lucas decidió mantener las dos promesas con un proceso real: `backup` = backup diario descargable (últimos 7 días) y `soporte_prioritario` = WhatsApp con respuesta en menos de 4 h hábiles. Las dos tienen gating server-side y salieron de `featureGatingExceptions.ts`: no queda ninguna MARKETING-FUTURO de esta auditoría.
+
 ### Decisión
 
 1. **Reclasificar a BASE** (`is_basic=true`, incluidas en todo plan) a `panel_dueno` y `devoluciones`: son piso de "pagar cualquier plan", no diferenciales. Esto elimina el gating decorativo.
@@ -9027,3 +9029,75 @@ Lucas pidió para el panel izquierdo de `/login` (desktop, `components/auth/Valu
 ### Rollback
 
 Revertir el PR: no hay migración ni cambios de datos.
+
+## ADR-248: Backfill de secretos sellados con una Edge de un solo uso (SEC-37)
+
+**Fecha:** 2026-12-28 · **Estado:** aceptada (sin desplegar ni correr) · Migración `20270206140000_sec37_secrets_backfill.sql` · Edge `secrets_backfill` · helper `_shared/secretsBackfill.ts` · runbook `docs/security-reviews/2026-12-sec37-backfill-secretos.md` · **Base:** ADR-206 (SEC-35, `secretBox`), ADR-186 (SEC-23, MFA de staff), ADR-204 (`writeEdgeAudit`)
+
+### Contexto
+
+Con `SECRETS_ENC_KEY` cargada (SEC-36) los escritores de SEC-35 sellan lo nuevo, pero lo guardado antes sigue en claro. Hay que sellarlo una vez, con respaldo, sin cortar a los lectores (que abren los dos formatos) y sin que ningún valor pase por un log, una URL o una respuesta.
+
+### Decisión
+
+1. **Edge de un solo uso `secrets_backfill`** (`verify_jwt = true`). Sólo staff interno (`app_metadata.is_internal`); con `internal_mfa_required` prendido exige `aal2` (`staffMfaRejection`). `seal` además lo rechaza el nivel `support`. La lógica (selección, conteos, corrida) vive en `_shared/secretsBackfill.ts`, sin Deno, con la base inyectada.
+2. **`status` (por defecto, sólo lectura):** estado de la clave (`ok` / `missing` / `invalid`: decodifica a 32 bytes), ida y vuelta seal→open de un valor aleatorio en memoria y, por `tabla.columna`, cuántos valores faltan sellar y cuántos ya están. Nunca devuelve ni loguea un valor ni la clave.
+3. **`seal` (`{"action":"seal","confirm":"SELLAR"}`):** clave y round-trip OK o no hace nada (409) → `secrets_backfill_backup(<yyyymmdd UTC>)` copia las 7 tablas a `backup_secrets_<yyyymmdd>` (si la copia del día existe no se pisa; si falla el backup no se sella nada) → sella valor por valor lo que no tiene `enc:v1:` (verifica que abre al mismo valor antes de escribir) → recuenta → `audit_logs` `secrets_sealed` con conteos por tabla (`results`, `pending_before`, `pending_after`, `backup_schema`).
+4. **Objetivos** (los de ADR-206 §4 cuyos lectores ya abren): `payment_secrets.secrets` y `delivery_channel_secrets.credentials` (claves sensibles), `platform_secrets.secrets` (sólo `mercadopago`, `ai_config`, `email_addon`, `ml_app`), `shipping_secrets.secrets` (todo), `ml_tokens.access_token` / `refresh_token`, `tenant_email_smtp.password` / `resend_api_key`, `nubceo_credentials.api_secret` y `delivery_channel_secrets.webhook_secret`. Fuera: `internal_cron` (lo leen los crons en SQL), `nubceo_credentials.api_key` (pista `right(api_key, 4)` en SQL), `email_providers` (sus lectores no abren) y el PIN (SEC-38).
+5. **Escritura por compare-and-swap en SQL** (`secrets_backfill_set`, SECURITY DEFINER, sólo `service_role`): recibe la PK, la columna, la clave jsonb, el **sha256 del valor leído** y el valor sellado. Escribe sólo si el valor actual no está sellado y su hash coincide; si cambió en el medio (refresh de un token) devuelve `false` y la Edge lo cuenta como conflicto. Rechaza un `p_new` sin `enc:v1:`, claves jsonb fuera del patrón sensible (mismo regex que `isSensitiveKey`, lo vigila un test), tablas o columnas fuera de la lista cerrada y filas de `platform_secrets` fuera de las cuatro. Así **el valor en claro nunca viaja en un filtro de URL** (PostgREST / gateway loguean la URL) y re-ejecutar es idempotente.
+6. **Errores sin datos:** de la base sólo se guarda el `code` (el `details` de un check de Postgres trae la fila entera).
+
+### Alternativas descartadas
+
+- **`update … eq(columna, valor_viejo)` con supabase-js:** el valor en claro iría en la query string.
+- **Sellar en SQL con la clave en Vault:** la clave de estos secretos vive fuera de la base a propósito (ADR-206 §2).
+- **Script local con `service_role`:** exige bajar la clave de Edge a una máquina; la Edge ya la tiene.
+- **Backup con `select … into` en `public`:** quedaría en el Data API y en la paridad de grants; un schema aparte sin grants no.
+
+### Riesgos y deuda
+
+- El backup guarda los secretos en claro hasta que se borra (7 días, manual, runbook).
+- Los escritores SQL (`nubceo_credentials_set`, `delivery_channel_set_credentials`, `delivery_channel_connect`) siguen guardando en claro: lo nuevo de esas tablas queda en claro hasta otra corrida o hasta mover la escritura a una Edge.
+- `secrets_backfill_set` queda en la base después de borrar la Edge: sólo `service_role` la ejecuta y nunca escribe un valor sin `enc:v1:`.
+
+### Verificación
+
+`tests/unit/secretsBackfill.test.ts` (selección, clave, idempotencia, conflicto, sin clave / backup fallido no escribe, nunca se serializa un valor, migración y Edge), `tests/integration/rls-secrets-backfill.test.ts` (CAS real, backup no pisado, rechazos, sin ejecución para anon / authenticated), `internalMfa` (Edge en la lista de staff), `grants.expected.json`, `deno check`, `pnpm typecheck`, `pnpm lint`, CI. Después de correrla en prod: SQL del runbook = 0 y smoke de MP, ML y SMTP.
+
+## ADR-249: `backup` y `soporte_prioritario` pasan a ser funciones reales (SEC-48)
+
+**Fecha:** 2026-12-28 · **Estado:** aceptada (decisión de Lucas; implementación por agente, revisar) · **Migración:** `20270206113000_sec48_backup_soporte.sql` · **Edges:** `tenant_backup_run`, `tenant_backup_download` · **Base:** ADR-026 (clasificación de features), ADR-197 (SEC-47, guard de gating), ADR-052 (`internal_scope()`), ADR-204 (auditoría de Edges), ADR-207 (patrón de cron + bucket privado de `audit_anchor`), ADR-208 (crons en CI)
+
+### Contexto
+
+La comparación de planes prometía `backup` (Enterprise) y `soporte_prioritario` (Business) sin que existiera nada detrás (MARKETING-FUTURO, ADR-026 / SEC-47). El backup de plataforma (`docs/security-reviews/disaster-recovery.md`) es de toda la base, no por negocio, y no lo puede bajar el dueño. Lucas decidió (SEC-48) mantener las dos promesas con un proceso definido.
+
+### Decisión
+
+1. **`backup` = backup diario descargable de los datos del negocio.**
+   - **Cron `tenant-backup`** (`9-59/10 7-8 * * *` UTC = cada 10 min de 04:09 a 05:59 ART, en minutos que no usan los otros jobs nocturnos) → Edge **`tenant_backup_run`** (X-Cron-Secret de `platform_secrets('internal_cron')`, mismo patrón que `audit_anchor`). Cada corrida procesa hasta 10 negocios de `tenant_backup_due_tenants()` (vivos: `trial`/`active`/`past_due`, con `tenant_has_feature_for(t, 'backup')` y sin el backup del día AR); 12 corridas cubren hasta 120 negocios por noche. Un negocio que falla no frena a los demás y se reintenta en la corrida siguiente.
+   - **Contenido:** ZIP con un CSV por tabla (separador `;`, UTF-8 con BOM, fórmulas neutralizadas): productos, sucursales, stock por sucursal, clientes, proveedores y ventas / ítems / pagos de los últimos 90 días, más `manifest.json` y `LEEME.txt`. Columnas en lista cerrada (`_shared/tenantBackup.ts`): nada de `metadata`, credenciales ni configuración. Tope de 50.000 filas por archivo (queda marcado como parcial en `truncated`).
+   - **Guardado:** bucket **privado** `tenant-backups` (sin policies; 50 MB, sólo `application/zip`) en `<tenant_id>/<AAAA-MM-DD>.zip`, y fila en `tenant_backups` (unique por negocio y día; check de que la ruta esté en la carpeta del negocio). **Retención 7 días** contando hoy: la misma Edge borra los objetos vencidos y da de baja lógica la fila (`deleted_at`).
+   - **Panel del dueño:** Configuración › Backups (sección con `feature: "backup"`). `tenant_backups_list()` lista los últimos 7; la descarga va por la Edge **`tenant_backup_download`**: `requireTenantMember` (owner/manager) → `tenant_backup_authorize_download(id)` con el JWT del usuario (rol, feature, backup del negocio actual y vigente; escribe `audit_logs` `tenant_backup_downloaded`) → URL firmada de **60 s** con service_role.
+   - **Multi-tenant:** `tenant_backups` sin grants del Data API (sólo RPC / service_role). El tenant sale siempre de `current_tenant_id()`. Sin `OR is_internal()`; el staff no lo necesita hoy.
+2. **`soporte_prioritario` = soporte por WhatsApp con respuesta en menos de 4 h hábiles.**
+   - El número es un **setting de plataforma**: `system_settings('support_whatsapp')`, **vacío por defecto** (no se inventa un número). Lo edita el staff no support desde `/internal/planes` con `internal_support_whatsapp_save` (sólo dígitos, 10 a 15; vacío permitido; `audit_logs` `support_whatsapp_saved`, tenant NULL).
+   - **Gating server-side:** `tenant_priority_support()` (cualquier miembro activo del negocio actual) devuelve el número **sólo** si `tenant_has_feature_for(tenant, 'soporte_prioritario')`.
+   - **Panel del dueño:** Configuración › Soporte. Con la feature: tarjeta con botón de WhatsApp (`wa.me` con mensaje prellenado: nombre del negocio + id corto) y el compromiso de 4 h hábiles; sin número cargado, "Próximamente disponible" y el email. Sin la feature: el canal estándar (`soporte@soft.ninja`) y CTA de upgrade.
+3. **Catálogo:** salen de `featureGatingExceptions.ts` (el guard de SEC-47 ahora encuentra el gating), copy nuevo en `lib/saas/featureInfo.ts` y en `features.description`. La comparación de planes no cambia de estructura (deriva de la matriz). CLAUDE.md §6 deja de listarlas como MARKETING-FUTURO.
+4. **URL del cron:** como exige ADR-208, el job arma la URL en cada corrida con `(select secrets ->> 'url' from platform_secrets where key = 'internal_cron') || '/functions/v1/tenant_backup_run'`; la migración no trae el host ni un JWT literal. Requiere la `url` cargada en `platform_secrets.internal_cron` de prod (el mismo paso previo de OPS-61 · ADR-242).
+
+**Alternativas descartadas.** (a) Export mensual por email: un adjunto con datos de clientes por email es peor en privacidad y tamaño que una descarga firmada y auditada. (b) Storage policies para que el dueño firme la URL con su JWT: la descarga podría saltear la auditoría; la Edge garantiza `audit_logs` antes de dar la URL. (c) Un JSON único por negocio: el CSV por tabla se abre con Excel sin herramientas.
+
+### Riesgos y seguimiento
+
+- **Tamaño:** un negocio con muchas ventas llega al tope de 50.000 filas en `ventas_items` y el backup queda parcial (se avisa en el panel y en el LEEME). Si pasa seguido, paginar en varios ZIP o bajar la ventana.
+- **Escala:** 120 negocios por noche con la configuración actual; con más clientes Enterprise, subir `TENANTS_PER_RUN` o ampliar la ventana del cron.
+- **El compromiso de 4 h hábiles es operativo**: depende de que alguien atienda el WhatsApp. Lucas tiene que cargar el número en `/internal/planes`; hasta entonces el negocio ve "Próximamente disponible".
+- No hay restauración automática desde el backup: es una copia para el dueño. La recuperación de plataforma sigue siendo la de `disaster-recovery.md`.
+
+### Rollback
+
+`select cron.unschedule('tenant-backup');` (la tabla, el bucket y las RPC pueden quedar). Para volver a marketing: restaurar las entradas en `featureGatingExceptions.ts` y el copy.
+---
+

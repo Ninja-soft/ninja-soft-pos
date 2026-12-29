@@ -765,13 +765,13 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     minPlan: "Business",
   },
   backup: {
-    desc: "Copias de seguridad: respaldos de los datos del negocio para recuperación ante incidentes.",
-    impact: "Desactivado, el negocio no cuenta con la función de backups gestionados.",
+    desc: "Backups diarios: todos los días se genera una copia descargable (ZIP con planillas) de productos, stock, clientes, proveedores y las ventas de los últimos 90 días. Se guardan los últimos 7 días en Configuración › Backups.",
+    impact: "Desactivado, no se generan copias diarias: los datos siguen seguros en NinjaPos, pero el negocio no tiene una copia propia para descargar.",
     minPlan: "Enterprise",
   },
   soporte_prioritario: {
-    desc: "Soporte prioritario: atención preferente y tiempos de respuesta (SLA) reducidos ante consultas o incidentes.",
-    impact: "Sin esto el negocio recibe el soporte estándar, sin prioridad ni SLA reducido.",
+    desc: "Soporte prioritario por WhatsApp: un canal directo con el equipo de NinjaSoft y respuesta en menos de 4 h hábiles. Está en Configuración › Soporte.",
+    impact: "Sin esto el negocio usa el soporte estándar por email, sin WhatsApp ni compromiso de tiempo de respuesta.",
     minPlan: "Business",
   },
   personalizacion_marca: {

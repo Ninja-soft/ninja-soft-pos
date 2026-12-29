@@ -161,6 +161,15 @@ const SupervisorPinCard = dynamic(
   () => import("@/components/account/SupervisorPinCard").then((m) => m.SupervisorPinCard),
   { loading },
 );
+// Backups diarios y canales de soporte (SEC-48 · ADR-249).
+const BackupsSettings = dynamic(
+  () => import("@/components/backups/BackupsSettings").then((m) => m.BackupsSettings),
+  { loading },
+);
+const SupportSettings = dynamic(
+  () => import("@/components/support/SupportSettings").then((m) => m.SupportSettings),
+  { loading },
+);
 
 // Impuestos (ADR-068): datos fiscales, agente de percepción y padrones.
 const TaxSettings = dynamic(
@@ -315,6 +324,10 @@ function SectionBody({ section }: { section: SettingsSectionKey }) {
       return <SecuritySettings />;
     case "alertas":
       return <AlertsSettings />;
+    case "backups":
+      return <BackupsSettings />;
+    case "soporte":
+      return <SupportSettings />;
     // Ticket: ajustes básicos (BASE, cualquier plan; antes en Marca) y los
     // modelos (escritura protegida por RLS; personalización tras tickets_pro).
     case "tickets":

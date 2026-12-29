@@ -41,6 +41,7 @@ const STAFF_EDGES = [
   "mp_update_subscription_amount",
   "platform_billing",
   "process_pending_emails",
+  "secrets_backfill",
   "send_email",
   "set_email_providers",
   "set_email_smtp",

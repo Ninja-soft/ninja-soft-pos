@@ -173,3 +173,18 @@ verify_jwt = true
 # getUser() + is_internal adentro, pero el gateway también tiene que exigir JWT.
 [functions.internal_impersonate]
 verify_jwt = true
+
+# tenant_backup_run (SEC-48, ADR-249): la llama sólo el cron `tenant-backup`
+# con X-Cron-Secret (anon key como Bearer para pasar el gateway).
+[functions.tenant_backup_run]
+verify_jwt = true
+
+# tenant_backup_download (SEC-48, ADR-249): dueño o encargado con su JWT; firma
+# una URL corta del backup después de tenant_backup_authorize_download.
+[functions.tenant_backup_download]
+verify_jwt = true
+
+# secrets_backfill (SEC-37, ADR-248): Edge de un solo uso; sólo staff interno
+# con su JWT (is_internal + MFA adentro). Se borra después del backfill.
+[functions.secrets_backfill]
+verify_jwt = true

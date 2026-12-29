@@ -25,6 +25,10 @@ vi.mock("@/lib/supabase/client", () => ({
         table === "tenant_catalog_purchases"
           ? Promise.resolve({ count: state.hasCatalog, error: null })
           : {
+              // H118: la lectura de pos_settings filtra por el negocio activo.
+              eq() {
+                return this;
+              },
               maybeSingle: () =>
                 Promise.resolve({
                   data: state.setting === null ? null : { show_catalog_price_hints: state.setting },
@@ -33,6 +37,10 @@ vi.mock("@/lib/supabase/client", () => ({
             },
     }),
   }),
+}));
+
+vi.mock("@/lib/supabase/currentUser", () => ({
+  getCurrentTenantId: () => Promise.resolve("t1"),
 }));
 
 import { MarketReferencePanel } from "@/components/catalog/MarketReferencePanel";

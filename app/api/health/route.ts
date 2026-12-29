@@ -18,6 +18,8 @@ import {
 //                              env, la respuesta es la pública de siempre.
 export const dynamic = "force-dynamic";
 
+// Nunca se cachea (ni el CDN de Vercel ni el navegador): cada chequeo del
+// monitor tiene que ver el estado real de ese momento.
 const NO_STORE = { "Cache-Control": "no-store" };
 // El chequeo profundo es público: se reutiliza 10 s por instancia para que un
 // barrido de requests no se multiplique contra Supabase.
@@ -65,6 +67,9 @@ export async function GET(req: NextRequest) {
     };
   }
   const checks = lastDeep.checks;
+  // Si falla cualquier chequeo (Auth, base o el bloque ops) el estado es
+  // `degraded` y el código HTTP es 503: el monitor de uptime mira el código,
+  // no el JSON, así que un error nunca puede viajar con 200.
   const ops = wantOps && lastOps ? await lastOps.ops : undefined;
   const ok = Object.values(checks).every((c) => c.ok) && (ops ? ops.ok : true);
   return NextResponse.json(
@@ -76,4 +81,11 @@ export async function GET(req: NextRequest) {
     },
     { status: ok ? 200 : 503, headers: NO_STORE },
   );
+}
+
+// HEAD (OPS-31): algunos monitores usan HEAD en vez de GET. Corre exactamente
+// el mismo chequeo y devuelve el mismo código y los mismos headers, sin cuerpo.
+export async function HEAD(req: NextRequest) {
+  const res = await GET(req);
+  return new NextResponse(null, { status: res.status, headers: res.headers });
 }

@@ -52,13 +52,24 @@ async function probe(
   }
 }
 
+// Tope de cada chequeo de Supabase (OPS-31). El monitor de uptime corta a los
+// 30 s: con 10 s por chequeo (Auth y base corren en paralelo) la respuesta
+// llega siempre antes, y si Supabase no contesta a tiempo el chequeo da
+// `timeout` (ok: false) y la ruta responde 503 en vez de colgarse.
+export const DEEP_CHECK_TIMEOUT_MS = 10_000;
+
 export async function deepChecks(opts: {
   fetchFn: FetchFn;
   supabaseUrl: string | undefined;
   anonKey: string | undefined;
   timeoutMs?: number;
 }): Promise<{ supabase_auth: HealthCheck; supabase_db: HealthCheck }> {
-  const { fetchFn, supabaseUrl, anonKey, timeoutMs = 3_000 } = opts;
+  const {
+    fetchFn,
+    supabaseUrl,
+    anonKey,
+    timeoutMs = DEEP_CHECK_TIMEOUT_MS,
+  } = opts;
   if (!supabaseUrl || !anonKey) {
     const missing: HealthCheck = {
       ok: false,

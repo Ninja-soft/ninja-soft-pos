@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/Toast";
 import { SettingsCard } from "@/components/settings/Settings";
 import { BranchDot } from "@/components/branches/BranchSwitcher";
 import { cn } from "@/lib/utils/cn";
+import { EscposProfileFields } from "@/components/config/EscposProfileFields";
 import {
   PRINTER_CONNECTION_LABEL,
   PRINTER_KIND_LABEL,
@@ -506,6 +507,7 @@ export function ScopedPrintProfiles({ scope }: { scope: Exclude<ScopeSel, { scop
                 </label>
               </div>
             </div>
+            <EscposProfileFields profile={p} label={PRINT_DOC_META[doc].label} onPatch={patch} />
             <p className={cn("text-xs", out.degraded ? "text-warning" : "text-muted-foreground")}>
               {out.printer ? `Sale por ${out.printer.name}` : "Sale por la impresora del equipo"}
               {out.reason === "fallback" ? " (respaldo)" : out.reason.startsWith("auto") ? " (automática)" : ""}

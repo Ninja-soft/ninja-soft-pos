@@ -26,6 +26,7 @@ import {
   type PrintProfiles,
 } from "@/lib/print/profiles";
 import { fetchMyMembership } from "@/lib/tenant/myMembership";
+import { EscposProfileFields } from "@/components/config/EscposProfileFields";
 
 // Configuración avanzada de impresión por TIPO DE DOCUMENTO (F10 · H22).
 // Owner/manager configuran, por cada tipo (ticket de venta, cierre Z, movimiento
@@ -120,7 +121,8 @@ export function PrintSettingsCard() {
             La impresión usa el diálogo del navegador (web print): sale por la
             impresora que elijas en el sistema y sirve para térmica (58/80 mm) y
             para hoja A4 / PDF. No hay corte de papel ni apertura de cajón por
-            software.
+            software. Con la salida directa (ESC/POS) cada documento guarda su
+            densidad, corte y si abre el cajón.
           </p>
           <p className="text-xs text-muted-foreground">
             Próximamente: impresión directa a térmicas USB/red por conector local
@@ -227,6 +229,12 @@ function DocTypeCard({
             onCheckedChange={(v) => onPatch({ auto: v })}
             label={`Imprimir ${meta.label} automáticamente al confirmar`}
           />
+        </div>
+
+        {/* Salida (HW-02): web o ESC/POS con densidad, corte y cajón */}
+        <div className="text-sm">
+          <div className="mb-1.5 font-medium">Salida</div>
+          <EscposProfileFields profile={profile} label={meta.label} onPatch={onPatch} />
         </div>
 
         {/* Ajustes básicos: fuente + margen */}

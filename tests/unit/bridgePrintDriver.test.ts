@@ -628,7 +628,10 @@ function fakePrinter(statusByte: number | null) {
   return { server, received: () => new Uint8Array(Buffer.concat(received)) };
 }
 
-describe("BridgePrintDriver contra el puente real (sin hardware)", () => {
+// El driver habla con el puente por WebSocket. Node 22 lo trae global; el job
+// `quality` de CI corre en Node 20, donde no existe sin flag: ahí se omite este
+// bloque (la lógica pura de arriba sí corre). Correrlo local con Node 22.
+describe.skipIf(typeof globalThis.WebSocket === "undefined")("BridgePrintDriver contra el puente real (sin hardware)", () => {
   let bridge: Server;
   let bridgePort = 0;
 

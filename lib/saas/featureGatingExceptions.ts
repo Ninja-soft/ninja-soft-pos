@@ -36,15 +36,9 @@ export interface FeatureGatingException {
 }
 
 export const FEATURE_GATING_EXCEPTIONS: Readonly<Record<string, FeatureGatingException>> = {
-  backup: {
-    kind: "marketing-futuro",
-    reason:
-      "Servicio (respaldos de los datos del negocio), no una función del sistema. El backup de toda la plataforma no es por negocio. Qué se promete lo decide SEC-48.",
-  },
-  soporte_prioritario: {
-    kind: "marketing-futuro",
-    reason: "Servicio (SLA de soporte reducido), no una función del sistema. Qué se promete lo decide SEC-48.",
-  },
+  // backup y soporte_prioritario dejaron de ser "marketing-futuro" (SEC-48 ·
+  // ADR-247): se gatean en tenant_backup_due_tenants / tenant_backups_list /
+  // tenant_backup_authorize_download y en tenant_priority_support.
   email_comprobantes: {
     kind: "deuda",
     reason:

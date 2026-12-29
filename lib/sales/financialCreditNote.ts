@@ -151,6 +151,8 @@ const MESSAGES: Record<string, string> = {
   sale_not_found: "No encontramos la venta, o está anulada.",
   customer_without_account: "Sin factura asociada, la nota de crédito sólo se puede hacer a un cliente con cuenta corriente.",
   idempotency_conflict: "Esa nota de crédito ya se registró con otros datos. Volvé a abrir la pantalla.",
+  sale_has_credit_notes: "La venta tiene notas de crédito por importe: no se puede anular. Hacé una devolución o una nota de crédito por el resto.",
+  return_exceeds_credit_balance: "La devolución supera lo que la factura todavía no tiene acreditado (hay notas de crédito por importe).",
   forbidden_capability: "No tenés permiso para hacer notas de crédito por importe.",
   "feature_not_in_plan: cuenta_corriente": "La nota de crédito por importe necesita la cuenta corriente en tu plan.",
 };

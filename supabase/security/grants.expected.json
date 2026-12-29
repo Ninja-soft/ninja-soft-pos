@@ -14158,6 +14158,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sale_returns_credit_cap()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_sale_returns_supervisor()"
     },
@@ -14174,6 +14181,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_sales_account_void()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_block_void_with_credit_notes()"
     },
     {
       "anon": false,

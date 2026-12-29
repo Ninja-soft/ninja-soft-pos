@@ -128,6 +128,22 @@ describe("migración PLT-53 · esquema, gating y grants", () => {
     expect(fn).not.toMatch(/stock_movements|apply_stock|sale_returns \(/);
   });
 
+  it("revisión: anulación bloqueada, tope de devoluciones con notas y orden de bloqueo", () => {
+    expect(sql).toContain("raise exception 'sale_has_credit_notes'");
+    expect(sql).toContain("before update of status on sales");
+    expect(sql).toContain("raise exception 'return_exceeds_credit_balance'");
+    expect(sql).toContain("before insert or update of total on sale_returns");
+    expect(body(sql, /create or replace function trg_sale_returns_credit_cap\(/)).toContain("from sales s where s.id = new.sale_id for update");
+    const fn = body(sql, /create or replace function financial_credit_note_create\(/);
+    expect(fn.indexOf("perform 1 from sales where id = p_sale and tenant_id = v_tenant for update")).toBeLessThan(
+      fn.indexOf("select * into v_cust from customers"),
+    );
+    expect(fn).toContain("perform assert_account_active(v_tenant);");
+    for (const sig of ["trg_sales_block_void_with_credit_notes()", "trg_sale_returns_credit_cap()"]) {
+      expect(sql).toContain(`revoke all on function ${sig} from public, anon, authenticated;`);
+    }
+  });
+
   it("grants explícitos: la RPC para authenticated; los internos sólo service_role", () => {
     expect(sql).toContain(
       "revoke all on function financial_credit_note_create(uuid, uuid, numeric, numeric, text, text, uuid) from public, anon;",

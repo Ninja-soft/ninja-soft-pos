@@ -9295,6 +9295,7 @@ Hasta acá la única NC era la de una devolución (mueve stock) o la de una anul
 7. **Foto del worker** (`arca_snapshot`): total, fecha y desglose de la nota; `credited_total` cuenta también las NC financieras (la NC de anulación posterior acredita sólo lo que queda). **Libro IVA:** la NC sin venta entra con el importe y el desglose de la nota.
 8. **Asiento** (`acc_sync_cc_movement`, por el trigger diferido de la cuenta): Devoluciones de ventas (neto) + IVA débito fiscal por alícuota + internos + percepciones, contra Deudores por el total.
 9. **Auditoría:** `financial_credit_note_created` (entity `financial_credit_notes`) con cliente, venta, importe, %, letra, movimiento, comprobante y supervisor.
+11. **Coherencia con devoluciones y anulación** (revisión): una venta con NC financiera **no se anula** (`sale_has_credit_notes`, trigger en `sales`): la anulación revierte el cargo entero y dejaría el crédito de la nota como saldo a favor. Una devolución bloquea la venta (serializa con las notas) y, si hay notas, no puede pasar lo que queda de la factura (`return_exceeds_credit_balance`, trigger en `sale_returns`); sin notas no cambia nada. Orden de bloqueo de la RPC: venta → cliente (como `void_sale` y `return_sale_v2`). La RPC respeta `assert_account_active`.
 10. **UI:** "Nota de crédito por importe" en el detalle de la venta (venta completada con cliente) y en la ficha de cuenta corriente (sin factura), sólo con la capacidad; modal con importe o %, motivo, clave de idempotencia por apertura y PIN por `withSupervisor`.
 
 **Alternativas descartadas.** (a) Reutilizar `sale_returns` con líneas en cero: mezcla stock y reintegros con un crédito puramente financiero. (b) Feature de plan nueva: el crédito depende de la cuenta corriente, que ya está gateada. (c) Concepto 2/3 con fechas de servicio para la NC sin factura: `PeriodoAsoc` es lo que pide ARCA para una NC sin comprobante asociado.
@@ -9302,7 +9303,7 @@ Hasta acá la única NC era la de una devolución (mueve stock) o la de una anul
 ### Riesgos y seguimiento
 
 - **A validar en homologación (PLT-54):** `PeriodoAsoc` de la NC sin factura y el concepto (1) que se informa.
-- Anular una venta con NC financiera no revierte el saldo a favor del cliente (la NC de anulación sí descuenta lo ya acreditado). Una devolución posterior puede acreditar en la cuenta más allá del 100 % de la factura (el tope fiscal sí lo cuenta `credited_total` sólo para la anulación).
+- Si la factura asociada termina `rechazada` o `cancelada`, la NC queda pendiente en la cola (espera la factura aprobada): se cancela a mano. `arca_document_retry` no recalcula receptor ni punto de venta de una NC sin factura. Las pantallas de devolución y anulación muestran los códigos nuevos sin traducción propia.
 - La notificación del PIN muestra la acción como texto crudo `credit_note` si `_pin_notify` no tiene etiqueta.
 - La fecha de la NC es la de la nota, no la de la factura.
 

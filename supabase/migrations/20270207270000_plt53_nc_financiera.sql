@@ -669,10 +669,17 @@ begin
     raise exception 'feature_not_in_plan: cuenta_corriente';
   end if;
   perform assert_staff_operational();
+  perform assert_account_active(v_tenant);
   if v_key is not null and char_length(v_key) > 100 then
     raise exception 'invalid_idempotency_key';
   end if;
 
+  -- Orden de bloqueo: venta y después cliente, como void_sale y
+  -- return_sale_v2 (evita el deadlock). La venta bloqueada serializa la nota
+  -- con otras notas, devoluciones y la anulación de esa venta.
+  if p_sale is not null then
+    perform 1 from sales where id = p_sale and tenant_id = v_tenant for update;
+  end if;
   select * into v_cust from customers
    where id = p_customer and tenant_id = v_tenant and deleted_at is null
    for update;
@@ -749,7 +756,7 @@ begin
     if not (p_pct > 0 and p_pct <= 100) then
       raise exception 'invalid_pct';
     end if;
-    v_amount := round(v_sale.total * p_pct / 100, 2);
+    v_amount := round(v_sale.total * round(p_pct, 4) / 100, 2);
   else
     v_amount := round(p_amount, 2);
   end if;
@@ -783,13 +790,16 @@ begin
 
   insert into financial_credit_notes (tenant_id, customer_id, sale_id, store_id, amount, pct, reason, tax_lines,
                                       cbte_letter, assoc_document_id, idempotency_key, supervisor_id, created_by)
-  values (v_tenant, p_customer, p_sale, v_store, v_amount, p_pct, v_reason, v_lines, v_letter, v_inv.id, v_key,
+  values (v_tenant, p_customer, p_sale, v_store, v_amount, round(p_pct, 4), v_reason, v_lines, v_letter, v_inv.id, v_key,
           v_sup, auth.uid())
   on conflict (tenant_id, idempotency_key) where idempotency_key is not null do nothing
   returning id into v_note;
   if v_note is null then
-    select id into v_note from financial_credit_notes where tenant_id = v_tenant and idempotency_key = v_key;
-    return _fcn_result(v_note, true);
+    select * into v_prev from financial_credit_notes where tenant_id = v_tenant and idempotency_key = v_key;
+    if v_prev.customer_id <> p_customer or v_prev.sale_id is distinct from p_sale then
+      raise exception 'idempotency_conflict';
+    end if;
+    return _fcn_result(v_prev.id, true);
   end if;
 
   -- Crédito en la cuenta corriente, imputado primero a la factura.
@@ -1140,3 +1150,63 @@ end;
 $$;
 revoke all on function libro_iva_data(date) from public, anon;
 grant execute on function libro_iva_data(date) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- G) Coherencia con devoluciones y anulación (revisión PLT-53)
+-- -----------------------------------------------------------------------------
+-- Una venta con NC financiera no se anula: la anulación revierte el cargo
+-- entero, liberaría el crédito de la nota como saldo a favor y la NC de
+-- anulación sólo acredita lo que queda. Se corrige con una devolución o con
+-- otra NC.
+create or replace function trg_sales_block_void_with_credit_notes()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if new.status = 'voided' and old.status is distinct from 'voided'
+     and exists (select 1 from financial_credit_notes n where n.sale_id = new.id and n.tenant_id = new.tenant_id) then
+    raise exception 'sale_has_credit_notes'
+      using detail = 'La venta tiene notas de crédito por importe: hacé una devolución o una nota de crédito por el resto.';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function trg_sales_block_void_with_credit_notes() from public, anon, authenticated;
+drop trigger if exists sales_block_void_with_credit_notes on sales;
+create trigger sales_block_void_with_credit_notes before update of status on sales
+  for each row when (new.status = 'voided' and old.status is distinct from 'voided')
+  execute function trg_sales_block_void_with_credit_notes();
+
+-- Una devolución bloquea la venta (serializa con las notas) y, si la venta
+-- tiene NC financieras, no puede acreditar más que lo que queda de la factura
+-- (total - devoluciones - notas). Sin notas, el comportamiento no cambia.
+create or replace function trg_sale_returns_credit_cap()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_total numeric;
+  v_used  numeric;
+begin
+  select s.total into v_total from sales s where s.id = new.sale_id for update;
+  if coalesce(new.total, 0) <= 0
+     or not exists (select 1 from financial_credit_notes n where n.sale_id = new.sale_id and n.tenant_id = new.tenant_id) then
+    return new;
+  end if;
+  v_used := coalesce((select sum(r.total) from sale_returns r where r.sale_id = new.sale_id and r.id <> new.id), 0)
+          + coalesce((select sum(n.amount) from financial_credit_notes n where n.sale_id = new.sale_id and n.tenant_id = new.tenant_id), 0);
+  if round(v_used + new.total, 2) > round(v_total, 2) then
+    raise exception 'return_exceeds_credit_balance'
+      using detail = 'left:' || greatest(round(v_total - v_used, 2), 0)::text;
+  end if;
+  return new;
+end;
+$$;
+revoke all on function trg_sale_returns_credit_cap() from public, anon, authenticated;
+drop trigger if exists sale_returns_credit_cap on sale_returns;
+create trigger sale_returns_credit_cap before insert or update of total on sale_returns
+  for each row execute function trg_sale_returns_credit_cap();

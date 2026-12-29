@@ -382,6 +382,23 @@ describe.skipIf(!enabled)("PLT-53 · nota de crédito financiera", () => {
     expect(credits).toEqual([1000]);
   });
 
+  it("con NC financiera: la devolución no pasa lo que queda de la factura y la venta no se anula", async () => {
+    const { data: items } = await ctx.admin.from("sale_items").select("id").eq("sale_id", ctx.saleId);
+    const itemId = (items as { id: string }[])[0]!.id;
+    const before = await stockState();
+    const ret = await rpc(ctx.cashier.client, "return_sale_v2", {
+      p_sale_id: ctx.saleId,
+      p_items: [{ sale_item_id: itemId, quantity: 1 }],
+      p_refund: "cash",
+    });
+    expect(ret.error?.message).toMatch(/return_exceeds_credit_balance/);
+    expect(await stockState()).toEqual(before);
+    const v = await rpc(ctx.owner.client, "void_sale", { p_sale_id: ctx.saleId, p_reason: "Error de carga" });
+    expect(v.error?.message).toMatch(/sale_has_credit_notes/);
+    const { data: sale } = await ctx.admin.from("sales").select("status").eq("id", ctx.saleId).single();
+    expect(sale).toMatchObject({ status: "completed" });
+  });
+
   it("sin factura: sólo a un cliente con cuenta corriente; sale sin venta, con la alícuota general", async () => {
     const no = await rpc(ctx.owner.client, "financial_credit_note_create", {
       p_customer: ctx.custY,

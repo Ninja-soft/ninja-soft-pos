@@ -9,11 +9,11 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+> Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
+
 ### Fixed
 
 - **Registro de release sin PRs ya publicados.** `release:prepare` / `release:record` ya no suma a la versión los PRs que trae un merge de sincronización de `main` en la tanda (excluye lo alcanzable desde `--from`).
-
-> Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
 ---
 

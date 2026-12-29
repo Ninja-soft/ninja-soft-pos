@@ -6923,6 +6923,17 @@ Pasos:
 
 `tests/unit/mpWebhooks.test.ts` (los casos `DIFIERE DE LA TARJETA` de firma pasan a: report procesa y registra; enforce 401 sin leer MP ni escribir — inválida, sin ts, sin header, vencida —; enforce con firma válida en ms y s acredita; enforce sin secreto — token manual o app sin `webhook_secret` — procesa y registra; off procesa sin nota; modo ilegible / desconocido → report; cache de 60 s; aviso de contracargo en enforce → 401 sin procesar; lecturas del modo y del secreto colgadas → report / error al tope de 2 s sin cachear; error al leer el secreto → 503 en enforce y nota en report; enforce con token OAuth vencido y firma inválida → 401 sin refresh ni escrituras; lo mismo para orders) y `tests/unit/webhookLog.test.ts` (`wh.note` no cambia el estado).
 
+### Seguimiento PAY-09 (2026-12-29, decidido por agente, revisar)
+
+La tarjeta PAY-09 ("firma `x-signature` opcional en webhooks de cobro de MP") pedía lo que este ADR ya implementa; su contexto ("`mp_webhook` y `mp_orders_webhook` no validan la firma") es anterior a SEC-60. Se mantiene el diseño de este ADR y no se duplica código:
+
+- **Secreto:** `platform_secrets.mercadopago.webhook_secret` (la tarjeta lo llamaba `MP_TENANT_WEBHOOK_SECRET`; es la misma clave de la app de plataforma). No se crea otro nombre.
+- **Decisión pura:** `decideMpSignature` (la tarjeta pedía `shouldProcess({secret, sigOk})`); cubre secreto ausente, firma OK y cada motivo de falla por modo.
+- **Sin secreto:** nota `signature_missing_secret` (la tarjeta decía `signature_skipped`). Se procesa como siempre.
+- **Interruptor de exigencia:** `system_settings.mp_webhook_signature_mode = 'enforce'`, **apagado** (valor inicial `report`). La tarjeta proponía responder 200 + `wh.fail` ante una firma mala; se queda el **401** de este ADR (MP reintenta y no se pierde un aviso legítimo si la clave se rotó). Pasar a `enforce` sigue siendo la decisión humana del plan de despliegue de arriba.
+
+Lo nuevo de PAY-09 son tests de contrato: 9 fixtures `tests/fixtures/payments/mp/notification-signature-*.json` (la firma se calcula en el test con una clave de prueba; nunca vive en el fixture) que pasan por `buildMpManifest` / `signMpWebhook` / `decideMpSignature` en `tests/unit/paymentContracts.test.ts`: manifest exacto de la doc (`id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, `data.id` alfanumérico en minúsculas) contra un HMAC de `node:crypto`; válida en s y en ms; clave ajena, `x-request-id` ajeno y `data.id` ajeno → `signature_invalid`; sin header → `signature_missing`; sin `ts` → `signature_no_ts`; `ts` viejo o futuro fuera de la ventana de 10 min → `signature_expired`; `report` anota y sigue, `enforce` corta sólo si la firma no valida, `off` no mira; sin secreto nunca corta; modo sin fila o ilegible → `report`.
+
 ## ADR-190: PIN de devoluciones acumulado por venta y token de supervisor sin carrera (SEC-61)
 
 **Fecha:** 2026-11-17 · **Estado:** aceptada (decidido por agente, revisar; reversible) · migración `20270126100000_sec61_supervisor_token` · **Hito:** F1.5 / SEC

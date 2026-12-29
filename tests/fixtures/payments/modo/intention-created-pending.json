@@ -1,0 +1,17 @@
+{
+  "_source": "SDK del plugin oficial de WooCommerce de MODO \"paga-con-modo\" v1.1.0 (https://wordpress.org/plugins/paga-con-modo/, Sdk/MODOSdk.php · get_payment_intention: GET /ecommerce/payment-intention/{id} → status ACCEPTED|REJECTED|CANCELLED, Orders/Webhooks.php). El campo price (eco del POST) y externalIntentionId son inferidos: el SDK no los lee; datos sintéticos",
+  "description": "Todavía CREATED (sin pagar): queda pending.",
+  "kind": "modo.payment_intention",
+  "intent": {
+    "id": "7c2e9b41-3a5d-4f8e-b1c6-2d9a0e5f7b13",
+    "amount": 1500
+  },
+  "payload": {
+    "id": "b8f1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "status": "CREATED",
+    "price": 1500
+  },
+  "expect": {
+    "status": "pending"
+  }
+}

@@ -316,6 +316,58 @@ describe("Cola offline", () => {
     expect(alreadyUploaded(new Error("Failed to fetch"))).toBe(false);
   });
 
+  // LOG-09 (H145): 3 entregas en modo avión, sincronizadas dos veces → el
+  // servidor (idempotente por el id del teléfono, como delivery_event_record)
+  // termina con 3 eventos, aunque una respuesta se pierda en el camino.
+  it("3 entregas sin señal sincronizadas dos veces quedan en 3 eventos", async () => {
+    const store = memoryStore([
+      action("e1", "2026-10-15T10:05:00Z", { stopId: "s1" }),
+      action("e2", "2026-10-15T10:06:00Z", { stopId: "s2" }),
+      action("e3", "2026-10-15T10:07:00Z", { stopId: "s3" }),
+    ]);
+    const server = new Map<string, QueuedAction>();
+    let signal = false;
+    let loseReplyOf: string | null = "e2";
+    const t: Transport = {
+      upload: async () => undefined,
+      send: async (a) => {
+        if (!signal) throw new Error("Failed to fetch");
+        const duplicate = server.has(a.id);
+        if (!duplicate) server.set(a.id, a);
+        // El servidor lo grabó pero la respuesta no llegó al teléfono.
+        if (a.id === loseReplyOf) {
+          loseReplyOf = null;
+          throw new Error("Failed to fetch");
+        }
+        return { ok: true, duplicate };
+      },
+    };
+    // Modo avión: no sale nada y la cola queda entera.
+    const off = await syncQueue(store, t, isPermanentEventError);
+    expect(off).toEqual({ sent: 0, failed: 0, pending: 3, offline: true });
+    expect(server.size).toBe(0);
+
+    // Vuelve la señal: e1 entra, e2 se graba pero se pierde la respuesta.
+    signal = true;
+    const first = await syncQueue(store, t, isPermanentEventError);
+    expect(first).toEqual({ sent: 1, failed: 0, pending: 2, offline: true });
+    expect([...server.keys()]).toEqual(["e1", "e2"]);
+
+    // Segunda sincronización: reenvía e2 (duplicado) y manda e3.
+    const second = await syncQueue(store, t, isPermanentEventError);
+    expect(second).toEqual({ sent: 2, failed: 0, pending: 0, offline: false });
+    expect(store.items.size).toBe(0);
+    expect([...server.keys()]).toEqual(["e1", "e2", "e3"]);
+
+    // Dos sincronizaciones a la vez (volvió la señal + el intervalo) con la
+    // misma cola: el id de cliente evita el duplicado en el servidor.
+    const again = memoryStore([action("e4", "2026-10-15T10:08:00Z"), action("e5", "2026-10-15T10:09:00Z"), action("e6", "2026-10-15T10:10:00Z")]);
+    const [a, b] = await Promise.all([syncQueue(again, t, isPermanentEventError), syncQueue(again, t, isPermanentEventError)]);
+    expect(a.failed + b.failed).toBe(0);
+    expect(again.items.size).toBe(0);
+    expect(server.size).toBe(6);
+  });
+
   it("lo pendiente se ve en la hoja (optimista) y los fallidos no", () => {
     const detail = {
       route: { id: "r1", status: "planificada" as const },

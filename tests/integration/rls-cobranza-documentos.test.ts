@@ -97,7 +97,7 @@ select 'distinct=' || count(distinct id) from _e;
 select 'docs=' || count(*) from platform_documents where tenant_id = '${T}';
 select 'lines=' || count(*) || ':' || sum(amount_cents) from platform_document_lines where tenant_id = '${T}';
 select 'snap=' || concat_ws(':', status, letter, cbte_tipo, environment, pto_vta, net_cents, iva_cents, total_cents,
-                            idempotency_key = 'inv:' || charge_id::text, issuer ->> 'cuit', receptor ->> 'iva_condition')
+                            (idempotency_key = 'inv:' || charge_id::text)::text, issuer ->> 'cuit', receptor ->> 'iva_condition')
   from platform_documents where tenant_id = '${T}';
 select 'audit=' || count(*) from audit_logs where tenant_id = '${T}' and action = 'platform_document_enqueued';
 rollback;`);
@@ -178,14 +178,14 @@ insert into platform_fiscal_pending (tenant_id, kind, concept, amount_cents, cha
 values ('${T}', 'credit_note', 'interest_waiver', 4000, (select id from _c), (select nd from _f), 'nc:w:fis048-ok'),
        ('${T}', 'credit_note', 'interest_waiver', 999999, (select id from _c), (select nd from _f), 'nc:w:fis048-big');
 select platform_doc_consume_fiscal_pending(500);
-select 'nd=' || concat_ws(':', d.kind, d.letter, d.cbte_tipo, d.total_cents, d.assoc_document_id = (select id from _inv),
-                          f.document_id = d.id)
+select 'nd=' || concat_ws(':', d.kind, d.letter, d.cbte_tipo, d.total_cents, (d.assoc_document_id = (select id from _inv))::text,
+                          (f.document_id = d.id)::text)
   from platform_documents d join platform_fiscal_pending f on f.id = d.fiscal_pending_id
  where d.idempotency_key = 'nd:a:fis048-test';
 -- La NC espera a que exista la ND: corre una segunda vuelta.
 select platform_doc_consume_fiscal_pending(500);
 select 'nc=' || concat_ws(':', d.kind, d.letter, d.cbte_tipo, d.total_cents,
-                          d.assoc_document_id = (select id from platform_documents where idempotency_key = 'nd:a:fis048-test'))
+                          (d.assoc_document_id = (select id from platform_documents where idempotency_key = 'nd:a:fis048-test'))::text)
   from platform_documents d where d.idempotency_key = 'nc:w:fis048-ok';
 select 'big=' || count(*) from platform_documents where idempotency_key = 'nc:w:fis048-big';
 select 'bigaudit=' || count(*) from audit_logs

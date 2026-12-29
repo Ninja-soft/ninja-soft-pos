@@ -18,7 +18,8 @@ export type ImportEntityKey =
   | "return_reasons"
   | "warehouses"
   | "warehouse_stock"
-  | "stock_adjustments";
+  | "stock_adjustments"
+  | "suppliers";
 
 /** Columna importable: spec de parseo + datos para la plantilla. */
 export interface ImportField extends ImportColumn {

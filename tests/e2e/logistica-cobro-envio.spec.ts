@@ -1,7 +1,7 @@
 import type { Request } from "@playwright/test";
 import { test, expect, requireSession, settle } from "./support/fixtures";
 import { AUTH_STATE_PATH, BASE_URL, RUN_PREFIX } from "./support/env";
-import { addToCart, closeTicket, createSimpleProduct, deleteProduct, dialog, ensureShiftOpen, escapeRe, gotoClean, openCheckout } from "./support/app";
+import { addToCart, clearCart, closeTicket, createSimpleProduct, deleteProduct, dialog, ensureShiftOpen, escapeRe, gotoClean, openCheckout } from "./support/app";
 import { guardEdgeFunctions } from "./support/mocks";
 
 // LOG-09 · H144 (ADR-157): cobro con envío a domicilio en un celular (390 px).
@@ -59,6 +59,14 @@ test.describe("Cobro con envío a 390 px (LOG-09)", () => {
     await page.close();
   });
 
+  // Si algo falla a mitad de camino, el carrito no queda cargado para el
+  // próximo spec (la sesión y el localStorage se comparten).
+  test.afterEach(async ({ page }) => {
+    await page.keyboard.press("Escape").catch(() => undefined);
+    await gotoClean(page, "/pos").catch(() => undefined);
+    await clearCart(page).catch(() => undefined);
+  });
+
   test("cliente nuevo, dirección, envío y venta en el celular", async ({ page, allowConsole }) => {
     allowConsole(/functions\/v1|status of 503|unpkg\.com|openstreetmap|ERR_FAILED/);
     const geoCalls: string[] = [];
@@ -85,8 +93,9 @@ test.describe("Cobro con envío a 390 px (LOG-09)", () => {
     await addToCart(page, PRODUCT);
     const sheet = await openCheckout(page);
 
-    // Entrega → Envío a domicilio: pide el cliente.
-    await sheet.getByRole("button", { name: /^Entrega/ }).click();
+    // Pestaña Envío (en el celular la hoja va por pestañas) → Envío a
+    // domicilio: pide el cliente.
+    await sheet.getByRole("tab", { name: /Envío/ }).click();
     await sheet.getByRole("radio", { name: /Envío a domicilio/ }).click();
     await expect(sheet.getByText("Para enviar, elegí el cliente")).toBeVisible();
     await sheet.getByRole("button", { name: /Nuevo cliente/ }).click();

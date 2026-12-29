@@ -1498,6 +1498,7 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] Worker `platform_invoicing` sobre `_shared/arca`.
   - [ ] PDF en el servidor con `pdf-lib` y Storage privado.
   - [ ] Checklist de producción.
+  - [x] Pantallas de comprobantes, interno y del cliente (FIS-050 · [ADR-251](./17-decision-log.md)): ficha del negocio › Comprobantes, Cobranzas › Comprobantes (estado, reintentar, PDF con URL firmada de 10 min y checklist del emisor con semáforo) y Mi suscripción › Facturas. Sin CUIT muestran "Facturación pendiente". Migración `20270207180000_fis050_platform_documents_screens`; `tests/components/PlatformDocumentsScreens.test.tsx`, `tests/integration/rls-cobranza-comprobantes-pantallas.test.ts`.
   - [ ] *Criterio:* 3 facturas, 1 NC y 1 ND aprobadas en homologación; un timeout incierto no duplica número.
 - [ ] **H131 · F20-5: facturación automática.**
   - [x] Interruptor general y por negocio; factura inmediata o a X días (0 a 60); disparo al cobrar o al generar el cargo (FIS-053 · ADR-245: `auto_invoice_enabled` / `invoice_trigger` / `invoice_delay_days` + override en `tenant_billing_terms`; contracargo o reintegro dentro de la demora cancela; `tests/integration/fis053-platform-auto-invoice.test.ts`).

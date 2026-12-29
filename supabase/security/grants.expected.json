@@ -1811,6 +1811,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_platform_issuing_state()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_platform_padron_status()"
     },
     {
@@ -7145,6 +7152,27 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "internal_platform_doc_retry(p_doc uuid, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_platform_documents(p_tenant uuid, p_status text, p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_platform_issuer_checklist()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "internal_platform_issuer_get()"
     },
     {
@@ -8602,6 +8630,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "my_payment_history()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "my_platform_documents()"
     },
     {
       "anon": false,

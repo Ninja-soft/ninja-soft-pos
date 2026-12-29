@@ -9134,3 +9134,33 @@ H130 necesita el modelo fiscal de la plataforma antes del worker (FIS-049). `pla
 
 Sin datos en prod no hay nada que revertir en caliente: el claim no emite sin CUIT. Para sacar todo: `drop trigger platform_documents_guard on platform_documents;`, las funciones nuevas, las FK `platform_auto_documents_document_fk` y `platform_fiscal_pending_document_fk` y las tres tablas; las columnas nuevas de `platform_issuer_profile` pueden quedar.
 ---
+
+## ADR-251: Pantallas de comprobantes de plataforma: lecturas, reintento y PDF (FIS-050)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207180000_fis050_platform_documents_screens.sql` · **Base:** ADR-250 (FIS-048), ADR-245 (FIS-053), ADR-115 (Mi suscripción), ADR-052 (`internal_scope()`), spec `docs/40-cobranza-saas.md` §7 y §16.1
+
+### Contexto
+
+FIS-048 dejó el modelo y la RLS de `platform_documents`, pero el checklist del emisor es sólo `service_role`, no hay forma de reintentar desde el panel ni bucket para el PDF (lo arma FIS-049). La tarjeta pide pestaña Comprobantes en la ficha y en Cobranzas (estado, reintentar, PDF firmado de 10 minutos, checklist con semáforo) y la lista de facturas del cliente. Hoy NinjaSoft no tiene CUIT.
+
+### Decisión
+
+1. **Lecturas por RPC `stable` security definer**, no por las tablas: `internal_platform_documents(p_tenant, p_status, p_limit)` (con el nombre del negocio, conteos por estado, estado de la emisión y los comprobantes no fiscales de `platform_auto_documents`) e `internal_platform_issuer_checklist()` (los dos ambientes). Staff de Cobranzas, admin o super_admin por `platform_staff_billing_role()` (exige el header interno); nunca `is_internal()`.
+2. **Reintentar** (`internal_platform_doc_retry`, `volatile`, motivo obligatorio): sólo `rejected` o `requires_action` → `pending`, intentos en 0, sin dead-letter ni lease. No toca el número reservado (si quedó uno incierto, FIS-049 lo recupera). Evento `manual_retry` y `audit_logs` antes de responder.
+3. **Cliente:** `my_platform_documents()` (dueño o encargada) devuelve sólo los **aprobados de producción** (los de homologación no tienen validez fiscal aunque la RLS de FIS-048 los deje ver) y si NinjaSoft ya emite en producción, sin datos del emisor ni errores.
+4. **Bucket privado `platform-documents`** (`<tenant_id>/…pdf`, 5 MB, sólo PDF): se crea acá para que la pantalla funcione apenas FIS-049 suba el primer PDF. Escribe sólo `service_role`. Lee el staff de Cobranzas con el header, y el dueño o la encargada sólo si el objeto es el `pdf_path` de un aprobado de producción de su negocio. La URL firmada (10 min) la arma el front.
+5. **Estado vacío de hoy:** sin CUIT, las dos pantallas dicen "Facturación pendiente: NinjaSoft todavía no emite facturas"; el panel interno suma los comprobantes no fiscales y el cliente, que los recibe por email y que sus cargos están en Estado de cuenta.
+
+**Alternativas descartadas.** (a) Leer las tablas directo con PostgREST: el nombre del negocio dependía de la RLS de `tenants` y el estado de la emisión no es legible por el dueño. (b) Firmar el PDF en una Edge con `service_role`: suma una función para algo que la policy del bucket resuelve igual que `platform-payment-proofs`.
+
+### Riesgos y seguimiento
+
+- FIS-049 tiene que subir el PDF a `platform-documents/<tenant_id>/…` y guardar ese nombre exacto en `pdf_path`; si crea el bucket, `on conflict` lo deja igual.
+- El reintento de un rechazado no corrige datos: el staff tiene que arreglar antes el perfil fiscal del negocio, el certificado o el PV.
+- Falta el screenshot de la tarjeta: esta máquina no levanta Supabase local (OPS-42); queda para el e2e nocturno.
+
+### Rollback
+
+`drop policy "platform_documents_pdf_read" on storage.objects;` y `drop function` de las cinco funciones nuevas. El bucket puede quedar (vacío hasta FIS-049).
+
+---

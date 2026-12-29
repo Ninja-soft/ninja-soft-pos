@@ -263,6 +263,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "internal_onboarding_assignment_cancel(p_id uuid, p_reason text)": { min: "internal" },
   "internal_platform_bank_account_delete(p_id uuid, p_reason text)": { min: "internal" },
   "internal_platform_bank_account_save(p_id uuid, p_data jsonb, p_reason text)": { min: "internal" },
+  "internal_platform_doc_retry(p_doc uuid, p_reason text)": { min: "internal", note: "FIS-050: Cobranzas, admin o super_admin con el header interno; motivo obligatorio." },
   "internal_promise_create(p_tenant uuid, p_amount_cents bigint, p_date date, p_note text, p_reason text)": { min: "internal" },
   "internal_promise_update(p_promise uuid, p_action text, p_date date, p_reason text)": { min: "internal" },
   "internal_recon_resolve(p_diff uuid, p_action text, p_tenant uuid, p_reason text)": { min: "internal" },

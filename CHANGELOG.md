@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.10] - 2026-12-29
+
 ### Added
 
 - **MFA del staff: elegir app autenticadora y nueva pantalla del código (SEC-23 · ADR-186).** El alta en `/internal/seguridad/mfa` arranca con "Elegí tu app": grilla con Google Authenticator, Microsoft Authenticator, Authy, 1Password y "Otra app", cada una con su logo y links de descarga (App Store / Google Play; 1Password a su web). El paso del QR muestra el logo y las instrucciones de esa app. Como TOTP no permite saber qué app genera el código, la elección se guarda en el `friendly_name` del factor (`"Authy (Twilio) · 2026-12-28 13:05"`); los factores viejos (`"NinjaSoft …"`) se ven como "App autenticadora". `/login/mfa` tiene un código en 6 casillas (un solo input: pega el código entero, `autocomplete="one-time-code"`, verifica solo al completar) y los logos de las apps compatibles en fila, encendiéndose de a uno con su nombre (sin animación con `prefers-reduced-motion`). Catálogo en `lib/auth/authenticatorApps.ts` (tests en `tests/unit/authenticatorApps.test.ts`), componentes `AuthenticatorLogo`, `AuthenticatorCarousel` y `OtpCodeInput` en `components/auth/`. Sin migraciones ni cambios en aal2/middleware/reset.

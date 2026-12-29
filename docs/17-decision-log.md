@@ -9312,3 +9312,37 @@ Hasta acá la única NC era la de una devolución (mueve stock) o la de una anul
 Sin datos: `drop function financial_credit_note_create(...)`, `arca_enqueue_financial_credit`, `_fcn_tax_lines`, `_fcn_result`; volver a aplicar las definiciones anteriores de `arca_snapshot`, `acc_sync_cc_movement`, `libro_iva_data` y `security_default_policy`. Con notas emitidas no se borra nada: se apaga la capacidad en los roles.
 
 ---
+
+## ADR-255: Capa genérica de conectores de ecommerce: cuentas, vínculos, cola y `ChannelConnector` (PLT-56)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207290000_plt56_channels_core.sql` · **Edge:** `channel_worker` (nueva), `ml_worker` (sin cambio de comportamiento) · **Base:** ADR-104 (integración ML), ADR-102 (canales de delivery), ADR-253 (sólo lectura), roadmap H170 P1
+
+### Contexto
+
+Cada canal tenía su propio esquema (`ml_*`, `delivery_channel_*`). Antes de sumar Tienda Nube (PLT-57) hace falta una capa común para no copiar por tercera vez cuentas, tokens, vínculos y cola. PLT-55 dejó la regla "una cuenta nueva arranca en sólo lectura" sólo para ML.
+
+### Decisión
+
+1. **Tablas** (`tenant_id`, RLS, baja lógica `deleted_at`, UUID): `channel_accounts` (provider, cuenta externa única por provider mientras esté vigente, estado, `writes_enabled` **default false**, `stock_sync` / `price_sync`, `store_id` / `warehouse_id` del stock que se publica, `price_list_id`), `channel_tokens` (deny-all: ni policies ni grants; los valores llegan sellados con secretBox, ADR-206), `channel_product_links` (producto/variante POS ↔ producto/variante externo) y `channel_jobs` (cola con lease `locked_until` de 3 min, `attempts` / `max_attempts`, dead letter = `status 'dead'`, coalescing con índice único parcial `dedupe_key where status = 'pending'`). Lectura del negocio activo (`tenant_id = current_tenant_id()`, sin `is_internal()`); la cola sólo dueño o encargado; nadie escribe por REST. Triggers de scope: sucursal, depósito, lista, producto y variante tienen que ser del negocio de la cuenta.
+2. **Sólo lectura como propiedad de la capa**: `writeGate(kind, writeKinds, isEnabled)` (`_shared/channels/writeGate.ts`) corta los trabajos que escriben (`stock_push`, `price_push`) si `channel_account_writes_enabled` no devuelve `true` estricto (cuenta inexistente, dada de baja, no activa o en sólo lectura); terminan `done` con `writes_disabled` sin llamar al canal. El worker de ML usa el mismo helper con su conjunto (`stock_push`, `price_push`, `item_status`) y `ml_account_writes_enabled`: mismo orden de evaluación y mismo resultado que PLT-55 (`tests/unit/plt56MlRegresion.test.ts` corre igual contra el worker anterior).
+3. **`ChannelConnector`** (`_shared/channels/types.ts`): `pushStock`, `pushPrice` (valores absolutos calculados al enviar por `channel_link_snapshot`), `fetchOrders`, `ackOrder`; errores como `ChannelApiError`. El conector no toca la base. Registro por provider en `_shared/channels/registry.ts` (vacío hasta PLT-57).
+4. **Worker genérico** puro (`_shared/channels/worker.ts`) y Edge `channel_worker` (cron, `verifyCronSecret`): `channel_jobs_claim` primero cancela lo de cuentas dadas de baja, desconectadas o sin la feature del provider; `channel_job_finish` con el mismo mapeo que `ml_worker` (429 espera sin gastar intento; 5xx backoff 30 s…6 h; credenciales/validación espera de 6 h; al agotar intentos, `dead`). `orders_fetch` ingresa con `ingestOrder` (lo aporta cada provider) y encola un `order_ack` por orden; sin `ingestOrder` queda en error (nunca se dan por leídas). Provider sin conector = error con espera larga.
+5. **Encolado**: triggers en `stock_movements`, `warehouse_stock`, `products.price`, `product_variants.price_override`, `price_list_items` (sólo las cuentas con esa lista) y el alta o reactivación del vínculo; un trabajo por vínculo (`<kind>:<link_id>`), con salida rápida si el producto no tiene vínculos y `exception when others → warning` (nunca frenan al POS).
+6. **Gating**: la feature de cada provider se llama igual que el provider (`tiendanube`, PLT-57, con su checklist). Sin la feature no hay alta (`channel_account_upsert`, service_role), no se habilita la escritura (`channel_account_set_writes`, sólo el dueño, auditado `channel_writes_enabled` / `channel_writes_disabled`, reencola lo vinculado) y el worker cancela. Esta tarjeta no crea features: es infraestructura sin función visible.
+
+**Alternativas descartadas.** (a) Migrar ML a `channel_*` ya: la tarjeta lo deja afuera y ML tiene una cola con tipos propios (facturas, preguntas, reclamos); se hace en una tarjeta aparte con doble escritura. (b) Cortar `order_ack` en sólo lectura: no pisa el catálogo (mismo criterio que ADR-253 con preguntas y facturas); un conector puede hacerlo no-op.
+
+### Riesgos y seguimiento
+
+- Sin cron todavía: PLT-57 suma el job de pg_cron (`where channel_any_due()`, URL desde `internal_cron`, OPS-61) junto con el primer conector.
+- Los triggers suman un `exists` sobre `channel_product_links(product_id)` por movimiento de stock y cambio de precio (índice parcial); con 0 vínculos el costo es mínimo.
+- Migrar ML a la capa (cuentas, vínculos y cola) queda como paso posterior; mientras tanto ML y la capa comparten sólo el `writeGate`.
+- La RLS de `channel_jobs` usa `is_tenant_manager()` como `ml_sync_jobs`.
+- Revisión independiente, corregido en el PR: una orden que no entra corta la página y el `orders_fetch` se reintenta (no se pierde ni avanza el cursor); la paginación usa su propia clave (`orders_fetch:<cuenta>:page`); un trabajo `running` vencido que agotó los intentos va a `dead`; `channel_job_finish` sólo cierra lo que está `running`; la reconexión (`channel_account_upsert`) reencola stock y precio de lo vinculado.
+- Deuda conocida (igual que ML): no hay triggers sobre reservas de stock (`stock_reservations*`) ni sobre la configuración de precios o la cotización; esos cambios se publican en el próximo movimiento o con un barrido periódico (PLT-57/PLT-59). Un 429 permanente no gasta intentos (como `ml_job_finish`). `channel_job_finish` no lleva token de intento: un worker con el lease vencido podría cerrar el trabajo que tomó otro (la Edge corre de a una por cron y el presupuesto, 45 s, es menor que el lease, 3 min). `settings` de la cuenta lo lee todo el negocio: nunca guardar secretos ahí.
+
+### Rollback
+
+Redeploy de `ml_worker` anterior (opcional: el comportamiento es el mismo); `drop table channel_jobs, channel_product_links, channel_tokens, channel_accounts cascade;` y las funciones `channel_*`, `_channel_*`, `trg_channel_*` (los triggers caen con las tablas o con `drop function ... cascade`).
+
+---

@@ -1,0 +1,17 @@
+{
+  "_source": "SDK del plugin oficial de WooCommerce de MODO \"paga-con-modo\" v1.1.0 (https://wordpress.org/plugins/paga-con-modo/, Orders/Webhooks.php · validate_input: id, external_intention_id, status ACCEPTED|REJECTED|CANCELLED); datos sintéticos",
+  "description": "Aviso account-level: sólo da la pista (id a re-consultar), el estado no se aplica.",
+  "kind": "modo.notification",
+  "payload": {
+    "id": "b8f1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "external_intention_id": "7c2e9b41-3a5d-4f8e-b1c6-2d9a0e5f7b13",
+    "status": "ACCEPTED"
+  },
+  "expect": {
+    "ref": "b8f1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "hint": {
+      "externalIntentionId": "7c2e9b41-3a5d-4f8e-b1c6-2d9a0e5f7b13",
+      "status": "ACCEPTED"
+    }
+  }
+}

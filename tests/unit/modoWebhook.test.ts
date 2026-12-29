@@ -1,24 +1,26 @@
-// SEC-63: webhook de MODO (modo_webhook) con una base en memoria y la API de
-// MODO falsa. El handler vive en supabase/functions/_shared/modoWebhookHandler.ts;
+// SEC-63 · PAY-02: webhook de MODO (modo_webhook) con una base en memoria y la
+// API de MODO falsa, en el dialecto real del SDK oficial (/middleman/token +
+// GET /ecommerce/payment-intention/{id}; aviso {id, external_intention_id, status}). El handler vive en supabase/functions/_shared/modoWebhookHandler.ts;
 // la Edge sólo arma las dependencias reales. Regla: sólo se aplica el estado que
 // devuelve la re-consulta a MODO; si la re-consulta falla, 503 sin escribir.
 import { describe, expect, it } from "vitest";
 import {
   handleModoWebhook,
-  mapModoStatus,
   type ModoWebhookDb,
   type ModoWebhookDeps,
   type ModoWebhookQuery,
   type ModoDbResult,
 } from "@/supabase/functions/_shared/modoWebhookHandler";
 import type { WebhookCtx } from "@/supabase/functions/_shared/webhookLog";
+import { mapModoState } from "@/supabase/functions/_shared/modo";
 
 const TENANT = "11111111-2222-4333-8444-555555555555";
 const INTENT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const OTHER_INTENT = "99999999-8888-4777-8666-555555555555";
 const MODO_ID = "modo-pi-123";
-const TOKEN_URL = "https://modo.test/merchants/v2/auth/token";
-const INTENT_URL = "https://modo.test/merchants/v2/payment-intentions";
+const BASE = "https://modo.test/merchants";
+const TOKEN_URL = `${BASE}/middleman/token`;
+const INTENT_URL = `${BASE}/ecommerce/payment-intention`;
 
 // ---------------------------------------------------------------------------
 // Base en memoria (subconjunto del query builder de supabase-js).
@@ -112,11 +114,11 @@ function fakeModo(mode: ModoMode) {
       });
     if (url === TOKEN_URL) {
       if (mode.kind === "token_http") return Promise.resolve(json(mode.status, { error: "x" }));
-      return Promise.resolve(json(200, { access_token: "tok" }));
+      return Promise.resolve(json(200, { accessToken: "tok" }));
     }
     if (url === `${INTENT_URL}/${encodeURIComponent(MODO_ID)}`) {
       if (mode.kind === "http") return Promise.resolve(json(mode.status, { error: "x" }));
-      if (mode.kind === "ok") return Promise.resolve(json(200, { data: mode.view }));
+      if (mode.kind === "ok") return Promise.resolve(json(200, mode.view));
     }
     return Promise.resolve(json(404, {}));
   };
@@ -143,12 +145,12 @@ function setup(opts: { rows?: Row[]; modo: ModoMode; secrets?: Row | null; timeo
   const deps: ModoWebhookDeps = {
     db: () => fake.db,
     loadSecret: async () =>
-      (opts.secrets === undefined ? { client_id: "cid", client_secret: "csec" } : opts.secrets) as never,
+      (opts.secrets === undefined ? { username: "user", password: "pass" } : opts.secrets) as never,
     fetch: modo.fetch,
-    tokenUrl: TOKEN_URL,
-    intentUrl: INTENT_URL,
+    bases: { prod: BASE, preprod: BASE },
     log: { error: (m) => logs.push(m) },
     timeoutMs: opts.timeoutMs,
+    tokenCache: new Map(),
   };
   return { ...fake, modo, deps, logs };
 }
@@ -162,20 +164,20 @@ function delivery(body: unknown, intent = INTENT): Request {
 }
 
 const notice = (status: string, extra: Row = {}) => ({
-  status,
-  payment_id: "pay-1",
+  id: MODO_ID,
   external_intention_id: INTENT,
+  status,
   ...extra,
 });
 
 describe("modo_webhook · re-consulta OK", () => {
   it("MODO confirma approved con el monto esperado → acredita", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "approved", amount: 1500, external_intention_id: INTENT } } });
+    const t = setup({ modo: { kind: "ok", view: { id: MODO_ID, status: "ACCEPTED", price: 1500, externalIntentionId: INTENT } } });
     const { wh, state } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("approved")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("ACCEPTED")), wh, t.deps);
     expect(res.status).toBe(200);
     expect(t.writes).toEqual([
-      { table: "mp_payment_intents", values: { status: "approved", mp_payment_id: "pay-1" }, affected: 1 },
+      { table: "mp_payment_intents", values: { status: "approved", mp_payment_id: MODO_ID }, affected: 1 },
     ]);
     expect(t.rows[0]?.status).toBe("approved");
     expect(state.done).toBe(true);
@@ -184,34 +186,34 @@ describe("modo_webhook · re-consulta OK", () => {
   });
 
   it("MODO dice rejected → rechaza (aunque el cuerpo diga approved)", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "rejected", amount: 1500 } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "REJECTED", price: 1500 } } });
     const { wh } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("approved")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("ACCEPTED")), wh, t.deps);
     expect(res.status).toBe(200);
     expect(t.rows[0]?.status).toBe("rejected");
     expect(t.writes).toHaveLength(1);
   });
 
   it("el estado aplicado es el de MODO, no el del cuerpo (cuerpo cancelled, MODO pending)", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "pending" } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "CREATED" } } });
     const { wh } = fakeWh();
-    await handleModoWebhook(delivery(notice("cancelled")), wh, t.deps);
+    await handleModoWebhook(delivery(notice("CANCELLED")), wh, t.deps);
     expect(t.rows[0]?.status).toBe("pending");
   });
 
   it("approved de MODO con monto distinto → no acredita ni escribe", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "approved", amount: 15 } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED", price: 15 } } });
     const { wh, state } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("approved")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("ACCEPTED")), wh, t.deps);
     expect(res.status).toBe(200);
     expect(t.writes).toHaveLength(0);
     expect(state.failures).toContain("amount_mismatch");
   });
 
   it("respuesta de MODO sin estado legible → no completa con el cuerpo", async () => {
-    const t = setup({ modo: { kind: "ok", view: { amount: 1500 } } });
+    const t = setup({ modo: { kind: "ok", view: { price: 1500 } } });
     const { wh, state } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("cancelled")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("CANCELLED")), wh, t.deps);
     expect(res.status).toBe(200);
     expect(t.writes).toHaveLength(0);
     expect(state.failures).toContain("reconsult_without_status");
@@ -226,7 +228,7 @@ describe("modo_webhook · re-consulta imposible (SEC-63)", () => {
   ])("%s + cuerpo cancelled → 503 sin escribir", async (_name, mode) => {
     const t = setup({ modo: mode });
     const { wh, state } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("cancelled")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("CANCELLED")), wh, t.deps);
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ ok: false, retry: true });
     expect(t.writes).toHaveLength(0);
@@ -235,18 +237,18 @@ describe("modo_webhook · re-consulta imposible (SEC-63)", () => {
     expect(state.done).toBe(false);
   });
 
-  it("MODO no responde (timeout) + cuerpo expired → 503 sin escribir", async () => {
+  it("MODO no responde (timeout) + cuerpo CANCELLED → 503 sin escribir", async () => {
     const t = setup({ modo: { kind: "hang" }, timeoutMs: 20 });
     const { wh } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("expired")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("CANCELLED")), wh, t.deps);
     expect(res.status).toBe(503);
     expect(t.writes).toHaveLength(0);
   });
 
   it("sin credenciales del negocio + cuerpo rejected → 200 sin escribir (reintentar no lo arregla)", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "rejected" } }, secrets: null });
+    const t = setup({ modo: { kind: "ok", view: { status: "REJECTED" } }, secrets: null });
     const { wh, state } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("rejected")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("REJECTED")), wh, t.deps);
     expect(res.status).toBe(200);
     expect(t.writes).toHaveLength(0);
     expect(t.modo.calls).toHaveLength(0);
@@ -256,33 +258,33 @@ describe("modo_webhook · re-consulta imposible (SEC-63)", () => {
 
 describe("modo_webhook · intent ajeno", () => {
   it("external_intention_id de otro intent → no consulta ni escribe", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "approved", amount: 1500 } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } } });
     const { wh } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("cancelled", { external_intention_id: OTHER_INTENT })), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("CANCELLED", { external_intention_id: OTHER_INTENT })), wh, t.deps);
     expect(res.status).toBe(200);
     expect(t.writes).toHaveLength(0);
     expect(t.modo.calls).toHaveLength(0);
   });
 
   it("sin external_intention_id → no escribe", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "cancelled" } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "CANCELLED" } } });
     const { wh } = fakeWh();
-    await handleModoWebhook(delivery({ status: "cancelled" }), wh, t.deps);
+    await handleModoWebhook(delivery({ status: "CANCELLED" }), wh, t.deps);
     expect(t.writes).toHaveLength(0);
   });
 
   it("intent de otro proveedor → no escribe", async () => {
-    const t = setup({ rows: [intentRow({ provider_key: "mobbex" })], modo: { kind: "ok", view: { status: "cancelled" } } });
+    const t = setup({ rows: [intentRow({ provider_key: "mobbex" })], modo: { kind: "ok", view: { status: "CANCELLED" } } });
     const { wh } = fakeWh();
-    const res = await handleModoWebhook(delivery(notice("cancelled")), wh, t.deps);
+    const res = await handleModoWebhook(delivery(notice("CANCELLED")), wh, t.deps);
     expect(res.status).toBe(200);
     expect(t.writes).toHaveLength(0);
   });
 
   it("MODO devuelve otra referencia → no escribe", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "cancelled", external_intention_id: OTHER_INTENT } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "CANCELLED", externalIntentionId: OTHER_INTENT } } });
     const { wh, state } = fakeWh();
-    await handleModoWebhook(delivery(notice("cancelled")), wh, t.deps);
+    await handleModoWebhook(delivery(notice("CANCELLED")), wh, t.deps);
     expect(t.writes).toHaveLength(0);
     expect(state.failures).toContain("reference_mismatch");
   });
@@ -290,26 +292,26 @@ describe("modo_webhook · intent ajeno", () => {
 
 describe("modo_webhook · reentrega", () => {
   it("la segunda entrega del mismo approved no escribe (idempotente)", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "approved", amount: 1500 } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } } });
     const first = fakeWh();
-    expect((await handleModoWebhook(delivery(notice("approved")), first.wh, t.deps)).status).toBe(200);
+    expect((await handleModoWebhook(delivery(notice("ACCEPTED")), first.wh, t.deps)).status).toBe(200);
     const second = fakeWh();
-    expect((await handleModoWebhook(delivery(notice("approved")), second.wh, t.deps)).status).toBe(200);
+    expect((await handleModoWebhook(delivery(notice("ACCEPTED")), second.wh, t.deps)).status).toBe(200);
     expect(t.writes).toHaveLength(1);
     expect(t.rows[0]?.status).toBe("approved");
     expect(t.modo.calls).toHaveLength(2); // sólo la primera consultó a MODO
   });
 
   it("un intent ya approved no pasa a otro estado aunque MODO diga cancelled", async () => {
-    const t = setup({ rows: [intentRow({ status: "approved" })], modo: { kind: "ok", view: { status: "cancelled" } } });
+    const t = setup({ rows: [intentRow({ status: "approved" })], modo: { kind: "ok", view: { status: "CANCELLED" } } });
     const { wh } = fakeWh();
-    await handleModoWebhook(delivery(notice("cancelled")), wh, t.deps);
+    await handleModoWebhook(delivery(notice("CANCELLED")), wh, t.deps);
     expect(t.writes).toHaveLength(0);
     expect(t.rows[0]?.status).toBe("approved");
   });
 
   it("la escritura filtra .neq('status','approved') (carrera entre dos entregas)", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "rejected" } } });
+    const t = setup({ modo: { kind: "ok", view: { status: "REJECTED" } } });
     // Otra entrega acreditó entre la lectura y la escritura.
     const orig = t.deps.fetch;
     t.deps.fetch = async (url, init) => {
@@ -318,33 +320,86 @@ describe("modo_webhook · reentrega", () => {
       return r;
     };
     const { wh } = fakeWh();
-    await handleModoWebhook(delivery(notice("rejected")), wh, t.deps);
+    await handleModoWebhook(delivery(notice("REJECTED")), wh, t.deps);
     expect(t.writes).toEqual([
-      { table: "mp_payment_intents", values: { status: "rejected", mp_payment_id: "pay-1" }, affected: 0 },
+      { table: "mp_payment_intents", values: { status: "rejected", mp_payment_id: MODO_ID }, affected: 0 },
     ]);
     expect(t.rows[0]?.status).toBe("approved");
   });
 });
 
 describe("modo_webhook · entrada", () => {
-  it("GET o sin ?intent → 200 sin tocar la base", async () => {
-    const t = setup({ modo: { kind: "ok", view: { status: "approved", amount: 1500 } } });
+  it("GET → 200 sin tocar la base", async () => {
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } } });
     const { wh } = fakeWh();
     const get = new Request(`https://example.supabase.co/functions/v1/modo_webhook?intent=${INTENT}`);
     expect((await handleModoWebhook(get, wh, t.deps)).status).toBe(200);
-    const noIntent = new Request("https://example.supabase.co/functions/v1/modo_webhook", {
-      method: "POST",
-      body: JSON.stringify(notice("approved")),
-    });
-    expect((await handleModoWebhook(noIntent, wh, t.deps)).status).toBe(200);
     expect(t.writes).toHaveLength(0);
+    expect(t.modo.calls).toHaveLength(0);
   });
 
-  it("mapModoStatus", () => {
-    expect(mapModoStatus("Accredited")).toBe("approved");
-    expect(mapModoStatus("declined")).toBe("rejected");
-    expect(mapModoStatus("expirado")).toBe("expired");
-    expect(mapModoStatus("canceled")).toBe("cancelled");
-    expect(mapModoStatus("processing")).toBe("pending");
+  it("PAY-02: callback account-level sin ?intent → el intent sale de external_intention_id", async () => {
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } } });
+    const { wh } = fakeWh();
+    const noQuery = new Request("https://example.supabase.co/functions/v1/modo_webhook", {
+      method: "POST",
+      body: JSON.stringify(notice("ACCEPTED")),
+    });
+    expect((await handleModoWebhook(noQuery, wh, t.deps)).status).toBe(200);
+    expect(t.rows[0]?.status).toBe("approved");
+  });
+
+  it("PAY-02: ?intent distinto de external_intention_id → no consulta ni escribe", async () => {
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } } });
+    const { wh } = fakeWh();
+    await handleModoWebhook(delivery(notice("ACCEPTED"), OTHER_INTENT), wh, t.deps);
+    expect(t.writes).toHaveLength(0);
+    expect(t.modo.calls).toHaveLength(0);
+  });
+
+  it("PAY-02: id del aviso distinto de la intención guardada → no consulta ni escribe", async () => {
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } } });
+    const { wh, state } = fakeWh();
+    await handleModoWebhook(delivery(notice("ACCEPTED", { id: "otra-intencion" })), wh, t.deps);
+    expect(t.writes).toHaveLength(0);
+    expect(t.modo.calls).toHaveLength(0);
+    expect(state.failures).toContain("reference_mismatch");
+  });
+
+  it("PAY-02: ACCEPTED sin price en la re-consulta → no acredita", async () => {
+    const t = setup({ modo: { kind: "ok", view: { status: "ACCEPTED" } } });
+    const { wh, state } = fakeWh();
+    await handleModoWebhook(delivery(notice("ACCEPTED")), wh, t.deps);
+    expect(t.writes).toHaveLength(0);
+    expect(state.failures).toContain("amount_missing");
+  });
+
+  it("PAY-02: intent pending sin intención de MODO guardada → 503 (reintento), nunca re-consulta con el id del aviso", async () => {
+    const t = setup({ rows: [intentRow({ preference_id: null })], modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } } });
+    const { wh } = fakeWh();
+    const res = await handleModoWebhook(delivery(notice("ACCEPTED")), wh, t.deps);
+    expect(res.status).toBe(503);
+    expect(t.writes).toHaveLength(0);
+    expect(t.modo.calls).toHaveLength(0);
+  });
+
+  it("PAY-02: intent cerrado sin intención de MODO → 200 sin consultar", async () => {
+    const t = setup({
+      rows: [intentRow({ preference_id: null, status: "rejected" })],
+      modo: { kind: "ok", view: { status: "ACCEPTED", price: 1500 } },
+    });
+    const { wh } = fakeWh();
+    expect((await handleModoWebhook(delivery(notice("ACCEPTED")), wh, t.deps)).status).toBe(200);
+    expect(t.writes).toHaveLength(0);
+    expect(t.modo.calls).toHaveLength(0);
+  });
+
+  it("mapModoState (dialecto del SDK)", () => {
+    expect(mapModoState("ACCEPTED")).toBe("approved");
+    expect(mapModoState("rejected")).toBe("rejected");
+    expect(mapModoState("CANCELLED")).toBe("cancelled");
+    expect(mapModoState("EXPIRED")).toBe("cancelled");
+    expect(mapModoState("CREATED")).toBe("pending");
+    expect(mapModoState("approved")).toBe("pending"); // no es del SDK
   });
 });

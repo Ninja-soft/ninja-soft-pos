@@ -1,16 +1,19 @@
 // =============================================================================
 // Edge Function: modo_webhook — recibe notificaciones de MODO (público, sin
-// JWT: lo llama MODO). Identifica el intent por ?intent=<id>. verify_jwt = false.
+// JWT: lo llama MODO). verify_jwt = false. PAY-02: dialecto real del SDK
+// oficial — aviso {id, external_intention_id, status}; el intent sale de
+// external_intention_id (y, si viene, tiene que coincidir con ?intent=<id>).
 //
-// Exige external_intention_id = intent y re-consulta la intención a MODO con
-// las credenciales del negocio: sólo se aplica el estado que devuelve MODO
-// ("approved" además con el monto esperado). SEC-63: si la re-consulta falla
+// Re-consulta la intención a MODO (GET /ecommerce/payment-intention/{id}, token
+// de /middleman/token: mismo cliente que modo_create_qr) con las credenciales
+// del negocio: sólo se aplica el estado que devuelve MODO (ACCEPTED además con
+// el monto esperado). SEC-63: si la re-consulta falla
 // (red, timeout, HTTP no-2xx) responde 503 para que MODO reintente y no aplica
 // nada del cuerpo; antes aplicaba rejected / cancelled / expired sin verificar.
 //
 // La lógica vive en _shared/modoWebhookHandler.ts (handleModoWebhook, testeada
 // con Vitest en tests/unit/modoWebhook.test.ts); acá sólo se arman las
-// dependencias reales. Ver la limitación "VALIDAR MODO" en ese archivo.
+// dependencias reales; el dialecto y la decisión, en _shared/modo.ts.
 // =============================================================================
 import { clientIp, createIpLimiter, IP_LIMIT_WINDOW_MS, IP_LIMITS, IP_RATE_LIMITED_NOTE } from "../_shared/requestGuard.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
@@ -23,10 +26,12 @@ import { withWebhookLog } from "../_shared/webhookLog.ts";
 // procesar (que el proveedor no reintente en loop).
 const limiter = createIpLimiter(IP_LIMITS.webhook, IP_LIMIT_WINDOW_MS);
 
-// ⚠️ VALIDAR MODO — base URLs / endpoints (mismos overrides que modo_create_qr).
-const MODO_API_BASE = Deno.env.get("MODO_API_BASE") ?? "https://merchants.preprod.playdigital.com.ar";
-const MODO_TOKEN_URL = Deno.env.get("MODO_TOKEN_URL") ?? `${MODO_API_BASE}/merchants/v2/auth/token`;
-const MODO_INTENT_URL = Deno.env.get("MODO_INTENT_URL") ?? `${MODO_API_BASE}/merchants/v2/payment-intentions`;
+// Bases: las de _shared/modo.ts según el switch Sandbox del intent, con los
+// mismos overrides por env que modo_create_qr.
+const MODO_BASES = {
+  prod: Deno.env.get("MODO_API_BASE") ?? null,
+  preprod: Deno.env.get("MODO_API_BASE_PREPROD") ?? null,
+};
 
 Deno.serve(withWebhookLog("modo", "modo_webhook", (req: Request, wh) => {
   if (req.method === "POST" && !limiter.hit(clientIp(req))) {
@@ -46,8 +51,7 @@ Deno.serve(withWebhookLog("modo", "modo_webhook", (req: Request, wh) => {
       return (row?.secrets ?? null) as ModoSecrets | null;
     },
     fetch: (url, init) => fetch(url, init),
-    tokenUrl: MODO_TOKEN_URL,
-    intentUrl: MODO_INTENT_URL,
+    bases: MODO_BASES,
     log: { error: (message, data) => console.error(message, data) },
   });
 }));

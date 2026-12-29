@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Verificación de "primer cobro" por intent (PAY-10).** Script de sólo lectura `scripts/payments/first-charge-check.ts <intent_id>` (`npx -y tsx …`, con la service role del `.env.local`, nunca en el front) que imprime un checklist ✓/✗: intent `approved` con monto, venta con su `payments.method`, webhook recibido en `webhook_events` o polling, conciliación (Cobros QR o línea de liquidación), auditoría y reintegro si corresponde. Su cliente de Supabase usa un `fetch` que rechaza todo lo que no sea GET/HEAD y no imprime claves ni datos crudos. La lógica del checklist vive en `scripts/payments/firstChargeChecklist.ts` (tests en `tests/unit/firstChargeChecklist.test.ts`). Procedimiento humano por proveedor (medio, monto, qué capturar, cómo devolver) en `docs/payments/primer-cobro.md`. Sin migraciones ni Edges.
 ### Fixed
 
 - **Getnet y Fiserv dejan de ofrecerse como terminal operativa (HW-10 · ADR-053).** Sus adaptadores esperan el kit del adquirente (`specStatus = "pending_kit"`) y toda operación devuelve `spec_pending`. En Configuración › Terminales el protocolo de esas marcas aparece deshabilitado con "Próximamente: falta el kit de <proveedor>" (`adapterOptions`, espejo estático `ADAPTER_SPEC_STATUS`), y en el cobro una caja cuyo adaptador está en `pending_kit` no ve "Tarjeta en terminal" (`chargeableIntegratedTerminal`): queda la Tarjeta en posnet. La conexión física en Diagnóstico sigue disponible para soporte. Sin migración.

@@ -9,7 +9,7 @@
 //     en la base.
 
 import { DEFAULT_SERIAL, BRIDGE_DEFAULT_URL, type DeviceMatch, type SerialSettings } from "./transports";
-import type { AdapterKey, IntegratedKind, TransportKind } from "./types";
+import type { AdapterKey, IntegratedKind, SpecStatus, TransportKind } from "./types";
 
 export const INTEGRATED_KINDS: IntegratedKind[] = ["posnet_integrado", "pinpad"];
 
@@ -45,6 +45,26 @@ export const ADAPTER_LABEL: Record<AdapterKey, string> = {
   fiserv_posnet: "Fiserv Posnet",
   getnet: "Getnet",
 };
+
+/**
+ * Estado del protocolo de cada adaptador, espejo estático de `specStatus` de
+ * las clases (lo vigila terminalIntegrada.test.ts). Sirve para decidir en la
+ * configuración y en el cobro sin instanciar el adaptador (HW-10).
+ */
+export const ADAPTER_SPEC_STATUS: Record<AdapterKey, SpecStatus> = {
+  simulator: "ready",
+  payway_lapos: "unverified",
+  fiserv_posnet: "pending_kit",
+  getnet: "pending_kit",
+};
+
+/**
+ * El adaptador puede cobrar: falta el kit del adquirente = no (HW-10). La
+ * conexión física y el Diagnóstico siguen disponibles para soporte.
+ */
+export function adapterCanCharge(adapter: AdapterKey): boolean {
+  return ADAPTER_SPEC_STATUS[adapter] !== "pending_kit";
+}
 
 export const TRANSPORT_LABEL: Record<TransportKind, string> = {
   webserial: "USB o serie (Web Serial)",
@@ -127,6 +147,15 @@ export function parseIntegration(meta: unknown): IntegrationConfig {
   const merchantName = typeof i.merchantName === "string" ? i.merchantName.trim().slice(0, 23) : "";
   const cuit = typeof i.cuit === "string" ? i.cuit.replace(/\D/g, "").slice(0, 11) : "";
   return { adapter, transport, serial, bridgeTarget, timeoutSec, cardCodes, merchantName, cuit };
+}
+
+/**
+ * Terminal integrada elegida para la caja que sí puede cobrar: si su
+ * adaptador espera el kit del adquirente, null y el POS no ofrece "Tarjeta en
+ * terminal" (queda la Tarjeta en posnet, HW-10).
+ */
+export function chargeableIntegratedTerminal<T extends { external_meta?: unknown }>(t: T | null): T | null {
+  return t && adapterCanCharge(parseIntegration(t.external_meta).adapter) ? t : null;
 }
 
 /** external_meta con la integración escrita (conserva el resto de las claves). */

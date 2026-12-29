@@ -8,6 +8,8 @@
 
 import { acquirerOfProvider, type AcquirerKey } from "@/lib/payments/acquirers";
 import type { PaymentTerminal, TerminalKind } from "@/lib/payments/terminals";
+import { ADAPTER_LABEL, adapterCanCharge, adapterForProvider } from "@/lib/payments/terminal/config";
+import type { AdapterKey } from "@/lib/payments/terminal/types";
 
 /** Tipo de terminal tal como lo piensa el dueño (paso 1). */
 export type SetupType = "point" | "qr" | "integrated" | "manual";
@@ -83,6 +85,34 @@ export const PROVIDER_SHORT: Record<string, string> = {
 /** Clave de logo (lib/payments/logos) de cada marca del asistente. */
 export function providerLogoKey(provider: string): string {
   return provider === "fiserv" ? "fiserv" : provider;
+}
+
+export interface AdapterOption {
+  value: AdapterKey;
+  label: string;
+  /** Falta el kit del adquirente: se muestra pero no se puede elegir (HW-10). */
+  disabled: boolean;
+  description?: string;
+}
+
+/**
+ * Protocolos que ofrece la configuración de una terminal integrada de la
+ * marca: el simulador y el de la marca. Los que esperan el kit del adquirente
+ * (Getnet, Fiserv) aparecen deshabilitados con "Próximamente" para que nadie
+ * configure una caja que después no puede cobrar (HW-10).
+ */
+export function adapterOptions(provider: string): AdapterOption[] {
+  const brand = adapterForProvider(provider);
+  const keys: AdapterKey[] = brand === "simulator" ? ["simulator"] : ["simulator", brand];
+  return keys.map((value) => {
+    const pending = !adapterCanCharge(value);
+    return {
+      value,
+      label: ADAPTER_LABEL[value],
+      disabled: pending,
+      ...(pending ? { description: `Próximamente: falta el kit de ${PROVIDER_SHORT[provider] ?? ADAPTER_LABEL[value]}` } : {}),
+    };
+  });
 }
 
 export interface IdHelp {

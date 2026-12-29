@@ -3,14 +3,10 @@
 import { Input } from "@/components/ui/Input";
 import { Callout } from "@/components/ui/Callout";
 import { Select } from "@/components/ui/Select";
-import {
-  ADAPTER_LABEL,
-  TRANSPORT_LABEL,
-  adapterForProvider,
-  type IntegrationConfig,
-} from "@/lib/payments/terminal/config";
+import { TRANSPORT_LABEL, type IntegrationConfig } from "@/lib/payments/terminal/config";
+import { adapterOptions } from "@/lib/payments/terminalSetup";
 import { CARD_BRANDS } from "@/lib/pos/cardBrands";
-import type { AdapterKey, TransportKind } from "@/lib/payments/terminal/types";
+import type { TransportKind } from "@/lib/payments/terminal/types";
 
 // Campos de una terminal integrada (ADR-053) en el alta / edición de
 // Configuración, Terminales: protocolo, conexión física, puerto y datos que
@@ -28,8 +24,7 @@ export function IntegratedTerminalFields({
   value: IntegrationConfig;
   onChange: (v: IntegrationConfig) => void;
 }) {
-  const brandAdapter = adapterForProvider(provider);
-  const adapters: AdapterKey[] = ["simulator", brandAdapter];
+  const adapters = adapterOptions(provider);
   const set = (patch: Partial<IntegrationConfig>) => onChange({ ...value, ...patch });
   const real = value.adapter !== "simulator";
   const target = value.bridgeTarget;
@@ -40,7 +35,7 @@ export function IntegratedTerminalFields({
         <Select
           label="Protocolo"
           value={value.adapter}
-          options={adapters.map((a) => ({ value: a, label: ADAPTER_LABEL[a] }))}
+          options={adapters}
           onChange={(adapter) =>
             set({ adapter, transport: adapter === "simulator" ? "none" : value.transport === "none" ? "webserial" : value.transport })
           }
@@ -69,8 +64,9 @@ export function IntegratedTerminalFields({
       )}
       {(value.adapter === "fiserv_posnet" || value.adapter === "getnet") && (
         <Callout tone="info" className="p-3 text-xs">
-          La conexión física ya funciona, pero cobrar requiere la especificación del adquirente (en trámite). Mientras
-          tanto el POS ofrece la carga manual del cupón.
+          La conexión física ya funciona y se puede probar en Diagnóstico, pero cobrar requiere el kit del adquirente
+          (en trámite). Mientras tanto el POS no ofrece Tarjeta en terminal en esta caja: se cobra con la carga manual
+          del cupón.
         </Callout>
       )}
 

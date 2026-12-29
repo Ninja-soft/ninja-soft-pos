@@ -13,6 +13,7 @@ import {
   Flag,
   Landmark,
   LayoutGrid,
+  ReceiptText,
   ScrollText,
   SlidersHorizontal,
   Sparkles,
@@ -26,6 +27,7 @@ import { PlanCard } from "@/components/internal/PlanCard";
 import { TenantLimitsCard } from "@/components/internal/TenantLimitsCard";
 import { SearchField } from "@/components/ui/SearchField";
 import { TenantLedgerTab } from "@/components/internal/billing/TenantLedgerTab";
+import { TenantPlatformDocumentsTab } from "@/components/internal/billing/PlatformDocumentsPanel";
 import { ImpersonationCard } from "@/components/internal/ImpersonationCard";
 import { Tenant360Card } from "@/components/internal/Tenant360Card";
 import { TenantMembersCard } from "@/components/internal/TenantMembersCard";
@@ -86,6 +88,7 @@ const TABS = [
   { value: "resumen", label: "Resumen", icon: <LayoutGrid size={15} /> },
   { value: "plan", label: "Plan y cobro", icon: <CreditCard size={15} /> },
   { value: "cuenta", label: "Cuenta corriente", icon: <Landmark size={15} /> },
+  { value: "comprobantes", label: "Comprobantes", icon: <ReceiptText size={15} /> },
   { value: "miembros", label: "Miembros y acceso", icon: <Users size={15} /> },
   { value: "config", label: "Configuración", icon: <SlidersHorizontal size={15} /> },
   { value: "auditoria", label: "Auditoría", icon: <ScrollText size={15} /> },
@@ -495,6 +498,9 @@ export default function InternalTenantDetail({
 
         {/* ── Cuenta corriente (F20-1 · ADR-115) ────────────────────────── */}
         {tab === "cuenta" && <TenantLedgerTab tenantId={params.id} tenantName={tenant?.name ?? "El negocio"} />}
+
+        {/* ── Comprobantes de plataforma (FIS-050 · ADR-251) ───────────────── */}
+        {tab === "comprobantes" && <TenantPlatformDocumentsTab tenantId={params.id} />}
 
         {/* ── Miembros y acceso ─────────────────────────────────────────── */}
         {tab === "miembros" && (

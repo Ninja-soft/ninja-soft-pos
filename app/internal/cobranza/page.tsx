@@ -19,12 +19,16 @@
 //
 // FIS-055 (ADR-237): vista "Arrepentimientos" (?vista=arrepentimiento),
 // bandeja del botón de arrepentimiento.
+//
+// FIS-050 (ADR-251): vista "Comprobantes" (?vista=comprobantes): facturas, NC
+// y ND de la plataforma con su estado, reintento y PDF, y el checklist del
+// emisor con semáforo.
 // =============================================================================
 
 import Link from "next/link";
 import type { Route } from "next";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { CalendarClock, ChartColumnStacked, ChevronRight, CircleAlert, Gavel, GitCompareArrows, Inbox, Landmark, LayoutGrid, PiggyBank, Settings2, Undo2, UserRoundSearch, Users, Wallet } from "lucide-react";
+import { CalendarClock, ChartColumnStacked, ChevronRight, CircleAlert, Gavel, GitCompareArrows, Inbox, Landmark, LayoutGrid, PiggyBank, ReceiptText, Settings2, Undo2, UserRoundSearch, Users, Wallet } from "lucide-react";
 import { Segmented } from "@/components/ui/Segmented";
 import { TransferInbox } from "@/components/internal/billing/TransferInbox";
 import { BillingKpisView } from "@/components/internal/billing/BillingKpisView";
@@ -32,6 +36,8 @@ import { MoraOverview } from "@/components/internal/billing/MoraOverview";
 import { CollectionPortfolio } from "@/components/internal/billing/CollectionPortfolio";
 import { ReconInbox } from "@/components/internal/billing/ReconInbox";
 import { WithdrawalInbox } from "@/components/internal/billing/WithdrawalInbox";
+import { PlatformDocumentsPanel } from "@/components/internal/billing/PlatformDocumentsPanel";
+import { IssuerChecklistCard } from "@/components/internal/billing/IssuerChecklistCard";
 import {
   CollectionConfigSkeleton,
   CollectionSettingsCard,
@@ -54,8 +60,8 @@ import { useBillingAccess, useBillingOverview } from "@/modules/billing/ledger";
 
 const tenantHref = (id: string) => `/internal/tenants/${id}?tab=cuenta` as Route;
 
-type Vista = "resumen" | "cartera" | "metricas" | "pagos" | "mora" | "conciliacion" | "arrepentimiento" | "config";
-const VISTAS: readonly Vista[] = ["resumen", "cartera", "metricas", "pagos", "mora", "conciliacion", "arrepentimiento", "config"];
+type Vista = "resumen" | "cartera" | "metricas" | "pagos" | "mora" | "conciliacion" | "comprobantes" | "arrepentimiento" | "config";
+const VISTAS: readonly Vista[] = ["resumen", "cartera", "metricas", "pagos", "mora", "conciliacion", "comprobantes", "arrepentimiento", "config"];
 const isVista = (v: string | null): v is Vista => VISTAS.includes(v as Vista);
 
 export default function InternalCobranzaPage() {
@@ -105,6 +111,7 @@ export default function InternalCobranzaPage() {
             },
             { value: "mora", label: "Mora y punitorios", icon: <Gavel size={15} /> },
             { value: "conciliacion", label: "Conciliación", icon: <GitCompareArrows size={15} /> },
+            { value: "comprobantes", label: "Comprobantes", icon: <ReceiptText size={15} /> },
             { value: "arrepentimiento", label: "Arrepentimientos", icon: <Undo2 size={15} /> },
             { value: "config", label: "Cuentas y avisos", icon: <Settings2 size={15} /> },
           ]}
@@ -116,6 +123,13 @@ export default function InternalCobranzaPage() {
       {vista === "cartera" && <CollectionPortfolio access={access} />}
 
       {vista === "conciliacion" && <ReconInbox access={access} />}
+
+      {vista === "comprobantes" && (
+        <div className="mt-6 space-y-10">
+          <IssuerChecklistCard />
+          <PlatformDocumentsPanel tenantId={null} canOperate={Boolean(access?.can_operate)} />
+        </div>
+      )}
 
       {vista === "arrepentimiento" && (
         <section className="mt-6" aria-labelledby="cob-arrepentimiento">

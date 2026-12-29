@@ -1783,6 +1783,41 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_platform_doc_freeze(p_doc uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_platform_doc_from_fiscal_pending(p_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_platform_issuer_checklist(p_env text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_platform_issuer_ready(p_env text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_platform_issuing_state()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_platform_padron_status()"
     },
     {
@@ -7124,6 +7159,27 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "internal_platform_doc_retry(p_doc uuid, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_platform_documents(p_tenant uuid, p_status text, p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_platform_issuer_checklist()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "internal_platform_issuer_get()"
     },
     {
@@ -7265,6 +7321,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "internal_set_platform_issuer(p_env text, p jsonb, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "internal_set_platform_issuer_pos(p_env text, p_pto_vta integer, p_reason text)"
     },
     {
       "anon": false,
@@ -8580,6 +8643,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "my_platform_documents()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "my_staff_status()"
     },
     {
@@ -9658,6 +9728,41 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "platform_doc_apply_result(p_doc uuid, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_doc_claim(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_doc_consume_fiscal_pending(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_doc_enqueue_for_charge(p_charge uuid, p_scheduled_for timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_doc_mark_sending(p_doc uuid, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "platform_dunning_ladder_for(p_tenant uuid)"
     },
     {
@@ -9799,6 +9904,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "platform_is_collector(p_user uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "platform_issuer_record_check(p_env text, p_check text, p_pto_vta integer)"
     },
     {
       "anon": false,
@@ -13682,6 +13794,20 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_platform_documents_append_only()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_platform_documents_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_platform_payments_mode_switch()"
     },
@@ -16704,6 +16830,33 @@
       "kind": "r",
       "name": "platform_collection_status",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "platform_document_events",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "platform_document_lines",
+      "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "platform_documents",
+      "policies": 2,
       "rls": true
     },
     {

@@ -40,8 +40,12 @@ import {
   isValidCuit,
   type CustomerFieldKey,
 } from "@/modules/customers/schemas";
-import { usePrintProfiles, useTicketBranding } from "@/modules/tickets/hooks";
+import { usePrintProfiles, usePrintTarget, useTicketBranding } from "@/modules/tickets/hooks";
 import { printTicketIsolated } from "@/lib/print/webPrint";
+import { escposPrinterFor, returnTicketLines } from "@/lib/print/documentJobs";
+import { enqueueDocument } from "@/lib/print/printDocument";
+import { ticketFiscal } from "@/lib/arca/ticket";
+import { brandDisplayName } from "@/lib/branding/businessName";
 import { Barcode } from "@/components/products/Barcode";
 import { useInvoiceStyle } from "@/modules/invoices/hooks";
 import { useSaleFiscalDocuments } from "@/modules/arca/hooks";
@@ -1332,6 +1336,48 @@ function ReturnResult({
   );
   const returnCopies = returnProfile?.copies ?? 1;
   const canPrint = fiscal !== "authorizing" || provisional;
+  // HW-03: con el perfil de devolución en ESC/POS y una impresora directa, el
+  // comprobante va a la cola del equipo; si no, el diálogo del navegador.
+  const returnTarget = usePrintTarget("return");
+  const { toast } = useToast();
+  const escpos = format === "ticket" && Boolean(escposPrinterFor(returnTarget));
+  const refundLabel =
+    mpAmount > 0
+      ? restAmount > 0.009
+        ? `MP ${formatCurrency(mpAmount)} + ${isVoucher ? "vale" : "efectivo"}`
+        : "Mercado Pago"
+      : isVoucher
+        ? "Vale"
+        : "Efectivo";
+  function printReturn() {
+    if (escpos) {
+      const nc = ticketFiscal(ncDoc);
+      const queued = enqueueDocument({
+        doc: "return",
+        label: `Devolución #${result.number}`,
+        lines: returnTicketLines({
+          business: brandDisplayName(invoice.brand ?? brand ?? null),
+          number: result.number,
+          createdAt,
+          items: result.items,
+          total: result.total,
+          refundLabel,
+          reasonLabel: result.reasonLabel || null,
+          customerName: customer?.name ?? null,
+          fiscal: nc ? { cbteLabel: nc.cbteLabel, numero: nc.numero, cae: nc.cae } : null,
+          voucher: isVoucher
+            ? { code: result.voucher_code as string, expiresAt: result.voucher_expires_at ?? null }
+            : null,
+        }),
+        target: returnTarget,
+      });
+      if (queued) {
+        toast({ title: "Comprobante enviado a la impresora", variant: "success" });
+        return;
+      }
+    }
+    printTicketIsolated(printRef.current, returnCopies);
+  }
 
   // El vale y el reintegro de Mercado Pago van debajo del comprobante.
   const extras =
@@ -1459,7 +1505,7 @@ function ReturnResult({
         )}
         <Button
           disabled={!canPrint}
-          onClick={() => printTicketIsolated(printRef.current, returnCopies)}
+          onClick={printReturn}
           title={returnCopies > 1 ? `Imprimir (${returnCopies} copias)` : "Imprimir"}
         >
           <RotateCcw size={16} /> {format === "a4" ? "Imprimir A4" : "Imprimir ticket"}

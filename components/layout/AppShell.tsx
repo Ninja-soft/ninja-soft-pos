@@ -135,6 +135,13 @@ const AssistantBubble = dynamic(
   { ssr: false },
 );
 
+// Cola de impresión del equipo (HW-03): procesa los tickets ESC/POS y avisa
+// si alguno falló. Sin SSR (usa localStorage).
+const PrintQueueHost = dynamic(
+  () => import("@/components/print/PrintQueueHost").then((m) => m.PrintQueueHost),
+  { ssr: false },
+);
+
 // Recorridos guiados y sugerencias (F15 · H70, H74 · ADR-089): chunks aparte,
 // sin SSR (miden el DOM y usan sessionStorage).
 const TourHost = dynamic(
@@ -1077,6 +1084,7 @@ export function AppShell({
         <MembershipProfileModal open={pfOpen} onOpenChange={setPfOpen} />
       </MountWhenOpened>
       {!onPos && <AssistantBubble />}
+      {shell?.role && <PrintQueueHost />}
       {shell?.role && <TourHost role={shell.role} />}
       {shell?.role && <NudgeHost role={shell.role} />}
       {/* Puesta en marcha (ADR-154): "listo, lo que sigue es…" al completar un

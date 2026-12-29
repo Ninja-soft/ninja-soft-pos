@@ -98,8 +98,16 @@ export function enqueue(
   return prune([...queue, full]);
 }
 
-/** Próximo trabajo listo para imprimir (FIFO; uno por impresora a la vez). */
-export function nextJob(queue: PrintJob[], now: number): PrintJob | null {
+/**
+ * Próximo trabajo listo para imprimir (FIFO; uno por impresora a la vez).
+ * `accept` deja afuera los que este procesador no imprime (HW-03: el del POS
+ * no toma los del simulador ni las etiquetas sin impresora registrada).
+ */
+export function nextJob(
+  queue: PrintJob[],
+  now: number,
+  accept?: (job: PrintJob) => boolean,
+): PrintJob | null {
   const busy = new Set(
     queue.filter((j) => j.status === "printing").map((j) => j.printerId),
   );
@@ -109,7 +117,8 @@ export function nextJob(queue: PrintJob[], now: number): PrintJob | null {
         (j) =>
           j.status === "pending" &&
           j.nextAttemptAt <= now &&
-          !busy.has(j.printerId),
+          !busy.has(j.printerId) &&
+          (!accept || accept(j)),
       )
       .sort((a, b) => a.createdAt - b.createdAt)[0] ?? null
   );
@@ -312,8 +321,9 @@ export async function runQueueStep(
   set: (q: PrintJob[]) => void,
   driver: PrintDriver,
   now: () => number = () => Date.now(),
+  accept?: (job: PrintJob) => boolean,
 ): Promise<PrintJob | null> {
-  const job = nextJob(get(), now());
+  const job = nextJob(get(), now(), accept);
   if (!job) return null;
   set(markPrinting(get(), job.id, now()));
   try {

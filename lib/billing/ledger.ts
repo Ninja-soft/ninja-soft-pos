@@ -495,6 +495,10 @@ export function billingErrorMessage(e: unknown): string {
     checklist_incomplete: "Falta completar el checklist de producción (emisor, CUIT, datos fiscales y certificado) para prenderla.",
     invalid_auto_invoice_settings: "Revisá la demora (0 a 60 días) y el disparo.",
     invalid_auto_invoice_terms: "Revisá la demora (0 a 60 días) y el disparo del negocio.",
+    // FIS-050 (ADR-251): comprobantes de plataforma
+    not_retryable: "Sólo se reintenta un comprobante rechazado o que requiere acción.",
+    invalid_status: "Elegí un estado válido.",
+    pdf_url_failed: "No se pudo generar el link del PDF. Probá de nuevo en un momento.",
     "check constraint": "Revisá los datos: hay un valor fuera de rango.",
   };
   // La clave más larga primero: "forbidden_exempt" antes que "forbidden".

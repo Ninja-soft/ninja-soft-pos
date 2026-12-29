@@ -7,10 +7,12 @@ import { cn } from "@/lib/utils/cn";
 import { setupSteps, showSetup, type GestorSection, type SetupStep } from "@/lib/mercadolibre/gestor";
 import { useMlListingRules, useMlWebhookSeen, type MlAccount } from "@/modules/mercadolibre/hooks";
 import { SETUP_TARGET, type ConfigSection } from "@/lib/mercadolibre/configSections";
+import { MlWritesEnable } from "./MlWritesEnable";
 
 // Puesta en marcha de una cuenta recién conectada (H141 · ADR-132): qué falta
 // para operar tranquilo. Se oculta sola cuando está todo o a los 30 días, y
-// se puede cerrar (preferencia del navegador).
+// se puede cerrar (preferencia del navegador). PLT-55: mientras la cuenta está
+// en sólo lectura se muestra siempre (aunque se haya cerrado).
 
 const KEY = (id: string) => `ml-setup-hidden:${id}`;
 const INVOICE_KEY = (id: string) => `ml-setup-invoice-ok:${id}`;
@@ -36,6 +38,7 @@ const TARGET: Record<SetupStep["key"], GestorSection> = {
   prices: "config",
   invoice: "config",
   topics: "config",
+  writes: "config",
 };
 
 export function MlSetupChecklist({ account, onGo }: { account: MlAccount; onGo: (s: GestorSection, cfg?: ConfigSection) => void }) {
@@ -55,8 +58,10 @@ export function MlSetupChecklist({ account, onGo }: { account: MlAccount; onGo: 
     invoiceMode: account.invoice_mode,
     invoiceConfirmed: invoiceOk,
     webhookSeen,
+    writesEnabled: account.writes_enabled,
   });
-  if (hidden || !showSetup(steps, account.connected_at)) return null;
+  const readOnly = account.writes_enabled === false;
+  if ((hidden && !readOnly) || !showSetup(steps, account.connected_at)) return null;
   const done = steps.filter((s) => s.done).length;
 
   return (
@@ -94,7 +99,8 @@ export function MlSetupChecklist({ account, onGo }: { account: MlAccount; onGo: 
                 <span className="sr-only">{s.done ? " (listo)" : " (pendiente)"}</span>
               </p>
               <p className="text-xs text-muted-foreground">{s.hint}</p>
-              {!s.done && s.key !== "topics" && (
+              {!s.done && s.key === "writes" && <MlWritesEnable accountId={account.id} />}
+              {!s.done && s.key !== "topics" && s.key !== "writes" && (
                 <div className="mt-1 flex flex-wrap gap-2">
                   <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => onGo(TARGET[s.key], SETUP_TARGET[s.key])}>
                     Configurar

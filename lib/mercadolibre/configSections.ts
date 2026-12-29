@@ -88,12 +88,13 @@ export function configStatus(i: ConfigStatusInput): Record<ConfigSection, Sectio
 }
 
 /** Sección de configuración que resuelve cada paso de la puesta en marcha. */
-export const SETUP_TARGET: Record<"account" | "stock" | "prices" | "invoice" | "topics", ConfigSection> = {
+export const SETUP_TARGET: Record<"account" | "stock" | "prices" | "invoice" | "topics" | "writes", ConfigSection> = {
   account: "cuenta",
   stock: "publicaciones",
   prices: "publicaciones",
   invoice: "facturacion",
   topics: "cuenta",
+  writes: "publicaciones",
 };
 
 /** Formas de envío de Mercado Libre en español. */

@@ -1695,7 +1695,7 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 M** Comisión sobre lo cobrado sin IVA, con el % vigente a la fecha de la factura.
   - [ ] **P2 S** Permiso "ver sólo lo propio" aplicado por RLS a ventas, presupuestos, pedidos, remitos y compras; permiso de exportar por módulo controlado en el servidor.
 - [ ] **H170 · Ecommerce multicanal.** · *OPTIONAL por canal.* Enriquece H84, H87 y F5 "Tienda Nube".
-  - [ ] **P1 S** Una cuenta de ecommerce nueva arranca en sólo lectura y el dueño habilita escribir cuando revisó los vínculos (no pisa el stock de ML con 0).
+  - [x] **P1 S** Una cuenta de ecommerce nueva arranca en sólo lectura y el dueño habilita escribir cuando revisó los vínculos (no pisa el stock de ML con 0). *Hecho (ADR-253, PLT-55): `ml_accounts.writes_enabled` (existentes en true, nuevas en false), corte en `ml_worker` y `ml_account_set_writes` sólo del dueño, auditado.*
   - [ ] **P1 M** Capa de conectores genérica (`channel_accounts`, `channel_jobs`) antes de sumar otro canal.
   - [ ] **P1 L** Conector Tienda Nube (OAuth, stock y precio, órdenes como pedidos con reserva, factura con CAE en la orden, despacho, depósitos).
   - [ ] **P2 L** Conector WooCommerce.
@@ -1924,9 +1924,9 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
-| **F24** | 38/135 | 11 | 86 | 28% | 32% |
+| **F24** | 39/135 | 11 | 85 | 29% | 33% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 735/1350 | 320 | 295 | 54% | 66% |
+| **Total** | 736/1350 | 320 | 294 | 55% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

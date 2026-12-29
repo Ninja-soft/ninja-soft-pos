@@ -548,8 +548,23 @@ export interface JobDeps extends WorkerDeps {
   deleteDoc?(accountId: string, path: string): Promise<unknown>;
 }
 
+/**
+ * Trabajos que escriben en la publicación de ML (stock, precio, estado). Con la
+ * cuenta en sólo lectura (PLT-55, `ml_accounts.writes_enabled = false`) no se
+ * mandan: terminan `done` con la nota `writes_disabled`.
+ */
+export const WRITE_JOB_KINDS: ReadonlySet<string> = new Set(["stock_push", "price_push", "item_status"]);
+
+/** PLT-55: la cuenta acepta escrituras. Sólo `true` habilita (cualquier otra respuesta = sólo lectura). */
+export async function writesEnabled(deps: WorkerDeps, accountId: string): Promise<boolean> {
+  return (await deps.rpc("ml_account_writes_enabled", { p_account: accountId })) === true;
+}
+
 export async function processJob(deps: JobDeps, job: JobRow): Promise<Outcome> {
   try {
+    if (WRITE_JOB_KINDS.has(job.kind) && !(await writesEnabled(deps, job.account_id))) {
+      return { status: "done", note: "writes_disabled" };
+    }
     switch (job.kind) {
       case "stock_push":
         return await runStockPush(deps, job);

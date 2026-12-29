@@ -167,6 +167,7 @@ function MercadoLibreGestor() {
                 <span className="text-sm font-medium">{account?.nickname}</span>
               )}
               {account && <Badge tone={accountStatusTone(account.status)}>{ACCOUNT_STATUS_LABELS[account.status] ?? account.status}</Badge>}
+              {account?.writes_enabled === false && <Badge tone="warning">Sólo lectura</Badge>}
             </div>
             {account?.status === "reauth_required" && (
               <Callout tone="warning" title="La conexión venció">

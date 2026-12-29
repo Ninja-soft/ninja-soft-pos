@@ -7,6 +7,7 @@ import {
   buildRefundChoices,
   maxRefundAmount,
   refundErrorMessage,
+  refundFallbackAllowed,
   refundProviderFor,
   refundReceipt,
   refundStatusLabel,
@@ -155,5 +156,23 @@ describe("textos por medio", () => {
     });
     expect(refundReceipt({ amount: 300, status: "failed", mp_refund_id: "R1" }, REFUND_PROVIDERS.talo)).toBeNull();
     expect(refundReceipt({ amount: 300, status: "approved", mp_refund_id: "R1" })?.title).toBe("Reintegro por Mercado Pago");
+  });
+});
+
+describe("respaldo en efectivo o vale", () => {
+  it("Talo / Ualá / dLocal: no si la plata pudo haber salido", () => {
+    expect(refundFallbackAllowed({ status: "failed", error_code: "talo_refund_failed", provider_key: "talo" })).toBe(true);
+    expect(refundFallbackAllowed({ status: "pending", error_code: null, provider_key: "ualabis" })).toBe(true);
+    for (const code of ["amount_exceeds_refundable", "refund amount exceeds paid amount", "needs_review:prior_attempt", "stale_processing"]) {
+      expect(refundFallbackAllowed({ status: "failed", error_code: code, provider_key: "talo" }), code).toBe(false);
+    }
+    expect(refundFallbackAllowed({ status: "error", error_code: "retry_503", provider_key: "dlocalgo" })).toBe(false);
+  });
+  it("Mercado Pago como antes", () => {
+    expect(refundFallbackAllowed({ status: "failed", error_code: "insufficient_balance" })).toBe(true);
+  });
+  it("mensajes de revisión", () => {
+    expect(refundErrorMessage("refund_needs_review", REFUND_PROVIDERS.talo)).toMatch(/no se paga en efectivo/i);
+    expect(refundErrorMessage("amount_exceeds_refundable", REFUND_PROVIDERS.talo)).toMatch(/ya fue devuelto/);
   });
 });

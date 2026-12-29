@@ -55,8 +55,59 @@ export function legStatus(o: LegOutcome): LegStatus {
   if (o.state === "refunded") return "approved";
   if (o.state === "initiated") return "in_process";
   const code = o.code ?? "";
-  if (code.startsWith("retry_") || code === "refund_in_progress") return "error";
+  if (code.startsWith("retry_") || code.startsWith("needs_review") || code === "refund_in_progress") return "error";
   return "failed";
+}
+
+/** Fila de la tabla del medio enlazada a la pata (return_refund_id). */
+export interface PriorLedgerRow {
+  id: string;
+  status: string;
+  error_code?: string | null;
+  refund_ref?: string | null;
+}
+
+/**
+ * Antes de volver a pedir la devolución de una pata (reintento o pata que
+ * quedó trabada), se mira lo que ya se pidió para ESA pata en la tabla del
+ * medio. Talo, Ualá Bis y dLocal Go no aceptan clave de idempotencia: un
+ * segundo pedido podría devolver dos veces.
+ *   * hecha (refunded) → approved, sin mandar nada.
+ *   * aceptada (initiated) → in_process, sin mandar nada.
+ *   * en curso (requested) o fallida con respuesta dudosa (retry_*, needs_review*)
+ *     → error 'needs_review:prior_attempt': no se manda; hay que revisar en el medio.
+ *   * sólo rechazos firmes (failed / not_refunded con código del medio) o
+ *     ninguna fila → null: se puede pedir de nuevo.
+ */
+export function priorAttempt(rows: readonly PriorLedgerRow[] | null | undefined): LegOutcome | null {
+  const list = rows ?? [];
+  const done = list.find((r) => r.status === "refunded");
+  if (done) return { state: "refunded", code: null, ref: done.refund_ref ?? done.id };
+  const live = list.find((r) => r.status === "initiated");
+  if (live) return { state: "initiated", code: null, ref: live.refund_ref ?? live.id };
+  const doubtful = list.find((r) => {
+    if (r.status === "requested") return true;
+    const code = r.error_code ?? "";
+    return r.status === "failed" && (code === "" || code.startsWith("retry_") || code.startsWith("needs_review"));
+  });
+  if (doubtful) return { state: "failed", code: "needs_review:prior_attempt", ref: doubtful.id };
+  return null;
+}
+
+/**
+ * Después de que el medio respondió: si no se pudo registrar el estado en la
+ * tabla del medio o la auditoría, la pata no pasa en silencio. Queda en
+ * 'error' (needs_review:*), sin respaldo en efectivo o vale, con la referencia
+ * del medio para revisarla.
+ */
+export function afterProviderWrites(
+  outcome: LegOutcome,
+  writes: { ledger: { error: unknown } | null; audit: { error: unknown } | null },
+  ledgerId: string,
+): LegOutcome {
+  const failed = writes.ledger?.error ? "ledger" : writes.audit?.error ? "audit" : null;
+  if (!failed) return outcome;
+  return { state: "failed", code: `needs_review:${failed}_write_${outcome.state}`, ref: outcome.ref ?? ledgerId };
 }
 
 /** Respuesta HTTP de un claim que no se pudo tomar. */
@@ -68,8 +119,16 @@ function claimErrorResponse(refundId: string, c: Record<string, unknown>): { htt
       body: { status: c.status, refund_id: refundId, mp_refund_id: c.mp_refund_id ?? null, unchanged: true },
     };
   }
+  // Trabada en 'processing': el claim ya la pasó a 'error' (sólo reintento).
+  if (code === "stale_processing") {
+    return { http: 409, body: { status: "error", error: code, refund_id: refundId } };
+  }
   const http =
-    code === "forbidden" || code === "feature_not_in_plan" ? 403 : code === "in_progress" ? 409 : code === "provider_mismatch" ? 409 : 404;
+    code === "forbidden" || code === "feature_not_in_plan"
+      ? 403
+      : code === "in_progress" || code === "provider_mismatch" || code === "intent_mismatch"
+        ? 409
+        : 404;
   return { http, body: { error: code, refund_id: refundId } };
 }
 
@@ -89,6 +148,8 @@ export async function runReturnLeg(
     p_tenant: ctx.tenantId,
     p_user: ctx.userId,
     p_provider: ctx.provider,
+    // Se valida en el claim, antes de tocar la pata.
+    p_intent: ctx.intentId,
   });
   if (error) return { http: 500, body: { error: "claim_failed", refund_id: ctx.refundId } };
   const c = (data ?? {}) as Record<string, unknown>;
@@ -105,7 +166,9 @@ export async function runReturnLeg(
 
   let outcome: LegOutcome;
   if (claim.intent_id !== ctx.intentId || claim.provider_key !== ctx.provider) {
-    outcome = { state: "failed", code: "intent_mismatch" };
+    // No debería pasar (el claim ya lo valida). Sin pedir nada y sin abrir el
+    // respaldo: 'error', sólo reintento.
+    outcome = { state: "failed", code: "needs_review:intent_mismatch" };
   } else {
     try {
       outcome = await execute(claim);
@@ -116,7 +179,7 @@ export async function runReturnLeg(
 
   const status = legStatus(outcome);
   const ref = outcome.ref ? String(outcome.ref).slice(0, 80) : null;
-  await admin.rpc("_mp_refund_finish", {
+  const fin = await admin.rpc("_mp_refund_finish", {
     p_id: claim.id,
     p_tenant: ctx.tenantId,
     p_user: ctx.userId,
@@ -128,6 +191,11 @@ export async function runReturnLeg(
     p_provider_payment_id: null,
     p_raw: null,
   });
+  if (fin.error) {
+    // La pata queda en 'processing' (el próximo claim la pasa a 'error' y el
+    // reintento mira la fila del medio): se avisa en vez de dar el estado por bueno.
+    return { http: 500, body: { status: "error", refund_id: claim.id, mp_refund_id: ref, error: "needs_review:finish" } };
+  }
   return {
     http: 200,
     body: {

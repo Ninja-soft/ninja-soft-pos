@@ -54,7 +54,13 @@ import {
 } from "../_shared/ualabis_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
 import { withHookToken } from "../_shared/hookToken.ts"; // SEC-29
-import { returnRefundId, runReturnLeg } from "../_shared/returnRefundLeg.ts"; // PAY-20
+import {
+  afterProviderWrites,
+  priorAttempt,
+  returnRefundId,
+  runReturnLeg,
+  type PriorLedgerRow,
+} from "../_shared/returnRefundLeg.ts"; // PAY-20
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
@@ -270,11 +276,21 @@ Deno.serve(async (req: Request) => {
           if (row.status !== "approved" || !row.preference_id) return { state: "failed", code: "not_refundable" };
           const amount = Number(row.amount);
           if (Math.abs(leg.amount - amount) > 0.005) return { state: "failed", code: "full_only" };
+          // Lo que ya se pidió para ESTA pata: no se vuelve a mandar si pudo salir.
+          const { data: prior, error: priorErr } = await admin
+            .from("ualabis_refunds")
+            .select("id, status, error_code")
+            .eq("tenant_id", tenantId)
+            .eq("return_refund_id", leg.id);
+          if (priorErr) return { state: "failed", code: "needs_review:prior_read" };
+          const again = priorAttempt((prior ?? []) as PriorLedgerRow[]);
+          if (again) return again;
           const { data: refund, error: insErr } = await admin
             .from("ualabis_refunds")
             .insert({
               tenant_id: tenantId,
               intent_id: row.id,
+              return_refund_id: leg.id,
               order_uuid: row.preference_id,
               amount,
               status: "requested",
@@ -293,12 +309,12 @@ Deno.serve(async (req: Request) => {
             await withHookToken(`${hooksBase()}/ualabis?refund=${refundId}`, refundId),
           );
           const c = classifyRefundResponse(r.httpStatus, r.body);
-          await admin
+          const ledgerUpd = await admin
             .from("ualabis_refunds")
             .update({ status: c.state, error_code: c.code })
             .eq("id", refundId)
             .eq("status", "requested");
-          await admin.from("audit_logs").insert({
+          const auditIns = await admin.from("audit_logs").insert({
             tenant_id: tenantId,
             actor_user_id: user.id,
             entity_type: "ualabis_refunds",
@@ -314,7 +330,14 @@ Deno.serve(async (req: Request) => {
               sale_id: leg.sale_id,
             },
           });
-          return { state: c.state, code: c.code, ref: refundId };
+          if (ledgerUpd.error || auditIns.error) {
+            console.error("ualabis return leg write failed", { leg: leg.id, refundId, ledger: ledgerUpd.error?.message, audit: auditIns.error?.message });
+          }
+          return afterProviderWrites(
+            { state: c.state, code: c.code, ref: refundId },
+            { ledger: ledgerUpd, audit: auditIns },
+            refundId,
+          );
         },
       );
       return json(out.body, out.http);

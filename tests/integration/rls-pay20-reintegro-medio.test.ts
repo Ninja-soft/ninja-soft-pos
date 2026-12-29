@@ -39,6 +39,7 @@ type Ctx = {
   reason: string;
   talo: Sale;
   uala: Sale;
+  talo2: Sale;
   taloLeg: string;
   userIds: string[];
 };
@@ -184,12 +185,14 @@ describe.skipIf(!enabled)("PAY-20 · reintegro por el medio original · RLS y RP
 
     ctx.talo = await makeSale(996001, "talo");
     ctx.uala = await makeSale(996002, "ualabis");
+    ctx.talo2 = await makeSale(996003, "talo");
   }, 120_000);
 
   afterAll(async () => {
     const { admin } = ctx;
     if (!admin) return;
     for (const t of [ctx.tenantA, ctx.tenantB].filter(Boolean)) {
+      await admin.from("talo_refunds" as never).delete().eq("tenant_id", t);
       await admin.from("mp_refunds" as never).delete().eq("tenant_id", t);
       await admin.from("store_credit_movements").delete().eq("tenant_id", t);
       await admin.from("store_credit_vouchers" as never).delete().eq("tenant_id", t);
@@ -308,6 +311,19 @@ describe.skipIf(!enabled)("PAY-20 · reintegro por el medio original · RLS y RP
     expect(other.data ?? []).toHaveLength(0);
   });
 
+  it("claim con otro intent: se rechaza sin tocar la pata", async () => {
+    const r = await rpc(ctx.admin, "_mp_refund_claim", {
+      p_id: ctx.taloLeg,
+      p_tenant: ctx.tenantA,
+      p_user: ctx.owner.id,
+      p_provider: "talo",
+      p_intent: ctx.uala.intent,
+    });
+    expect(obj(r)).toMatchObject({ error: "intent_mismatch" });
+    const { data: row } = await ctx.admin.from("mp_refunds" as never).select("status").eq("id", ctx.taloLeg).single();
+    expect(row).toMatchObject({ status: "pending" });
+  });
+
   it("claim por medio: la Edge de MP no toma una pata de Talo; la de Talo sí", async () => {
     const asMp = await rpc(ctx.admin, "_mp_refund_claim", { p_id: ctx.taloLeg, p_tenant: ctx.tenantA, p_user: ctx.owner.id });
     expect(obj(asMp)).toMatchObject({ error: "provider_mismatch" });
@@ -332,6 +348,7 @@ describe.skipIf(!enabled)("PAY-20 · reintegro por el medio original · RLS y RP
       p_tenant: ctx.tenantA,
       p_user: ctx.owner.id,
       p_provider: "talo",
+      p_intent: ctx.talo.intent,
     });
     expect(obj(c)).toMatchObject({ provider_key: "talo", intent_id: ctx.talo.intent });
     expect(Number(obj(c).amount)).toBe(300);
@@ -385,6 +402,78 @@ describe.skipIf(!enabled)("PAY-20 · reintegro por el medio original · RLS y RP
 
     const left = await rpc(ctx.cashier.client, "provider_refund_options", { p_sale_id: ctx.uala.id });
     expect(Number((obj(left).payments as { refundable: number }[])[0]!.refundable)).toBe(0);
+  });
+
+  it("Talo: lo devuelto desde Cobros QR resta de lo reintegrable", async () => {
+    // Devolución por diferencia (excess) en curso, sin pata.
+    const { error } = await ctx.admin.from("talo_refunds" as never).insert({
+      tenant_id: ctx.tenantA,
+      intent_id: ctx.talo2.intent,
+      payment_id: `talo-${STAMP}-996003`,
+      kind: "excess",
+      refund_type: "PARTIAL",
+      amount: 400,
+      status: "initiated",
+    } as never);
+    expect(error).toBeNull();
+    const o = await rpc(ctx.cashier.client, "provider_refund_options", { p_sale_id: ctx.talo2.id });
+    expect(Number((obj(o).payments as { refundable: number }[])[0]!.refundable)).toBe(600);
+    const over = await rpc(ctx.owner.client, "return_sale_v2", args(ctx.talo2, { p_mp_amount: 500, p_items: ctx.talo2.items.map((id) => ({ sale_item_id: id, quantity: 1 })) }));
+    expect(over.error).toBeNull();
+    const o2 = await rpc(ctx.cashier.client, "provider_refund_options", { p_sale_id: ctx.talo2.id });
+    expect(Number((obj(o2).payments as { refundable: number }[])[0]!.refundable)).toBe(100);
+    const legId = String(obj(over).mp_refund_id);
+
+    // La fila de Talo de ESTA pata no se cuenta dos veces mientras la pata vive.
+    const ins = await ctx.admin.from("talo_refunds" as never).insert({
+      tenant_id: ctx.tenantA,
+      intent_id: ctx.talo2.intent,
+      payment_id: `talo-${STAMP}-996003`,
+      kind: "return",
+      refund_type: "PARTIAL",
+      amount: 500,
+      status: "refunded",
+      return_refund_id: legId,
+    } as never);
+    expect(ins.error).toBeNull();
+    const o3 = await rpc(ctx.cashier.client, "provider_refund_options", { p_sale_id: ctx.talo2.id });
+    expect(Number((obj(o3).payments as { refundable: number }[])[0]!.refundable)).toBe(100);
+
+    // La pata falló pero su fila de Talo dice que la plata salió: sin respaldo.
+    await rpc(ctx.admin, "_mp_refund_claim", { p_id: legId, p_tenant: ctx.tenantA, p_user: ctx.owner.id, p_provider: "talo" });
+    await rpc(ctx.admin, "_mp_refund_finish", {
+      p_id: legId, p_tenant: ctx.tenantA, p_user: ctx.owner.id, p_status: "failed", p_error_code: "talo_refund_failed",
+    });
+    const fb = await rpc(ctx.owner.client, "mp_refund_fallback", { p_refund_id: legId, p_method: "store_credit" });
+    expect(fb.error?.message).toMatch(/refund_needs_review/);
+    // Y lo devuelto sigue restando aunque la pata ya no esté viva.
+    const o4 = await rpc(ctx.cashier.client, "provider_refund_options", { p_sale_id: ctx.talo2.id });
+    expect(Number((obj(o4).payments as { refundable: number }[])[0]!.refundable)).toBe(100);
+  });
+
+  it("Talo rechazó por tope superado: sin respaldo en efectivo o vale", async () => {
+    const { data: ret } = await ctx.admin.from("sale_returns").select("id").eq("sale_id", ctx.talo2.id).limit(1).single();
+    const retId = (ret as unknown as { id: string }).id;
+    // Pata que Talo rechazó porque ya se había devuelto (tope superado).
+    const { data: leg, error } = await ctx.admin
+      .from("mp_refunds" as never)
+      .insert({
+        tenant_id: ctx.tenantA,
+        sale_id: ctx.talo2.id,
+        sale_return_id: retId,
+        payment_id: ctx.talo2.payment,
+        intent_id: ctx.talo2.intent,
+        provider_key: "talo",
+        amount: 50,
+        status: "failed",
+        error_code: "amount_exceeds_refundable",
+        requested_by: ctx.owner.id,
+      } as never)
+      .select("id")
+      .single();
+    expect(error).toBeNull();
+    const fb = await rpc(ctx.owner.client, "mp_refund_fallback", { p_refund_id: (leg as unknown as { id: string }).id, p_method: "store_credit" });
+    expect(fb.error?.message).toMatch(/refund_needs_review/);
   });
 
   it("Mercado Pago sin p_refund_provider: la firma de siempre sigue andando", async () => {

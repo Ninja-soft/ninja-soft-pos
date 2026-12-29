@@ -113,6 +113,17 @@ describe("panel de la pata", () => {
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Reintegro hecho por Talo" }));
   });
 
+  it("Talo dice que ya devolvió: no ofrece efectivo ni vale", () => {
+    render(
+      <ProviderRefundPanel
+        refund={{ id: "r3", amount: 300, status: "failed", error_code: "amount_exceeds_refundable", mp_refund_id: null, provider_key: "talo", intent_id: "i1" }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Devolver en efectivo/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Dar un vale/ })).toBeNull();
+    expect(screen.getByText(/ya fue devuelto en parte o por completo/)).toBeTruthy();
+  });
+
   it("sin medio: es Mercado Pago, como antes", () => {
     render(<ProviderRefundPanel refund={{ id: "r2", amount: 100, status: "pending", error_code: null, mp_refund_id: null }} />);
     expect(screen.getByText("Por enviar a Mercado Pago")).toBeTruthy();

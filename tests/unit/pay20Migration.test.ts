@@ -63,7 +63,7 @@ describe("migración PAY-20", () => {
       "grant execute on function public.return_sale_v2(uuid, jsonb, uuid, text, uuid, uuid[], uuid, uuid, numeric, text) to authenticated;",
     );
     expect(sql).toContain("drop function if exists public._mp_refund_claim(uuid, uuid, uuid);");
-    expect(sql).toContain("grant execute on function _mp_refund_claim(uuid, uuid, uuid, text) to service_role;");
+    expect(sql).toContain("grant execute on function _mp_refund_claim(uuid, uuid, uuid, text, uuid) to service_role;");
     expect(sql).toContain("revoke all on function _provider_refundable(uuid, uuid) from public, anon, authenticated;");
     expect(sql).toContain("grant execute on function provider_refund_options(uuid) to authenticated;");
   });
@@ -72,6 +72,23 @@ describe("migración PAY-20", () => {
     const claim = body(sql, /create or replace function _mp_refund_claim\(/);
     expect(claim).toContain("p_provider is null and v.provider_key not in ('mercadopago', 'mercadopago_point')");
     expect(claim).toContain("'provider_mismatch'");
+    // El intent se valida antes de pasar la pata a 'processing'.
+    expect(claim.indexOf("'intent_mismatch'")).toBeLessThan(claim.indexOf("set status = 'processing'"));
+    // Otro medio trabado: a 'error', no se vuelve a mandar.
+    expect(claim).toContain("set status = 'error', error_code = 'stale_processing'");
+  });
+
+  it("Talo: lo devuelto incluye talo_refunds de cualquier tipo, sin contar dos veces la pata", () => {
+    const fn = body(sql, /create or replace function _provider_refundable\(/);
+    expect(fn).toContain("from talo_refunds tr");
+    expect(fn).toContain("tr.status in ('requested', 'initiated', 'refunded')");
+    expect(fn).toContain("m.id = tr.return_refund_id");
+  });
+
+  it("el respaldo no paga si la plata del medio pudo haber salido", () => {
+    const fn = body(sql, /create or replace function mp_refund_fallback\(/);
+    expect(fn).toContain("raise exception 'refund_needs_review'");
+    for (const t of ["talo_refunds", "ualabis_refunds", "dlocalgo_refunds"]) expect(fn).toContain(`from ${t} x where x.return_refund_id = v.id`);
   });
 
   it("payment_disputes sólo para Mercado Pago", () => {

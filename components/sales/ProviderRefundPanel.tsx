@@ -6,8 +6,14 @@ import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils/cn";
 import { formatCurrency } from "@/lib/utils/format";
-import { canFallback, canRetry, type MpRefundStatus } from "@/lib/payments/mpRefund";
-import { REFUND_PROVIDERS, refundErrorMessage, refundProviderFor, refundStatusLabel } from "@/lib/payments/refundProviders";
+import { canRetry, type MpRefundStatus } from "@/lib/payments/mpRefund";
+import {
+  REFUND_PROVIDERS,
+  refundErrorMessage,
+  refundFallbackAllowed,
+  refundProviderFor,
+  refundStatusLabel,
+} from "@/lib/payments/refundProviders";
 import { useMpRefundFallback } from "@/modules/sales/mpRefund";
 import { useRunReturnRefund } from "@/modules/sales/providerRefund";
 
@@ -51,6 +57,7 @@ export function ProviderRefundPanel({
   const [voucher, setVoucher] = useState<string | null>(null);
   const provider = refundProviderFor(refund.provider_key) ?? REFUND_PROVIDERS.mercadopago;
   const meta = refundStatusLabel(refund.status, provider);
+  const fallbackOk = refundFallbackAllowed(refund);
   const busy = run.isPending || fallback.isPending || refund.status === "processing";
   const done = refund.status === "approved" || refund.status === "in_process";
 
@@ -129,9 +136,9 @@ export function ProviderRefundPanel({
         </div>
       </div>
 
-      {(canRetry(refund.status) || canFallback(refund.status)) && (
+      {(canRetry(refund.status) || fallbackOk) && (
         <div className="mt-3 flex flex-wrap justify-end gap-2">
-          {canFallback(refund.status) && (
+          {fallbackOk && (
             <>
               <Button variant="secondary" className="h-9 px-3" disabled={busy} onClick={() => toFallback("cash")}>
                 <Banknote size={14} /> Devolver en efectivo

@@ -28,9 +28,13 @@
 --   D) provider_refund_options(venta) para el wizard.
 --   E) return_sale_v2 (copia de 20261108600000 + p_refund_provider).
 --   F) _mp_refund_claim con p_provider (sin él, sólo filas de Mercado Pago:
---      la Edge mp_refund no puede tomar una fila de otro medio).
+--      la Edge mp_refund no puede tomar una fila de otro medio) y p_intent
+--      (se valida antes de tocar la pata); una pata de otro medio trabada en
+--      'processing' pasa a 'error' en vez de volver a mandarse.
+--   B') return_refund_id en talo_refunds / ualabis_refunds / dlocalgo_refunds.
 --   G) _mp_refund_finish: payment_disputes sólo para Mercado Pago.
---   H) mp_refund_fallback: textos por medio y refund_method de cualquier medio.
+--   H) mp_refund_fallback: textos por medio y refund_method de cualquier medio;
+--      no paga en efectivo o vale si la plata del medio pudo haber salido.
 --   I) acc_sync_sale_return (copia de 20270204130000): el asiento del
 --      reintegro por el medio va a su cuenta de cobro ('*:<medio>').
 --
@@ -60,6 +64,17 @@ drop index if exists talo_refunds_done_uniq;
 create unique index if not exists talo_refunds_done_uniq
   on talo_refunds (intent_id, kind) where status = 'refunded' and kind in ('full', 'excess');
 
+-- Fila de la tabla del medio ↔ pata de la devolución (mp_refunds) que la pidió.
+-- Sirve para no contar dos veces lo devuelto, para no volver a mandar un pedido
+-- que ya salió (reintento) y para no pasar a efectivo o vale lo que el medio
+-- pudo haber devuelto.
+alter table talo_refunds add column if not exists return_refund_id uuid references mp_refunds(id) on delete set null;
+alter table ualabis_refunds add column if not exists return_refund_id uuid references mp_refunds(id) on delete set null;
+alter table dlocalgo_refunds add column if not exists return_refund_id uuid references mp_refunds(id) on delete set null;
+create index if not exists talo_refunds_return_refund_idx on talo_refunds (return_refund_id) where return_refund_id is not null;
+create index if not exists ualabis_refunds_return_refund_idx on ualabis_refunds (return_refund_id) where return_refund_id is not null;
+create index if not exists dlocalgo_refunds_return_refund_idx on dlocalgo_refunds (return_refund_id) where return_refund_id is not null;
+
 -- -----------------------------------------------------------------------------
 -- C) Qué medios devuelven una parte y cuánto queda por devolver
 -- -----------------------------------------------------------------------------
@@ -76,8 +91,10 @@ revoke all on function provider_refund_partial(text) from public, anon;
 grant execute on function provider_refund_partial(text) to authenticated, service_role;
 
 -- Cobro de Talo, Ualá Bis o dLocal Go de una venta: mismas columnas que
--- _mp_refundable. Lo reintegrado sale de las pata de devolución vivas
--- (mp_refunds). Ualá Bis y dLocal Go: una sola devolución por cobro (índice
+-- _mp_refundable. Lo reintegrado = patas de devolución vivas (mp_refunds) +
+-- devoluciones vivas o hechas de Talo de cualquier tipo (Cobros QR, una
+-- diferencia, o la fila de una pata que ya no está viva), sin contar dos veces
+-- la fila de una pata viva. Ualá Bis y dLocal Go: una sola devolución por cobro (índice
 -- único de sus tablas), así que con una viva o hecha no queda nada; y como
 -- devuelven el cobro completo, el pago de la venta tiene que cubrir el intent.
 -- Sin plazo propio conocido: expired = false (el medio decide al pedirla).
@@ -117,6 +134,15 @@ as $$
      where m.payment_id = i.id and m.tenant_id = p_tenant
        and m.status in ('pending', 'processing', 'approved', 'in_process', 'error')
   ),
+  t as (
+    select coalesce(sum(tr.amount), 0) as talo_refunded
+      from talo_refunds tr, i
+     where tr.intent_id = i.iid and tr.tenant_id = p_tenant
+       and tr.status in ('requested', 'initiated', 'refunded')
+       and not exists (select 1 from mp_refunds m
+                        where m.id = tr.return_refund_id
+                          and m.status in ('pending', 'processing', 'approved', 'in_process', 'error'))
+  ),
   l as (
     -- Devolución viva o hecha en la tabla del medio (Cobros QR o una pata).
     select (exists (select 1 from ualabis_refunds u, i
@@ -128,15 +154,15 @@ as $$
   )
   select i.id, i.sale_id, i.iid, i.pkey,
          round(least(i.amount, i.iamount), 2),
-         round(r.pos_refunded, 2),
+         round(r.pos_refunded + case when i.pkey = 'talo' then t.talo_refunded else 0 end, 2),
          case
-           when i.pkey = 'talo' then greatest(round(least(i.amount, i.iamount) - r.pos_refunded, 2), 0)
+           when i.pkey = 'talo' then greatest(round(least(i.amount, i.iamount) - r.pos_refunded - t.talo_refunded, 2), 0)
            when l.taken or r.pos_refunded > 0 or i.amount + 0.001 < i.iamount then 0
            else round(i.iamount, 2)
          end,
          false,
          i.created_at
-    from i, r, l;
+    from i, r, t, l;
 $$;
 revoke all on function _provider_refundable(uuid, uuid) from public, anon, authenticated;
 
@@ -525,9 +551,22 @@ grant execute on function public.return_sale_v2(uuid, jsonb, uuid, text, uuid, u
 -- -----------------------------------------------------------------------------
 -- Sin p_provider (la Edge mp_refund de siempre) sólo toma filas de Mercado
 -- Pago; con él, sólo filas de ese medio. Así ninguna Edge pide la devolución
--- de un cobro de otro medio.
+-- de un cobro de otro medio. p_intent: el cobro que la Edge cargó; si no es el
+-- de la pata, se rechaza ANTES de tocarla (nadie puede mover una pata ajena a
+-- 'failed' pasando otro intent).
+-- Pata de otro medio trabada en 'processing' más de 2 minutos: no se vuelve a
+-- mandar a ciegas (Talo, Ualá Bis y dLocal Go no tienen clave de idempotencia
+-- en su API). Pasa a 'error' (stale_processing): el reintento primero mira la
+-- fila del medio enlazada a la pata (returnRefundLeg.priorAttempt) y sólo
+-- vuelve a pedir si nunca salió.
 drop function if exists public._mp_refund_claim(uuid, uuid, uuid);
-create or replace function _mp_refund_claim(p_id uuid, p_tenant uuid, p_user uuid, p_provider text default null)
+create or replace function _mp_refund_claim(
+  p_id       uuid,
+  p_tenant   uuid,
+  p_user     uuid,
+  p_provider text default null,
+  p_intent   uuid default null
+)
 returns jsonb
 language plpgsql
 security definer
@@ -544,6 +583,9 @@ begin
      or (p_provider is not null and v.provider_key is distinct from p_provider) then
     return jsonb_build_object('error', 'provider_mismatch');
   end if;
+  if p_intent is not null and v.intent_id is distinct from p_intent then
+    return jsonb_build_object('error', 'intent_mismatch');
+  end if;
   select role into v_role from tenant_users
    where tenant_id = p_tenant and user_id = p_user and status = 'active';
   if v_role is null or (v.requested_by is distinct from p_user and v_role not in ('owner', 'manager')) then
@@ -557,6 +599,14 @@ begin
   end if;
   if v.status = 'processing' and v.updated_at > now() - interval '2 minutes' then
     return jsonb_build_object('error', 'in_progress');
+  end if;
+  if v.status = 'processing' and v.provider_key not in ('mercadopago', 'mercadopago_point') then
+    update mp_refunds set status = 'error', error_code = 'stale_processing' where id = v.id;
+    insert into audit_logs (tenant_id, actor_user_id, entity_type, entity_id, action, after_data)
+    values (p_tenant, p_user, 'mp_refunds', v.id, 'mp_refund_error',
+            jsonb_build_object('error_code', 'stale_processing', 'provider', v.provider_key,
+                               'sale_id', v.sale_id, 'return_id', v.sale_return_id));
+    return jsonb_build_object('error', 'stale_processing');
   end if;
   select * into v_i from mp_payment_intents where id = v.intent_id and tenant_id = p_tenant;
   if not found then return jsonb_build_object('error', 'intent_not_found'); end if;
@@ -577,8 +627,8 @@ begin
     'provider_payment_id', v.provider_payment_id);
 end;
 $$;
-revoke all on function _mp_refund_claim(uuid, uuid, uuid, text) from public, anon, authenticated;
-grant execute on function _mp_refund_claim(uuid, uuid, uuid, text) to service_role;
+revoke all on function _mp_refund_claim(uuid, uuid, uuid, text, uuid) from public, anon, authenticated;
+grant execute on function _mp_refund_claim(uuid, uuid, uuid, text, uuid) to service_role;
 
 -- -----------------------------------------------------------------------------
 -- G) _mp_refund_finish: copia de 20261030100100; payment_disputes (ADR-064)
@@ -700,6 +750,20 @@ begin
     raise exception 'forbidden' using errcode = '42501';
   end if;
   if v.status not in ('failed', 'pending') then raise exception 'refund_not_fallbackable'; end if;
+  -- PAY-20: con Talo, Ualá Bis o dLocal Go no se paga en efectivo o vale si la
+  -- plata pudo haber salido: hay una devolución del medio viva o hecha
+  -- enlazada a la pata, el medio dijo que ya se devolvió (tope superado) o la
+  -- pata está marcada para revisar.
+  if v.provider_key in ('talo', 'ualabis', 'dlocalgo') and (
+       coalesce(v.error_code, '') ~* '(exceed|nothing_to_refund|already|needs_review|stale_processing)'
+       or exists (select 1 from talo_refunds x where x.return_refund_id = v.id
+                     and x.status in ('requested', 'initiated', 'refunded'))
+       or exists (select 1 from ualabis_refunds x where x.return_refund_id = v.id
+                     and x.status in ('requested', 'initiated', 'refunded'))
+       or exists (select 1 from dlocalgo_refunds x where x.return_refund_id = v.id
+                     and x.status in ('requested', 'initiated', 'refunded'))) then
+    raise exception 'refund_needs_review';
+  end if;
   select * into v_sale from sales where id = v.sale_id and tenant_id = v_tenant;
   select * into v_ret from sale_returns where id = v.sale_return_id and tenant_id = v_tenant;
   v_label := case v.provider_key when 'talo' then 'Talo'

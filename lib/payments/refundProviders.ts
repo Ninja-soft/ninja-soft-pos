@@ -204,6 +204,19 @@ export function buildRefundChoices(
   };
 }
 
+/**
+ * ¿Se ofrece pasar la pata a efectivo o vale? Espejo de mp_refund_fallback:
+ * con Talo, Ualá Bis o dLocal Go no, si la plata del medio pudo haber salido
+ * (el medio dice que ya se devolvió, o la pata quedó para revisar). El
+ * servidor además mira la fila del medio enlazada a la pata.
+ */
+export function refundFallbackAllowed(r: { status: MpRefundStatus; error_code: string | null; provider_key?: string | null }): boolean {
+  if (r.status !== "failed" && r.status !== "pending") return false;
+  const p = refundProviderFor(r.provider_key) ?? REFUND_PROVIDERS.mercadopago;
+  if (p.key === "mercadopago") return true;
+  return !/(exceed|nothing_to_refund|already|needs_review|stale_processing)/i.test(r.error_code ?? "");
+}
+
 // ── Textos por medio ─────────────────────────────────────────────────────────
 
 const STATUS_COPY: Record<MpRefundStatus, { label: (l: string) => string; tone: "success" | "warning" | "danger" | "neutral" }> = {
@@ -230,11 +243,15 @@ export function refundErrorMessage(code: string | null | undefined, p: RefundPro
   const l = p.label;
   const map: Record<string, string> = {
     provider_refund_full_only: `${l} sólo devuelve el cobro completo: no se puede reintegrar una parte.`,
+    needs_review: `No sabemos si ${l} hizo la devolución. Revisalo en ${l} antes de reintentar: no se paga en efectivo ni con vale para no devolver dos veces.`,
+    refund_needs_review: `${l} pudo haber devuelto esa plata: revisalo en ${l}. No se paga en efectivo ni con vale para no devolver dos veces.`,
+    stale_processing: `El pedido a ${l} quedó sin respuesta. Reintentá: antes de volver a pedirlo se revisa si ya salió.`,
+    exceed: `${l} dice que ese cobro ya fue devuelto en parte o por completo. Revisalo en ${l}: no se paga en efectivo ni con vale.`,
     full_only: `${l} sólo devuelve el cobro completo: no se puede reintegrar una parte.`,
     provider_refund_reason_required: `Elegí el motivo de la devolución para reintegrar por ${l}.`,
     provider_payment_not_refundable: `Ese cobro no se puede reintegrar por ${l}.`,
     provider_amount_exceeds_refundable: "El monto supera lo que queda por reintegrar de ese cobro.",
-    amount_exceeds_refundable: `El monto supera lo que queda por devolver de ese cobro en ${l}.`,
+    amount_exceeds_refundable: `${l} dice que ese cobro ya fue devuelto en parte o por completo. Revisalo en ${l}: no se paga en efectivo ni con vale.`,
     mp_amount_exceeds_return: `El monto por ${l} no puede ser mayor que lo devuelto.`,
     "feature_not_in_plan: reintegro_mp": `Tu plan no incluye el reintegro por ${l}.`,
     feature_not_in_plan: `Tu plan no incluye el reintegro por ${l}.`,

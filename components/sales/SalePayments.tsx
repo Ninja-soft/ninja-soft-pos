@@ -24,7 +24,7 @@ import { DisputeCard } from "@/components/disputes/DisputeCard";
 import { saleAlertBadges, type PaymentDisputeRow } from "@/lib/reports/paymentDisputes";
 import { useSaleDisputes } from "@/modules/reports/paymentDisputes";
 import { useSaleMpRefunds } from "@/modules/sales/mpRefund";
-import { MpRefundPanel } from "@/components/sales/MpRefundPanel";
+import { ProviderRefundPanel } from "@/components/sales/ProviderRefundPanel";
 import type { MpRefundRow } from "@/lib/payments/mpRefund";
 import {
   isLocalOnly,
@@ -239,7 +239,7 @@ function PaymentCard({
         <div className="space-y-2 border-t border-border p-3">
           <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Reintegros desde el POS</div>
           {mpRefunds.map((r) => (
-            <MpRefundPanel key={r.id} refund={r} compact onChange={onMpRefundChange} />
+            <ProviderRefundPanel key={r.id} refund={r} compact onChange={onMpRefundChange} />
           ))}
         </div>
       )}

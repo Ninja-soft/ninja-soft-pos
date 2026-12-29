@@ -39,6 +39,9 @@ export interface MpRefundRow {
   sale_id: string;
   sale_return_id: string;
   payment_id: string;
+  /** PAY-20: intent del cobro y medio (mercadopago, talo, ualabis, dlocalgo…). */
+  intent_id?: string | null;
+  provider_key?: string | null;
   amount: number;
   status: MpRefundStatus;
   mp_refund_id: string | null;

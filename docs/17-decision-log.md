@@ -2385,6 +2385,25 @@ Lucas pidió (2026-10-12) dos cosas: **H21h**, devolver la plata por Mercado Pag
 
 **Fuentes:** [MP, crear reembolso](https://www.mercadopago.com.ar/developers/es/reference/online-payments/checkout-api-payments/create-refund/post) · [MP, reembolsos y cancelaciones](https://www.mercadopago.com.ar/developers/es/docs/checkout-api-payments/payment-management/cancellations-and-refunds) · [MP, idempotencia](https://www.mercadopago.com.ar/developers/es/docs/checkout-api-payments/integration-configuration/idempotency).
 
+### Adenda 2026-12-29 (PAY-20): reintegro por el medio original con Talo, Ualá Bis y dLocal Go
+
+**Estado:** propuesta (rama `feat/pay20-reintegro-medio-original`, migración `20270207170000_pay20_reintegro_medio_original` sin aplicar; Edges `talo`, `ualabis` y `dlocalgo` sin desplegar).
+
+- **Mismo flujo de dos tiempos que Mercado Pago.** `return_sale_v2` suma `p_refund_provider text default null` (null = Mercado Pago, la llamada de 9 argumentos sigue igual; se dropea la firma vieja para no dejar una sobrecarga ambigua). Con `talo`, `ualabis` o `dlocalgo` la pata queda en `mp_refunds` (`provider_key` del medio) en `pending`, con `_provider_refundable` (mismas columnas que `_mp_refundable`) y `provider_refund_options(venta)` para el wizard. `mp_refund_options` no cambia: el front de `main` no ve esos cobros.
+- **La pata la pide la Edge del medio**, no una Edge nueva: `action: "refund"` con `return_refund_id` reusa su cliente, su tabla (`talo_refunds` con `kind = 'return'`, `ualabis_refunds`, `dlocalgo_refunds`) y su clasificación de la respuesta; `_shared/returnRefundLeg.ts` sólo orquesta `_mp_refund_claim(p_provider)` → pedido → `_mp_refund_finish`. Sin `p_provider` el claim sólo toma filas de Mercado Pago (la Edge `mp_refund` no puede devolver un cobro de otro medio). Con la venta vigente: la devolución de mercadería ya la cubre (las devoluciones sueltas de Cobros QR siguen exigiendo la venta anulada).
+- **Qué devuelve cada medio:** Talo, el total o una parte (`planReturnRefund`, tope contra el pago re-consultado); Ualá Bis y dLocal Go, sólo el cobro completo: una devolución parcial no los ofrece y el wizard explica por qué (`provider_refund_full_only` en el servidor). Sin plazo propio conocido (`windowDays: null`): el medio decide al pedirla.
+- **Gating (decisión por defecto de la tarjeta):** `reintegro_mp` + la feature del medio (`tenant_has_feature_for`), sin feature nueva ni ajuste del dueño (el `mp_refunds_enabled` es de Mercado Pago). PIN: `reintegro_mp` para todos los medios hasta que haya una decisión.
+- **Respaldo:** `mp_refund_fallback` igual, con el nombre del medio en la caja y el vale y `refund_method` de cualquier medio. `sale_returns.refund_method` acepta `talo`, `ualabis` y `dlocalgo`; `acc_sync_sale_return` los asienta en la cuenta de cobro del medio (`*:<medio>`). `payment_disputes` (ADR-064) sigue siendo sólo de Mercado Pago.
+- **No devolver dos veces (revisión de PR #716).** Talo, Ualá Bis y dLocal Go no aceptan clave de idempotencia, así que:
+  - lo reintegrable de Talo resta, además de las patas vivas, toda fila viva o hecha de `talo_refunds` de cualquier tipo (Cobros QR, diferencia), sin contar dos veces la fila de una pata viva (`return_refund_id`, columna nueva en las tres tablas del medio);
+  - el claim valida el cobro (`p_intent`) antes de tocar la pata (`intent_mismatch`, 409, sin `_mp_refund_finish`); una pata de otro medio trabada en `processing` pasa a `error` (`stale_processing`) en vez de volver a mandarse;
+  - antes de pedir, la Edge mira las filas del medio de esa pata (`priorAttempt`): hecha o aceptada → se toma ese estado sin pedir; en curso o con respuesta dudosa → `needs_review:prior_attempt`, sin pedir;
+  - si después de la respuesta del medio falla la escritura de su tabla o de `audit_logs`, la pata queda en `error` con `needs_review:*` y la referencia del medio, y la Edge lo devuelve;
+  - `mp_refund_fallback` no paga en efectivo o vale una pata de estos medios si hay una fila del medio viva o hecha enlazada, si el medio dijo que el tope se superó, o si quedó para revisar (`refund_needs_review`). El panel no ofrece el respaldo en esos casos (`refundFallbackAllowed`).
+- **Descartado:** una Edge `provider_refund` única (duplicaba credenciales y clientes de cada medio); ofrecer el reintegro parcial de Ualá Bis o dLocal Go devolviendo el total y cobrando la diferencia (mueve plata de más sin que nadie lo pida).
+- **Pendiente:** Payway (sin API de devolución integrada); que el webhook de Ualá Bis / dLocal Go y la re-consulta de Talo pasen la pata de `in_process` a `approved`; textos del historial del cliente 360 que dicen "Mercado Pago" para toda pata.
+
+
 ---
 
 ---
@@ -6903,6 +6922,17 @@ Pasos:
 ### Verificación
 
 `tests/unit/mpWebhooks.test.ts` (los casos `DIFIERE DE LA TARJETA` de firma pasan a: report procesa y registra; enforce 401 sin leer MP ni escribir — inválida, sin ts, sin header, vencida —; enforce con firma válida en ms y s acredita; enforce sin secreto — token manual o app sin `webhook_secret` — procesa y registra; off procesa sin nota; modo ilegible / desconocido → report; cache de 60 s; aviso de contracargo en enforce → 401 sin procesar; lecturas del modo y del secreto colgadas → report / error al tope de 2 s sin cachear; error al leer el secreto → 503 en enforce y nota en report; enforce con token OAuth vencido y firma inválida → 401 sin refresh ni escrituras; lo mismo para orders) y `tests/unit/webhookLog.test.ts` (`wh.note` no cambia el estado).
+
+### Seguimiento PAY-09 (2026-12-29, decidido por agente, revisar)
+
+La tarjeta PAY-09 ("firma `x-signature` opcional en webhooks de cobro de MP") pedía lo que este ADR ya implementa; su contexto ("`mp_webhook` y `mp_orders_webhook` no validan la firma") es anterior a SEC-60. Se mantiene el diseño de este ADR y no se duplica código:
+
+- **Secreto:** `platform_secrets.mercadopago.webhook_secret` (la tarjeta lo llamaba `MP_TENANT_WEBHOOK_SECRET`; es la misma clave de la app de plataforma). No se crea otro nombre.
+- **Decisión pura:** `decideMpSignature` (la tarjeta pedía `shouldProcess({secret, sigOk})`); cubre secreto ausente, firma OK y cada motivo de falla por modo.
+- **Sin secreto:** nota `signature_missing_secret` (la tarjeta decía `signature_skipped`). Se procesa como siempre.
+- **Interruptor de exigencia:** `system_settings.mp_webhook_signature_mode = 'enforce'`, **apagado** (valor inicial `report`). La tarjeta proponía responder 200 + `wh.fail` ante una firma mala; se queda el **401** de este ADR (MP reintenta y no se pierde un aviso legítimo si la clave se rotó). Pasar a `enforce` sigue siendo la decisión humana del plan de despliegue de arriba.
+
+Lo nuevo de PAY-09 son tests de contrato: 9 fixtures `tests/fixtures/payments/mp/notification-signature-*.json` (la firma se calcula en el test con una clave de prueba; nunca vive en el fixture) que pasan por `buildMpManifest` / `signMpWebhook` / `decideMpSignature` en `tests/unit/paymentContracts.test.ts`: manifest exacto de la doc (`id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, `data.id` alfanumérico en minúsculas) contra un HMAC de `node:crypto`; válida en s y en ms; clave ajena, `x-request-id` ajeno y `data.id` ajeno → `signature_invalid`; sin header → `signature_missing`; sin `ts` → `signature_no_ts`; `ts` viejo o futuro fuera de la ventana de 10 min → `signature_expired`; `report` anota y sigue, `enforce` corta sólo si la firma no valida, `off` no mira; sin secreto nunca corta; modo sin fila o ilegible → `report`.
 
 ## ADR-190: PIN de devoluciones acumulado por venta y token de supervisor sin carrera (SEC-61)
 

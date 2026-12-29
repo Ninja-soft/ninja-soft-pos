@@ -1,0 +1,28 @@
+{
+  "_source": "doc oficial Mercado Pago (https://www.mercadopago.com.ar/developers/es/docs/your-integrations/notifications/webhooks, \"Validar origen de la notificación\"): x-signature \"ts=<ts>,v1=<hmac hex>\" y manifest \"id:<data.id>;request-id:<x-request-id>;ts:<ts>;\"; la firma se calcula en el test con una clave de prueba (nunca vive en el fixture); datos sintéticos, sin datos personales",
+  "description": "Aviso de pago firmado con la clave de la app (ts en segundos): firma válida, se procesa.",
+  "kind": "mp.notification",
+  "query": "intent=5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11&data.id=91234567&type=payment",
+  "mpSignature": {
+    "requestId": "7f3c2a10-0b1e-4c55-9d6a-2e8f4b1c0a01",
+    "case": "valid",
+    "ts": "1794920400"
+  },
+  "payload": {
+    "action": "payment.updated",
+    "api_version": "v1",
+    "data": {
+      "id": "91234567"
+    },
+    "date_created": "2026-11-17T13:00:00Z",
+    "live_mode": true,
+    "type": "payment",
+    "user_id": 4242
+  },
+  "expect": {
+    "type": "payment",
+    "ref": "91234567",
+    "manifest": "id:91234567;request-id:7f3c2a10-0b1e-4c55-9d6a-2e8f4b1c0a01;ts:1794920400;",
+    "signatureReason": null
+  }
+}

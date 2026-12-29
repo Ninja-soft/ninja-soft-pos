@@ -25,6 +25,9 @@
 //     anula primero). 'excess': la diferencia de un OVERPAID (con o sin venta).
 //     Fila en talo_refunds (una devolución en curso por cobro) + POST
 //     /payments/{id}/refunds con blame = quien la pide.
+//   * refund {intent_id, return_refund_id} (PAY-20) → pata de una devolución
+//     del wizard (mp_refunds): monto de la devolución, total o parcial
+//     (talo_refunds.kind 'return'), con la venta vigente. Ver _shared/returnRefundLeg.ts.
 //
 // Gating real: tenant_has_feature_for(tenant,'talo') en create y refund (y el
 // trigger de payments vía payment_method_plan_key('talo')).
@@ -38,6 +41,7 @@ import {
   isAuthFailure,
   parseCreds,
   planRefund,
+  planReturnRefund,
   taloClient,
   UUID_RE,
   type TaloEnv,
@@ -55,6 +59,13 @@ import {
 } from "../_shared/talo_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
 import { withHookToken } from "../_shared/hookToken.ts"; // SEC-29
+import {
+  afterProviderWrites,
+  priorAttempt,
+  returnRefundId,
+  runReturnLeg,
+  type PriorLedgerRow,
+} from "../_shared/returnRefundLeg.ts"; // PAY-20
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 
 const cors = {
@@ -253,6 +264,95 @@ Deno.serve(async (req: Request) => {
   }
 
   if (action === "refund") {
+    // PAY-20: pata de una devolución del wizard (mp_refunds, return_refund_id).
+    // La autorizó return_sale_v2 (PIN 'reintegro_mp'); el claim valida que la
+    // pida quien la registró o un dueño o encargado, y la feature reintegro_mp.
+    const legId = returnRefundId(b);
+    if (legId) {
+      const { data: legAllowed } = await admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "talo" });
+      if (legAllowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
+      const out = await runReturnLeg(
+        admin,
+        { refundId: legId, tenantId, userId: user.id, provider: "talo", intentId: row.id },
+        async (leg) => {
+          if (row.status !== "approved" || !row.preference_id) return { state: "failed", code: "not_refundable" };
+          const blameMail = String(user.email ?? "").trim();
+          if (!blameMail) return { state: "failed", code: "no_email" };
+          const client = clientFor(creds, envOfIntent(row));
+          // El tope sale del pago RE-CONSULTADO (lo cobrado menos lo ya devuelto).
+          const pay = await client.getPayment(row.preference_id);
+          if (!pay.ok) return { state: "failed", code: `retry_${pay.httpStatus || "network"}` };
+          const plan = planReturnRefund(pay.value, leg.amount);
+          if (!plan.ok) return { state: "failed", code: plan.error };
+          // Lo que ya se pidió para ESTA pata: no se vuelve a mandar si pudo salir.
+          const { data: prior, error: priorErr } = await admin
+            .from("talo_refunds")
+            .select("id, status, error_code, refund_ref")
+            .eq("tenant_id", tenantId)
+            .eq("return_refund_id", leg.id);
+          if (priorErr) return { state: "failed", code: "needs_review:prior_read" };
+          const again = priorAttempt((prior ?? []) as PriorLedgerRow[]);
+          if (again) return again;
+          const { data: refund, error: insErr } = await admin
+            .from("talo_refunds")
+            .insert({
+              tenant_id: tenantId,
+              intent_id: row.id,
+              return_refund_id: leg.id,
+              payment_id: row.preference_id,
+              kind: "return",
+              refund_type: plan.type,
+              amount: plan.amount,
+              status: "requested",
+              requested_by: user.id,
+            })
+            .select("id")
+            .single();
+          if (insErr || !refund) {
+            const dup = (insErr as { code?: string } | null)?.code === "23505";
+            return { state: "failed", code: dup ? "refund_in_progress" : "retry_insert" };
+          }
+          const refundId = (refund as { id: string }).id;
+          const r = await client.refund(
+            row.preference_id,
+            buildRefundBody({ type: plan.type, amount: plan.amount, userId: creds.userId, blameMail }),
+          );
+          const c = classifyRefundResponse(r.httpStatus, r.body);
+          const ledgerUpd = await admin
+            .from("talo_refunds")
+            .update({ status: c.state, error_code: c.code, refund_ref: c.ref })
+            .eq("id", refundId)
+            .eq("status", "requested");
+          const auditIns = await admin.from("audit_logs").insert({
+            tenant_id: tenantId,
+            actor_user_id: user.id,
+            entity_type: "talo_refunds",
+            entity_id: refundId,
+            action: `talo_refund_${c.state}`,
+            after_data: {
+              intent_id: row.id,
+              payment_id: row.preference_id,
+              kind: "return",
+              refund_type: plan.type,
+              amount: plan.amount,
+              code: c.code,
+              env: envOfIntent(row),
+              return_refund_id: leg.id,
+              sale_id: leg.sale_id,
+            },
+          });
+          if (ledgerUpd.error || auditIns.error) {
+            console.error("talo return leg write failed", { leg: leg.id, refundId, ledger: ledgerUpd.error?.message, audit: auditIns.error?.message });
+          }
+          return afterProviderWrites(
+            { state: c.state, code: c.code, ref: c.ref ?? refundId },
+            { ledger: ledgerUpd, audit: auditIns },
+            refundId,
+          );
+        },
+      );
+      return json(out.body, out.http);
+    }
     if (!isManager) return json({ error: "forbidden" }, 403);
     const { data: allowed } = await admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "talo" });
     if (allowed !== true) return json({ error: "payment_method_not_allowed" }, 403);

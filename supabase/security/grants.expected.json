@@ -1370,7 +1370,7 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
-      "sig": "_mp_refund_claim(p_id uuid, p_tenant uuid, p_user uuid)"
+      "sig": "_mp_refund_claim(p_id uuid, p_tenant uuid, p_user uuid, p_provider text, p_intent uuid)"
     },
     {
       "anon": false,
@@ -2155,6 +2155,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_promo_usage(p_tenant uuid, p_customer uuid, p_ids uuid[])"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_provider_refundable(p_tenant uuid, p_payment uuid)"
     },
     {
       "anon": false,
@@ -10634,6 +10641,20 @@
       "sig": "promotions_audit()"
     },
     {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "provider_refund_options(p_sale_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "provider_refund_partial(p_provider text)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -11226,7 +11247,7 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
-      "sig": "return_sale_v2(p_sale_id uuid, p_items jsonb, p_reason_id uuid, p_refund text, p_customer_id uuid, p_allowed_branch_ids uuid[], p_cash_shift_id uuid, p_mp_payment_id uuid, p_mp_amount numeric)"
+      "sig": "return_sale_v2(p_sale_id uuid, p_items jsonb, p_reason_id uuid, p_refund text, p_customer_id uuid, p_allowed_branch_ids uuid[], p_cash_shift_id uuid, p_mp_payment_id uuid, p_mp_amount numeric, p_refund_provider text)"
     },
     {
       "anon": false,

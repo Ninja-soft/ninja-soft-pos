@@ -398,8 +398,12 @@ export const salesApi = {
     /** H21h: parte que se reintegra por Mercado Pago (cobro y monto). */
     mpPaymentId?: string | null;
     mpAmount?: number | null;
+    /** PAY-20: medio de esa parte (talo, ualabis, dlocalgo). Sin dato = Mercado Pago. */
+    refundProvider?: string | null;
   }): Promise<ReturnV2Result> => {
     const mp = input.mpPaymentId && (input.mpAmount ?? 0) > 0;
+    // Mercado Pago no manda p_refund_provider: una base sin la migración de PAY-20 no lo conoce.
+    const prov = mp && input.refundProvider && input.refundProvider !== "mercadopago" ? input.refundProvider : null;
     const run = async (): Promise<ReturnV2Result> => {
     const { data, error } = await looseClient().rpc("return_sale_v2", {
       p_sale_id: input.saleId,
@@ -412,6 +416,7 @@ export const salesApi = {
       ...shiftArg(),
       // Sin pata MP no se mandan: una base sin la migración de H21h no los conoce.
       ...(mp ? { p_mp_payment_id: input.mpPaymentId, p_mp_amount: input.mpAmount } : {}),
+      ...(prov ? { p_refund_provider: prov } : {}),
     });
     if (error) throw error;
     return data as unknown as ReturnV2Result;
@@ -497,6 +502,8 @@ export interface ReturnV2Result {
   mp_amount?: number;
   mp_refund_id?: string | null;
   rest_amount?: number;
+  /** PAY-20: medio de esa parte (mercadopago, talo, ualabis, dlocalgo) o null. */
+  refund_provider?: string | null;
 }
 
 // Política de devolución + validez de vale (pos_settings, sección Devoluciones).

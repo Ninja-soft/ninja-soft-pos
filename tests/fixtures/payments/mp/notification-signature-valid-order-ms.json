@@ -1,0 +1,31 @@
+{
+  "_source": "doc oficial Mercado Pago (https://www.mercadopago.com.ar/developers/es/docs/your-integrations/notifications/webhooks, \"Validar origen de la notificación\"): x-signature \"ts=<ts>,v1=<hmac hex>\" y manifest \"id:<data.id>;request-id:<x-request-id>;ts:<ts>;\"; la firma se calcula en el test con una clave de prueba (nunca vive en el fixture); datos sintéticos, sin datos personales",
+  "description": "Aviso de order firmado, ts en milisegundos y data.id alfanumérico: el manifest lleva el id en minúsculas.",
+  "kind": "mp.notification",
+  "query": "data.id=ORD01JQ4S4KY8HWQ6NA5PXB65B3D3&type=order",
+  "mpSignature": {
+    "requestId": "7f3c2a10-0b1e-4c55-9d6a-2e8f4b1c0a01",
+    "case": "valid",
+    "ts": "1794920410",
+    "tsUnit": "ms"
+  },
+  "payload": {
+    "action": "order.processed",
+    "api_version": "v1",
+    "date_created": "2026-11-17T10:00:10.000-03:00",
+    "live_mode": true,
+    "type": "order",
+    "user_id": "4242",
+    "data": {
+      "id": "ORD01JQ4S4KY8HWQ6NA5PXB65B3D3",
+      "external_reference": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+      "status": "processed",
+      "total_amount": "1500.00"
+    }
+  },
+  "expect": {
+    "type": "order",
+    "ref": "ORD01JQ4S4KY8HWQ6NA5PXB65B3D3",
+    "signatureReason": null
+  }
+}

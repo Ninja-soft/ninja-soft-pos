@@ -360,6 +360,26 @@ export function planRefund(payment: unknown, kind: "full" | "excess", intentAmou
   return refunded > 0 ? { ok: true, type: "PARTIAL", amount: fromCents(left) } : { ok: true, type: "FULL", amount: fromCents(left) };
 }
 
+/**
+ * PAY-20: devolución de una parte del cobro desde el wizard de devolución
+ * (kind 'return'). El monto lo fija la devolución de mercadería y no puede
+ * pasar lo cobrado menos lo ya devuelto según el pago re-consultado. FULL sólo
+ * si es todo lo cobrado y no hubo otra devolución.
+ */
+export function planReturnRefund(
+  payment: unknown,
+  amount: number,
+): { ok: true; type: "FULL" | "PARTIAL"; amount: number } | { ok: false; error: "not_paid" | "invalid_amount" | "amount_exceeds_refundable" } {
+  const f = paymentFacts(payment);
+  if (f.paid === null || toCents(f.paid) <= 0) return { ok: false, error: "not_paid" };
+  const want = toCents(amount);
+  if (!Number.isFinite(want) || want <= 0) return { ok: false, error: "invalid_amount" };
+  const paid = toCents(f.paid);
+  const refunded = Math.max(0, toCents(f.refunded ?? 0));
+  if (want > paid - refunded) return { ok: false, error: "amount_exceeds_refundable" };
+  return { ok: true, type: refunded === 0 && want === paid ? "FULL" : "PARTIAL", amount: fromCents(want) };
+}
+
 export function buildRefundBody(p: {
   type: "FULL" | "PARTIAL";
   amount: number;

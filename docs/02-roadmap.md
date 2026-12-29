@@ -1720,7 +1720,7 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 M** Envío programado de reportes y tableros por mail con link que vence.
   - [ ] **P3 S** Consumo de IA visible para el dueño con aviso al 80 %.
 - [ ] **H174 · Configuración, importaciones y maestros.** · *BASE.* Enriquece H34, H62 y H117.
-  - [ ] **P1 S** Importar proveedores por XLSX con cruce por CUIT.
+  - [x] **P1 S** Importar proveedores por XLSX con cruce por CUIT. *(PLT-52: `import_suppliers` en el motor de ADR-078, migración `20270207250000`, `modules/imports/suppliers.ts`.)*
   - [ ] **P2 M** Importación con columnas a elección, formato guardado, pegar desde Excel y campo de cruce elegible (CUIT, documento, código de barras, código del proveedor).
   - [ ] **P2 M** Importar plan de cuentas y asientos de apertura.
   - [ ] **P2 M** "Empezar de cero": borrar datos de prueba hasta una fecha con vista previa de conteos, bloqueado si ya hubo CAE, auditado.
@@ -1924,9 +1924,9 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
-| **F24** | 39/135 | 11 | 85 | 29% | 33% |
+| **F24** | 40/135 | 11 | 84 | 30% | 34% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 736/1350 | 320 | 294 | 55% | 66% |
+| **Total** | 737/1350 | 320 | 293 | 55% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

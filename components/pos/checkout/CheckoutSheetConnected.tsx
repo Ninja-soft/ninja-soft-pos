@@ -17,7 +17,7 @@ import { useFeature } from "@/modules/saas/gating";
 import { usePaymentTerminals } from "@/modules/config/hooks";
 import { useBranchContext, useCurrentRegister } from "@/modules/branches/hooks";
 import { pickIntegratedTerminal } from "@/lib/payments/terminals";
-import { parseIntegration } from "@/lib/payments/terminal/config";
+import { chargeableIntegratedTerminal, parseIntegration } from "@/lib/payments/terminal/config";
 import { INTEGRATED_CARD_TENDER_ID, integratedCardTender, normalizeTenderId } from "@/lib/pos/tenders";
 import { isTenderAllowedOffline } from "@/lib/pos/offline/policy";
 import { CheckoutSheet, type CheckoutSheetProps } from "./CheckoutSheet";
@@ -185,18 +185,22 @@ export function CheckoutSheetConnected({
 
   // Terminal integrada de la caja (ADR-053): "Tarjeta en terminal" primero y
   // la Tarjeta en posnet como respaldo. Sin la feature no se ofrece (el
-  // servidor igual rechaza el cupón "de terminal" sin plan).
+  // servidor igual rechaza el cupón "de terminal" sin plan). Si el adaptador
+  // de la caja espera el kit del adquirente (Getnet, Fiserv) tampoco: no
+  // puede cobrar y queda la Tarjeta en posnet (HW-10).
   const hasIntegrated = useFeature("terminal_integrada");
   const { data: terminals } = usePaymentTerminals();
   const branchCtx = useBranchContext();
   const currentRegister = useCurrentRegister();
   const integratedTerminal = useMemo(() => {
     if (hasIntegrated === false || offline) return null;
-    return pickIntegratedTerminal({
-      terminals: terminals ?? [],
-      storeId: branchCtx.posStoreId,
-      registerId: currentRegister.data?.id ?? null,
-    }).terminal;
+    return chargeableIntegratedTerminal(
+      pickIntegratedTerminal({
+        terminals: terminals ?? [],
+        storeId: branchCtx.posStoreId,
+        registerId: currentRegister.data?.id ?? null,
+      }).terminal,
+    );
   }, [hasIntegrated, offline, terminals, branchCtx.posStoreId, currentRegister.data?.id]);
   const tenders = useMemo(() => {
     if (offline) return props.tenders.filter(isTenderAllowedOffline);

@@ -21,7 +21,8 @@
 --    (`ml_writes_enabled` / `ml_writes_disabled`). Al habilitar, encola el
 --    push de stock y de precio de todo lo vinculado (como al guardar la
 --    configuración), porque lo que se descartó mientras estaba apagado no se
---    reintenta.
+--    reintenta, y vuelve a encolar el último pausar/activar (`item_status`) de
+--    cada publicación si quedó descartado con `writes_disabled`.
 --
 -- Compatible hacia atrás: el código de main no lee la columna nueva y las
 -- cuentas existentes siguen escribiendo. Sin funciones recreadas.
@@ -56,8 +57,8 @@ comment on function ml_account_writes_enabled(uuid) is
 -- C) Vista previa: publicaciones que quedarían con 0.
 -- -----------------------------------------------------------------------------
 -- linked: publicaciones con al menos un vínculo (las que el worker empuja).
--- zero:   de esas, las que publicarían 0 (suma del stock publicable de sus
---         vínculos = 0). No cuenta Full ni multiorigen: ahí el POS no escribe.
+-- zero:   de esas, las que mandarían algún 0 (algún vínculo o variación con
+--         stock publicable 0). No cuenta Full ni multiorigen: ahí el POS no escribe.
 -- unlinked: publicaciones sin vínculo (no se tocan).
 create or replace function ml_writes_preview(p_account uuid)
 returns jsonb
@@ -86,7 +87,7 @@ begin
   with per_item as (
     select i.id,
            coalesce(i.stock_mode, '') in ('full_only', 'seller_warehouse') as ml_managed,
-           sum(q.qty) as qty
+           bool_or(q.qty = 0) as has_zero
       from ml_items i
       join ml_item_links l on l.item_id = i.id
       left join lateral (
@@ -96,7 +97,7 @@ begin
      where i.account_id = p_account and i.deleted_at is null
      group by i.id, i.stock_mode
   )
-  select count(*), count(*) filter (where not ml_managed and qty is not null and qty = 0)
+  select count(*), count(*) filter (where not ml_managed and coalesce(has_zero, false))
     into v_linked, v_zero
     from per_item;
 
@@ -160,6 +161,19 @@ begin
                             jsonb_build_object('item_id', r.item_id), 5, auth.uid());
         v_enqueued := v_enqueued + 1;
       end if;
+    end loop;
+    -- Pausar / activar pedidos mientras estaba en sólo lectura: el último de cada publicación.
+    for r in
+      select * from (
+        select distinct on (j.dedupe_key) j.dedupe_key, j.ref, j.payload, j.status, j.result
+          from ml_sync_jobs j
+         where j.account_id = p_account and j.kind = 'item_status'
+         order by j.dedupe_key, j.created_at desc
+      ) last
+       where last.status = 'done' and last.result ->> 'note' = 'writes_disabled'
+    loop
+      perform _ml_enqueue(v_tenant, p_account, 'item_status', r.dedupe_key, r.ref, r.payload, 5, auth.uid());
+      v_enqueued := v_enqueued + 1;
     end loop;
   end if;
 

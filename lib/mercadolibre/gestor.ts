@@ -134,7 +134,7 @@ export function setupSteps(i: SetupInput): SetupStep[] {
       label: "Escritura en Mercado Libre",
       hint:
         i.writesEnabled === false
-          ? "La cuenta está en sólo lectura: todavía no se manda stock ni precio. Revisá los vínculos y habilitá la escritura."
+          ? "Todavía no se manda stock, precio ni pausas a Mercado Libre (las respuestas y las facturas sí salen). Revisá los vínculos y habilitá la escritura."
           : "El stock y el precio de lo vinculado se mandan solos.",
       done: i.writesEnabled !== false,
     },
@@ -149,10 +149,18 @@ export function showSetup(steps: SetupStep[], connectedAt: string, now = Date.no
   return steps.some((s) => !s.done) && Number.isFinite(days) && days < 30;
 }
 
+/** PLT-55: qué se va a mandar al habilitar, según la sincronización de la cuenta. */
+export function sendSummary(linked: number, stockSync: boolean, priceSync: boolean): string {
+  const what = stockSync && priceSync ? "stock y precio" : stockSync ? "stock" : priceSync ? "precio" : null;
+  const pubs = linked === 1 ? "1 publicación vinculada" : `${linked} publicaciones vinculadas`;
+  if (!what) return `La sincronización de stock y precio está apagada: no se manda nada de ${pubs}.`;
+  return `Se va a mandar ${what} de ${pubs}.`;
+}
+
 /** PLT-55: aviso del botón "Habilitar escritura" con las publicaciones que quedarían con 0. */
 export function zeroWarning(zero: number): string {
   if (zero <= 0) return "Ninguna publicación vinculada queda con stock 0.";
   return zero === 1
-    ? "1 publicación vinculada va a quedar con stock 0 en Mercado Libre."
-    : `${zero} publicaciones vinculadas van a quedar con stock 0 en Mercado Libre.`;
+    ? "1 publicación vinculada va a quedar con stock 0 (o alguna variación) en Mercado Libre."
+    : `${zero} publicaciones vinculadas van a quedar con stock 0 (o alguna variación) en Mercado Libre.`;
 }

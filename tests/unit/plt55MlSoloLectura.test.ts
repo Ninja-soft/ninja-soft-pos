@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { setupSteps, showSetup, zeroWarning } from "@/lib/mercadolibre/gestor";
+import { sendSummary, setupSteps, showSetup, zeroWarning } from "@/lib/mercadolibre/gestor";
 
 const base = { status: "active", storeId: "s", rulesCount: 1, invoiceMode: "on_paid", invoiceConfirmed: false, webhookSeen: true };
 
@@ -27,8 +27,11 @@ describe("PLT-55 · checklist de escritura", () => {
 
   it("aviso de publicaciones que quedarían con 0", () => {
     expect(zeroWarning(0)).toBe("Ninguna publicación vinculada queda con stock 0.");
-    expect(zeroWarning(1)).toBe("1 publicación vinculada va a quedar con stock 0 en Mercado Libre.");
-    expect(zeroWarning(7)).toBe("7 publicaciones vinculadas van a quedar con stock 0 en Mercado Libre.");
+    expect(zeroWarning(1)).toBe("1 publicación vinculada va a quedar con stock 0 (o alguna variación) en Mercado Libre.");
+    expect(zeroWarning(7)).toBe("7 publicaciones vinculadas van a quedar con stock 0 (o alguna variación) en Mercado Libre.");
+    expect(sendSummary(3, true, true)).toBe("Se va a mandar stock y precio de 3 publicaciones vinculadas.");
+    expect(sendSummary(1, false, true)).toBe("Se va a mandar precio de 1 publicación vinculada.");
+    expect(sendSummary(2, false, false)).toMatch(/no se manda nada/);
   });
 });
 

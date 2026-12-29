@@ -336,7 +336,8 @@ describe.skipIf(!enabled)("Mercado Libre · aislamiento, ventas idempotentes y g
     expect((await rpc(ctx.admin, "ml_account_writes_enabled", { p_account: ctx.accA })).data).toBe(false);
     // El cliente no lo consulta por la RPC del worker ni lo cambia por REST.
     expect((await rpc(ctx.ownerA.client, "ml_account_writes_enabled", { p_account: ctx.accA })).error).not.toBeNull();
-    await ctx.ownerA.client.from("ml_accounts").update({ writes_enabled: true } as never).eq("id", ctx.accA);
+    const rest = await ctx.ownerA.client.from("ml_accounts").update({ writes_enabled: true } as never).eq("id", ctx.accA);
+    expect(rest.error).not.toBeNull();
     expect((await rpc(ctx.admin, "ml_account_writes_enabled", { p_account: ctx.accA })).data).toBe(false);
 
     // Vista previa: la publicación vinculada y cuántas quedarían con 0.
@@ -354,7 +355,14 @@ describe.skipIf(!enabled)("Mercado Libre · aislamiento, ventas idempotentes y g
     expect((await rpc(ctx.ownerB.client, "ml_account_set_writes", { p_account: ctx.accA, p_enabled: true })).error?.message).toMatch(/not_found/);
     expect((await rpc(ctx.admin, "ml_account_writes_enabled", { p_account: ctx.accA })).data).toBe(false);
 
-    // El dueño sí: queda auditado y se reencola lo vinculado.
+    // Un pausar descartado mientras estaba en sólo lectura (lo que deja el worker).
+    const dropped = await ctx.admin.from("ml_sync_jobs").insert({
+      tenant_id: ctx.tA, account_id: ctx.accA, kind: "item_status", dedupe_key: `item_status:${ctx.itemA}`,
+      ref: `MLA${ML_USER_A}`, payload: { status: "paused" }, status: "done", result: { note: "writes_disabled" },
+    } as never);
+    expect(dropped.error).toBeNull();
+
+    // El dueño sí: queda auditado y se reencola lo vinculado y el pausar descartado.
     const ok = await rpc(ctx.ownerA.client, "ml_account_set_writes", { p_account: ctx.accA, p_enabled: true });
     expect(ok.error).toBeNull();
     expect(ok.data).toMatchObject({ ok: true, changed: true, writes_enabled: true });
@@ -372,6 +380,12 @@ describe.skipIf(!enabled)("Mercado Libre · aislamiento, ventas idempotentes y g
       .eq("dedupe_key", `stock_push:${ctx.itemA}`)
       .eq("status", "pending");
     expect(pend).toBe(1);
+    const { data: st } = await ctx.admin
+      .from("ml_sync_jobs")
+      .select("payload")
+      .eq("dedupe_key", `item_status:${ctx.itemA}`)
+      .eq("status", "pending");
+    expect(st).toEqual([{ payload: { status: "paused" } }]);
     // Repetir no cambia nada ni vuelve a auditar.
     const again = await rpc(ctx.ownerA.client, "ml_account_set_writes", { p_account: ctx.accA, p_enabled: true });
     expect(again.data).toMatchObject({ changed: false });

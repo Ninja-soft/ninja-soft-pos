@@ -541,6 +541,17 @@ describe("worker", () => {
     }
   });
 
+  it("PLT-55: si no se puede leer el modo, el trabajo se reintenta (nunca escribe ni se da por hecho)", async () => {
+    const { d, f } = deps(() => [200, {}]);
+    d.rpc = async (fn) => {
+      if (fn === "ml_account_writes_enabled") throw new Error("connection reset");
+      return null;
+    };
+    const r = await processJob(d, { id: "j", account_id: "acc", tenant_id: "t", kind: "stock_push", ref: null, payload: { item_id: "row" }, attempts: 1, max_attempts: 8 });
+    expect(r.status).toBe("error");
+    expect(f.calls).toHaveLength(0);
+  });
+
   it("PLT-55: con la escritura habilitada el push sale; las lecturas no consultan el modo", async () => {
     const { d, f, rpcCalls, answers } = deps(() => [200, { id: "MLA1", status: "active" }]);
     answers.ml_account_writes_enabled = true;

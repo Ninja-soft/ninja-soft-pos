@@ -286,7 +286,9 @@ export function toFile(lines: string[]): string {
 // ---------------------------------------------------------------------------
 export interface LibroVentaDoc {
   id: string;
-  origin: "sale" | "return" | "void";
+  // PLT-53: la NC financiera trae como "sale" el importe de la nota y su
+  // desglose prorrateado (con o sin factura asociada).
+  origin: "sale" | "return" | "void" | "financial_credit";
   cbte_tipo: number;
   pto_vta: number;
   cbte_nro: number;

@@ -13,6 +13,7 @@ import {
   Mail,
   NotebookPen,
   SlidersHorizontal,
+  TicketPercent,
   Trash2,
 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/Button";
@@ -49,6 +50,8 @@ import {
 import { AccountLocked } from "@/components/account/AccountLocked";
 import { CollectModal } from "@/components/account/CollectModal";
 import { AccountActionModal, type AccountAction } from "@/components/account/AccountActionModal";
+import { FinancialCreditNoteModal, type FinancialCreditTarget } from "@/components/sales/FinancialCreditNoteModal";
+import { useRolePermissions } from "@/lib/permissions/useRole";
 import { CollectionItemModal, type CollectionItemType } from "@/components/account/CollectionItemModal";
 import { AccountConfigForm, isConfigValid } from "@/components/account/AccountConfigForm";
 import { InheritBadge } from "@/components/account/GroupAccountTermsCard";
@@ -125,6 +128,9 @@ export default function CustomerAccountPage() {
   const m = useAccountMutations();
   const [collectOpen, setCollectOpen] = useState(false);
   const [action, setAction] = useState<AccountAction | null>(null);
+  // PLT-53: nota de crédito por importe sin factura asociada.
+  const perms = useRolePermissions();
+  const [creditTarget, setCreditTarget] = useState<FinancialCreditTarget | null>(null);
   const [itemType, setItemType] = useState<CollectionItemType | null>(null);
 
   const openById = useMemo(() => new Map((st?.open_items ?? []).map((i) => [i.id, i])), [st]);
@@ -220,6 +226,15 @@ export default function CustomerAccountPage() {
                 {canManage && (
                   <Button variant="secondary" onClick={() => setAction({ type: "adjust", customerId: st.customer.id })}>
                     <SlidersHorizontal size={16} /> Ajuste
+                  </Button>
+                )}
+                {perms.allows("sales.credit_note") && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => setCreditTarget({ customerId: st.customer.id, customerName: st.customer.name })}
+                    title="Nota de crédito por un importe, sin factura asociada y sin tocar stock"
+                  >
+                    <TicketPercent size={16} /> Nota de crédito por importe
                   </Button>
                 )}
               </div>
@@ -498,6 +513,7 @@ export default function CustomerAccountPage() {
         customerName={st?.customer.name ?? ""}
       />
       <AccountActionModal action={action} onOpenChange={(o) => !o && setAction(null)} />
+      <FinancialCreditNoteModal target={creditTarget} onOpenChange={(o) => !o && setCreditTarget(null)} />
       <CollectionItemModal
         type={itemType}
         customerId={st?.customer.id ?? null}

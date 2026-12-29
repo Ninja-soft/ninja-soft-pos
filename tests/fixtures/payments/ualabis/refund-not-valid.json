@@ -1,0 +1,13 @@
+{
+  "_source": "doc oficial Ualá Bis (https://developers.ualabis.com.ar/v2/refunds/create y /v2/refunds/create/webhook); inferido: classifyRefundResponse / refundStateFromOrder (supabase/functions/_shared/ualabis.ts); datos sintéticos, sin datos personales",
+  "description": "POST /refund 400 (orden no apta para devolver): rechazo definitivo.",
+  "kind": "ualabis.refund_response",
+  "httpStatus": 400,
+  "payload": {
+    "code": "order is not valid to refund"
+  },
+  "expect": {
+    "refund": "failed",
+    "code": "order is not valid to refund"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "_source": "doc oficial dLocal Go (https://docs.dlocalgo.com/integration-api/welcome-to-dlocal-go-api/payments/notifications): header Authorization \"V2-HMAC-SHA256, Signature: <hex>\"; la firma se calcula en el test con una clave de prueba; datos sintéticos, sin datos personales",
+  "description": "Firma calculada con otra clave: se rechaza (la Edge no re-consulta nada).",
+  "kind": "dlocalgo.notification",
+  "signature": "wrong_key",
+  "payload": {
+    "payment_id": "DP-54354"
+  },
+  "expect": {
+    "ref": "DP-54354",
+    "hint": {
+      "refundId": null
+    },
+    "signatureValid": false
+  }
+}

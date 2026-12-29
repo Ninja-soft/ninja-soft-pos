@@ -1,0 +1,28 @@
+{
+  "_source": "doc oficial Viumi (https://developers.viumi.com.ar, webhook de pago sin firma documentada, ver docs/47-viumi.md); datos sintéticos, sin datos personales",
+  "description": "Webhook de pago: sólo da el uuid de la orden a re-consultar.",
+  "kind": "viumi.webhook",
+  "payload": {
+    "data": {
+      "type": "Payment",
+      "order": {
+        "uuid": "4b6d8f0a-2c4e-4a6b-9c8d-0e2f4a6b8c0d",
+        "status": "SUCCESS",
+        "source": "checkout"
+      },
+      "payment": {
+        "id": 8811,
+        "authorizationCode": "A1B2C3",
+        "refNumber": "R0042",
+        "status": "APPROVED"
+      }
+    }
+  },
+  "expect": {
+    "ref": "4b6d8f0a-2c4e-4a6b-9c8d-0e2f4a6b8c0d",
+    "hint": {
+      "status": "SUCCESS",
+      "paymentStatus": "APPROVED"
+    }
+  }
+}

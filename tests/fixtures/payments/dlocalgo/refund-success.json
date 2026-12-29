@@ -1,0 +1,18 @@
+{
+  "_source": "doc oficial dLocal Go (https://docs.dlocalgo.com/integration-api/welcome-to-dlocal-go-api/payments/create-a-refund); inferido: classifyRefundResponse (supabase/functions/_shared/dlocalgo.ts); datos sintéticos, sin datos personales",
+  "description": "POST /v1/refunds con la devolución ya acreditada (SUCCESS).",
+  "kind": "dlocalgo.refund_response",
+  "httpStatus": 200,
+  "payload": {
+    "id": "REF-213",
+    "payment_id": "DP-54354",
+    "amount": 3200.5,
+    "currency": "ARS",
+    "status": "SUCCESS"
+  },
+  "expect": {
+    "refund": "refunded",
+    "code": null,
+    "ref": "REF-213"
+  }
+}

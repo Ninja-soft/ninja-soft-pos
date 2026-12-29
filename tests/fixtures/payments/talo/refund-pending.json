@@ -1,0 +1,42 @@
+{
+  "_source": "doc oficial Talo (https://docs.talo.com.ar/transfers/refunds); inferido: classifyRefundResponse (supabase/functions/_shared/talo.ts); datos sintéticos, sin datos personales",
+  "description": "POST /refunds aceptado: la devolución nueva (última de refunds[]) queda PENDING.",
+  "kind": "talo.refund_response",
+  "httpStatus": 200,
+  "payload": {
+    "data": {
+      "id": "VAR-a1b2c3d4-7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+      "external_id": "7c1d9e4a-2b3f-4a5c-8d6e-0f1a2b3c4d5e",
+      "payment_status": "OVERPAID",
+      "price": {
+        "amount": 25000,
+        "currency": "ARS"
+      },
+      "quotes": [
+        {
+          "address": "0000003100012345678901",
+          "alias": "ninja.cobro.talo"
+        }
+      ],
+      "payment_url": "https://app.talo.com.ar/pay/sintetico",
+      "expiration_timestamp": "2027-01-03T10:00:00Z",
+      "transaction_fields": {
+        "total_paid": {
+          "amount": 26500
+        }
+      },
+      "refunds": [
+        {
+          "refund_status": "PENDING",
+          "transaction_ids": ["TRX-rf-0001"],
+          "creation_timestamp": "2026-12-29T11:00:00Z"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "refund": "initiated",
+    "code": null,
+    "ref": "TRX-rf-0001"
+  }
+}

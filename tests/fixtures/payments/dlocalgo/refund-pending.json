@@ -1,0 +1,16 @@
+{
+  "_source": "doc oficial dLocal Go (https://docs.dlocalgo.com/integration-api/welcome-to-dlocal-go-api/payments/create-a-refund); inferido: classifyRefundResponse (supabase/functions/_shared/dlocalgo.ts); datos sintéticos, sin datos personales",
+  "description": "POST /v1/refunds aceptado (PENDING): queda iniciada.",
+  "kind": "dlocalgo.refund_response",
+  "httpStatus": 200,
+  "payload": {
+    "id": "REF-214",
+    "payment_id": "DP-54354",
+    "status": "PENDING"
+  },
+  "expect": {
+    "refund": "initiated",
+    "code": null,
+    "ref": "REF-214"
+  }
+}

@@ -45,3 +45,31 @@ export function printTicketIsolated(target: HTMLElement | null, copies = 1, gapM
   setTimeout(cleanup, gapMs * (n - 1) + 300);
   return true;
 }
+
+// Web print de un trabajo de la cola que no tiene impresora directa (HW-01):
+// el texto ya interpretado de los bytes ESC/POS, en un iframe oculto para no
+// tocar la pantalla actual. Devuelve false si el navegador no pudo imprimir.
+export function printTextLines(lines: string[]): boolean {
+  if (typeof document === "undefined") return false;
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  document.body.appendChild(frame);
+  try {
+    const doc = frame.contentDocument;
+    const win = frame.contentWindow;
+    if (!doc || !win) return false;
+    const pre = doc.createElement("pre");
+    pre.style.cssText = "font:12px/1.3 monospace;margin:0;white-space:pre;";
+    pre.textContent = lines.join("\n");
+    doc.body.style.margin = "0";
+    doc.body.appendChild(pre);
+    win.focus();
+    win.print();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    setTimeout(() => frame.remove(), 1000);
+  }
+}

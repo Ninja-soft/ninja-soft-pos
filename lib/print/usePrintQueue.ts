@@ -1,6 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { loadBridgeAuth } from "@/lib/hardware/config";
+import { BridgePrintDriver, printerBridgeTarget } from "./bridgeDriver";
+import {
+  PrinterRouterDriver,
+  WebPrintFallbackDriver,
+  type PrintEnv,
+} from "./driverSelect";
+import type { Printer } from "./printers";
+import {
+  WebSerialPrintDriver,
+  loadPrinterPairing,
+  webSerialAvailable,
+} from "./webSerialDriver";
 import {
   cancel as cancelJob,
   enqueue,
@@ -115,4 +128,51 @@ export function usePrintQueue(
         ),
       ),
   };
+}
+
+/**
+ * Driver de la cola según la impresora de cada trabajo (HW-01): Web Serial
+ * directo, puente local o web print; los destinos que no son una impresora
+ * registrada ("simulator", etiquetas genéricas) van a `fallback`. El puente y
+ * los emparejamientos se leen en cada trabajo (se pueden emparejar con la
+ * pantalla abierta).
+ */
+export function usePrinterDriver(
+  printers: Printer[] | undefined,
+  fallback: PrintDriver,
+) {
+  const list = useRef<Printer[]>([]);
+  list.current = printers ?? [];
+  return useMemo(() => {
+    const byId = (id: string) => list.current.find((p) => p.id === id) ?? null;
+    const env = (): PrintEnv => ({
+      bridge: Boolean(loadBridgeAuth()),
+      webSerial: webSerialAvailable(),
+      serialPaired: (id) => Boolean(loadPrinterPairing(id)),
+    });
+    const serialTarget = (job: PrintJob) => {
+      const p = byId(job.printerId);
+      const t = p ? printerBridgeTarget(p) : null;
+      return t?.kind === "serial" ? { baudRate: t.baudRate } : null;
+    };
+    return new PrinterRouterDriver({
+      printers: () => list.current,
+      env,
+      drivers: {
+        fallback,
+        web: new WebPrintFallbackDriver(),
+        bridge: new BridgePrintDriver({
+          auth: loadBridgeAuth,
+          target: (job) => {
+            const p = byId(job.printerId);
+            return p ? printerBridgeTarget(p) : null;
+          },
+        }),
+        webserial: new WebSerialPrintDriver({
+          match: (job) => loadPrinterPairing(job.printerId),
+          settings: serialTarget,
+        }),
+      },
+    });
+  }, [fallback]);
 }

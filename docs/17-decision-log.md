@@ -8486,3 +8486,38 @@ La comparación de planes prometía `backup` (Enterprise) y `soporte_prioritario
 ### Rollback
 
 `select cron.unschedule('tenant-backup');` (la tabla, el bucket y las RPC pueden quedar). Para volver a marketing: restaurar las entradas en `featureGatingExceptions.ts` y el copy.
+---
+
+## ADR-248: Backfill de secretos sellados con una Edge de un solo uso (SEC-37)
+
+**Fecha:** 2026-12-28 · **Estado:** aceptada (sin desplegar ni correr) · Migración `20270206100000_sec37_secrets_backfill.sql` · Edge `secrets_backfill` · helper `_shared/secretsBackfill.ts` · runbook `docs/security-reviews/2026-12-sec37-backfill-secretos.md` · **Base:** ADR-206 (SEC-35, `secretBox`), ADR-186 (SEC-23, MFA de staff), ADR-204 (`writeEdgeAudit`)
+
+### Contexto
+
+Con `SECRETS_ENC_KEY` cargada (SEC-36) los escritores de SEC-35 sellan lo nuevo, pero lo guardado antes sigue en claro. Hay que sellarlo una vez, con respaldo, sin cortar a los lectores (que abren los dos formatos) y sin que ningún valor pase por un log, una URL o una respuesta.
+
+### Decisión
+
+1. **Edge de un solo uso `secrets_backfill`** (`verify_jwt = true`). Sólo staff interno (`app_metadata.is_internal`); con `internal_mfa_required` prendido exige `aal2` (`staffMfaRejection`). `seal` además lo rechaza el nivel `support`. La lógica (selección, conteos, corrida) vive en `_shared/secretsBackfill.ts`, sin Deno, con la base inyectada.
+2. **`status` (por defecto, sólo lectura):** estado de la clave (`ok` / `missing` / `invalid`: decodifica a 32 bytes), ida y vuelta seal→open de un valor aleatorio en memoria y, por `tabla.columna`, cuántos valores faltan sellar y cuántos ya están. Nunca devuelve ni loguea un valor ni la clave.
+3. **`seal` (`{"action":"seal","confirm":"SELLAR"}`):** clave y round-trip OK o no hace nada (409) → `secrets_backfill_backup(<yyyymmdd UTC>)` copia las 7 tablas a `backup_secrets_<yyyymmdd>` (si la copia del día existe no se pisa; si falla el backup no se sella nada) → sella valor por valor lo que no tiene `enc:v1:` (verifica que abre al mismo valor antes de escribir) → recuenta → `audit_logs` `secrets_sealed` con conteos por tabla (`results`, `pending_before`, `pending_after`, `backup_schema`).
+4. **Objetivos** (los de ADR-206 §4 cuyos lectores ya abren): `payment_secrets.secrets` y `delivery_channel_secrets.credentials` (claves sensibles), `platform_secrets.secrets` (sólo `mercadopago`, `ai_config`, `email_addon`, `ml_app`), `shipping_secrets.secrets` (todo), `ml_tokens.access_token` / `refresh_token`, `tenant_email_smtp.password` / `resend_api_key`, `nubceo_credentials.api_secret` y `delivery_channel_secrets.webhook_secret`. Fuera: `internal_cron` (lo leen los crons en SQL), `nubceo_credentials.api_key` (pista `right(api_key, 4)` en SQL), `email_providers` (sus lectores no abren) y el PIN (SEC-38).
+5. **Escritura por compare-and-swap en SQL** (`secrets_backfill_set`, SECURITY DEFINER, sólo `service_role`): recibe la PK, la columna, la clave jsonb, el **sha256 del valor leído** y el valor sellado. Escribe sólo si el valor actual no está sellado y su hash coincide; si cambió en el medio (refresh de un token) devuelve `false` y la Edge lo cuenta como conflicto. Rechaza un `p_new` sin `enc:v1:`, claves jsonb fuera del patrón sensible (mismo regex que `isSensitiveKey`, lo vigila un test), tablas o columnas fuera de la lista cerrada y filas de `platform_secrets` fuera de las cuatro. Así **el valor en claro nunca viaja en un filtro de URL** (PostgREST / gateway loguean la URL) y re-ejecutar es idempotente.
+6. **Errores sin datos:** de la base sólo se guarda el `code` (el `details` de un check de Postgres trae la fila entera).
+
+### Alternativas descartadas
+
+- **`update … eq(columna, valor_viejo)` con supabase-js:** el valor en claro iría en la query string.
+- **Sellar en SQL con la clave en Vault:** la clave de estos secretos vive fuera de la base a propósito (ADR-206 §2).
+- **Script local con `service_role`:** exige bajar la clave de Edge a una máquina; la Edge ya la tiene.
+- **Backup con `select … into` en `public`:** quedaría en el Data API y en la paridad de grants; un schema aparte sin grants no.
+
+### Riesgos y deuda
+
+- El backup guarda los secretos en claro hasta que se borra (7 días, manual, runbook).
+- Los escritores SQL (`nubceo_credentials_set`, `delivery_channel_set_credentials`, `delivery_channel_connect`) siguen guardando en claro: lo nuevo de esas tablas queda en claro hasta otra corrida o hasta mover la escritura a una Edge.
+- `secrets_backfill_set` queda en la base después de borrar la Edge: sólo `service_role` la ejecuta y nunca escribe un valor sin `enc:v1:`.
+
+### Verificación
+
+`tests/unit/secretsBackfill.test.ts` (selección, clave, idempotencia, conflicto, sin clave / backup fallido no escribe, nunca se serializa un valor, migración y Edge), `tests/integration/rls-secrets-backfill.test.ts` (CAS real, backup no pisado, rechazos, sin ejecución para anon / authenticated), `internalMfa` (Edge en la lista de staff), `grants.expected.json`, `deno check`, `pnpm typecheck`, `pnpm lint`, CI. Después de correrla en prod: SQL del runbook = 0 y smoke de MP, ML y SMTP.

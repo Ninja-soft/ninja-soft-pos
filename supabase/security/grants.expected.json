@@ -11208,6 +11208,20 @@
       "sig": "seat_waitlist_entry(p_entry_id uuid, p_table_id uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "secrets_backfill_backup(p_suffix text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "secrets_backfill_set(p_table text, p_pk jsonb, p_column text, p_field text, p_old_sha256 text, p_new text)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",

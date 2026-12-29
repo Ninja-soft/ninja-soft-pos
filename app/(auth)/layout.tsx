@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { UserRound } from "lucide-react";
 import { LogoNinjaPos, LogoNinjaSoft } from "@/components/brand/Logo";
 import { ValuePanel } from "@/components/auth/ValuePanel";
 import { RememberedBusinessChip } from "@/components/auth/RememberedBusinessChip";
@@ -19,6 +20,9 @@ import { LAST_BUSINESS_KEY } from "@/lib/auth/rememberedBusiness";
 const LAST_BUSINESS_SCRIPT = `try{var v=JSON.parse(localStorage.getItem(${JSON.stringify(
   LAST_BUSINESS_KEY,
 )})||"null");var d=document.documentElement;if(location.pathname==="/login"&&v&&typeof v.name==="string"&&v.name.trim()&&typeof v.logoUrl==="string"&&/^(https?:|data:image\\/)/i.test(v.logoUrl)){d.setAttribute("data-last-business","")}else{d.removeAttribute("data-last-business")}}catch(e){}`;
+
+/** "Ingreso staff": el login propio del panel interno (/login-internal). */
+const STAFF_LOGIN_HREF = "/login-internal";
 
 export default function AuthLayout({
   children,
@@ -70,21 +74,36 @@ export default function AuthLayout({
 
         <footer
           className={cn(
-            "mx-auto flex w-full items-center justify-center gap-2 border-t border-border text-xs text-muted-foreground lg:justify-start",
+            "mx-auto flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-3 border-t border-border text-xs text-muted-foreground lg:justify-between",
             width,
             isSignup ? "py-5" : "py-6",
           )}
         >
-          <span>Un producto de</span>
-          <a
-            href="https://soft.ninja"
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label="Ninja Soft (se abre en una pestaña nueva)"
-            className="inline-flex rounded-sm opacity-80 outline-none transition hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          >
-            <LogoNinjaSoft className="h-4 w-auto" />
-          </a>
+          <span className="flex items-center gap-2">
+            <span>Un producto de</span>
+            <a
+              href="https://soft.ninja"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Ninja Soft (se abre en una pestaña nueva)"
+              className="inline-flex rounded-sm opacity-80 outline-none transition hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <LogoNinjaSoft className="h-4 w-auto" />
+            </a>
+          </span>
+          {/* Acceso directo al panel interno (staff NinjaSoft): lleva al login
+              interno, que al entrar va a /internal en vez del negocio. Sutil a
+              propósito: gris, sin borde, sólo se resalta al pasar el mouse. Para
+              quien no es staff no abre nada: app/internal/layout.tsx lo manda a /dashboard. */}
+          {isLogin && (
+            <Link
+              href={STAFF_LOGIN_HREF}
+              className="inline-flex items-center gap-1.5 rounded-sm text-muted-foreground/70 outline-none transition hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              <UserRound size={14} aria-hidden />
+              Ingreso staff
+            </Link>
+          )}
         </footer>
       </div>
     </div>

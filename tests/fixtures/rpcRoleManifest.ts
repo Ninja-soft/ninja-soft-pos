@@ -116,6 +116,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "cash_shift_save_count(p_shift_id uuid, p_count jsonb)": { min: "manager", viewer: "datos", note: "Con IDs de relleno contesta shift_not_open antes del guard de rol; falta probarla con una entidad real." },
   "cash_z_confirm(p_id uuid, p_note text)": { min: "owner", viewer: "datos", note: "Con IDs de relleno contesta z_not_found antes del guard de rol; falta probarla con una entidad real." },
   "cash_z_review(p_id uuid, p_kind text, p_reason text)": { min: "manager" },
+  "channel_account_set_writes(p_account uuid, p_enabled boolean)": { min: "owner", note: "PLT-56: sólo el dueño habilita la escritura de una cuenta de canal (rls-channels.test.ts)." },
   "catalog_recount_products(p_catalog_id uuid)": { min: "internal" },
   "catalog_recount_step(p_catalog_id uuid, p_restart boolean, p_limit integer)": { min: "cashier" },
   "cheque_register(p jsonb)": { min: "cashier" },

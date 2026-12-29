@@ -102,6 +102,7 @@ const CRON_EDGES = [
   "arca_wsfe",
   "pending_charges_sync",
   "delivery_channel_worker",
+  "channel_worker",
   "process_pending_emails",
   "catalog_sync",
   "account_reminders",

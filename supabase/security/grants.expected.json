@@ -565,6 +565,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_channel_available_qty(p_acc channel_accounts, p_product uuid, p_variant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_channel_bill(p_id uuid, p_cash_shift_id uuid)"
     },
     {
@@ -600,7 +607,21 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_channel_enqueue(p_account uuid, p_kind text, p_dedupe text, p_ref text, p_payload jsonb, p_delay_seconds integer, p_user uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_channel_enqueue(p_order uuid, p_action text, p_payload jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_channel_enqueue_link_pushes(p_tenant uuid, p_product uuid, p_variant uuid, p_kind text, p_price_list uuid)"
     },
     {
       "anon": false,
@@ -636,6 +657,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_channel_order_new(p_connection uuid, o jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_channel_price_for(p_acc channel_accounts, p_product uuid, p_variant uuid)"
     },
     {
       "anon": false,
@@ -5382,6 +5410,76 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "cbu_is_valid(p text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_account_set_writes(p_account uuid, p_enabled boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_account_upsert(p_tenant uuid, p_user uuid, p_provider text, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_account_writes_enabled(p_account uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_any_due()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_job_finish(p_id uuid, p_status text, p_error text, p_result jsonb, p_retry_ms integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_jobs_claim(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_link_pushed(p_link uuid, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_link_snapshot(p_link uuid, p_kind text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_token_get(p_account uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_token_save(p_account uuid, p_access text, p_refresh text, p_scope text, p_expires timestamp with time zone)"
     },
     {
       "anon": false,
@@ -13571,6 +13669,48 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_channel_accounts_scope()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_link_push()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_links_scope()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_price_change()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_stock_change()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_tokens_scope()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_commercial_maker_checker()"
     },
     {
@@ -15398,6 +15538,42 @@
       "kind": "r",
       "name": "categories",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_accounts",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_jobs",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_product_links",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_tokens",
+      "policies": 0,
       "rls": true
     },
     {

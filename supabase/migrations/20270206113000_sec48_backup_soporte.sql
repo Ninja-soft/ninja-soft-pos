@@ -1,5 +1,5 @@
 -- =============================================================================
--- SEC-48 · `backup` y `soporte_prioritario` pasan a ser funciones reales (ADR-249)
+-- SEC-48 · `backup` y `soporte_prioritario` pasan a ser funciones reales (ADR-247)
 -- =============================================================================
 -- Hasta acá las dos keys se prometían en la comparación de planes sin existir
 -- (MARKETING-FUTURO, SEC-47). Decisión de Lucas:
@@ -64,7 +64,7 @@ create table if not exists public.tenant_backups (
 );
 
 comment on table public.tenant_backups is
-  'SEC-48 (ADR-249): export diario de los datos del negocio (feature backup). Un ZIP por negocio y por día en el bucket privado tenant-backups. Retención 7 días (deleted_at). Sin acceso del Data API: sólo RPC y service_role.';
+  'SEC-48 (ADR-247): export diario de los datos del negocio (feature backup). Un ZIP por negocio y por día en el bucket privado tenant-backups. Retención 7 días (deleted_at). Sin acceso del Data API: sólo RPC y service_role.';
 
 create index if not exists tenant_backups_tenant_idx
   on public.tenant_backups (tenant_id, backup_date desc) where deleted_at is null;
@@ -99,7 +99,7 @@ as $$
 $$;
 
 comment on function public.tenant_backup_due_tenants(integer) is
-  'SEC-48 (ADR-249): negocios vivos con la feature backup sin el backup de hoy (fecha AR). Sólo la Edge tenant_backup_run (service_role).';
+  'SEC-48 (ADR-247): negocios vivos con la feature backup sin el backup de hoy (fecha AR). Sólo la Edge tenant_backup_run (service_role).';
 
 revoke all on function public.tenant_backup_due_tenants(integer) from public, anon, authenticated;
 grant execute on function public.tenant_backup_due_tenants(integer) to service_role;
@@ -148,7 +148,7 @@ end;
 $$;
 
 comment on function public.tenant_backups_list() is
-  'SEC-48 (ADR-249): últimos 7 backups del negocio actual. Owner/manager con la feature backup.';
+  'SEC-48 (ADR-247): últimos 7 backups del negocio actual. Owner/manager con la feature backup.';
 
 revoke all on function public.tenant_backups_list() from public, anon;
 grant execute on function public.tenant_backups_list() to authenticated, service_role;
@@ -196,7 +196,7 @@ end;
 $$;
 
 comment on function public.tenant_backup_authorize_download(uuid) is
-  'SEC-48 (ADR-249): valida owner/manager + feature backup y que el backup sea del negocio actual, escribe audit_logs y devuelve la ruta. La URL firmada la arma la Edge tenant_backup_download.';
+  'SEC-48 (ADR-247): valida owner/manager + feature backup y que el backup sea del negocio actual, escribe audit_logs y devuelve la ruta. La URL firmada la arma la Edge tenant_backup_download.';
 
 revoke all on function public.tenant_backup_authorize_download(uuid) from public, anon;
 grant execute on function public.tenant_backup_authorize_download(uuid) to authenticated, service_role;
@@ -250,7 +250,7 @@ end;
 $$;
 
 comment on function public.tenant_priority_support() is
-  'SEC-48 (ADR-249): soporte prioritario del negocio actual. whatsapp sólo si tiene la feature soporte_prioritario y el número está cargado.';
+  'SEC-48 (ADR-247): soporte prioritario del negocio actual. whatsapp sólo si tiene la feature soporte_prioritario y el número está cargado.';
 
 revoke all on function public.tenant_priority_support() from public, anon;
 grant execute on function public.tenant_priority_support() to authenticated, service_role;
@@ -275,7 +275,7 @@ end;
 $$;
 
 comment on function public.internal_support_whatsapp_get() is
-  'SEC-48 (ADR-249): número de WhatsApp del soporte prioritario (system_settings support_whatsapp). Staff con internal_scope().';
+  'SEC-48 (ADR-247): número de WhatsApp del soporte prioritario (system_settings support_whatsapp). Staff con internal_scope().';
 
 revoke all on function public.internal_support_whatsapp_get() from public, anon;
 grant execute on function public.internal_support_whatsapp_get() to authenticated, service_role;
@@ -320,7 +320,7 @@ end;
 $$;
 
 comment on function public.internal_support_whatsapp_save(text) is
-  'SEC-48 (ADR-249): guarda el WhatsApp del soporte prioritario (sólo dígitos, 10-15; vacío = sin número). Staff no support. Escribe audit_logs.';
+  'SEC-48 (ADR-247): guarda el WhatsApp del soporte prioritario (sólo dígitos, 10-15; vacío = sin número). Staff no support. Escribe audit_logs.';
 
 revoke all on function public.internal_support_whatsapp_save(text) from public, anon;
 grant execute on function public.internal_support_whatsapp_save(text) to authenticated, service_role;

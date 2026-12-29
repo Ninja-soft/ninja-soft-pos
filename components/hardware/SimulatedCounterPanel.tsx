@@ -128,36 +128,43 @@ export function SimulatedCounterPanel({
   const [withDrawer, setWithDrawer] = useState(false);
   const [, force] = useState(0);
 
-  const q = usePrintQueue(driver, (job) => {
-    force((n) => n + 1);
-    if (job.status === "printed") {
-      log(
-        "printer",
-        "Cola de impresión",
-        "ok",
-        `${job.label}: impreso al intento ${job.attempts}.`,
-      );
-    } else if (job.status === "failed") {
-      log(
-        "printer",
-        "Cola de impresión",
-        "error",
-        `${job.label}: falló ${job.attempts} veces (${job.lastError ?? "sin detalle"}).`,
-      );
-      toast({
-        title: "No se pudo imprimir",
-        description: job.lastError ?? undefined,
-        variant: "error",
-      });
-    } else if (job.status === "pending" && job.lastError) {
-      log(
-        "printer",
-        "Cola de impresión",
-        "warn",
-        `${job.label}: ${job.lastError}. Reintenta solo.`,
-      );
-    }
-  });
+  const q = usePrintQueue(
+    driver,
+    (job) => {
+      force((n) => n + 1);
+      if (job.status === "printed") {
+        log(
+          "printer",
+          "Cola de impresión",
+          "ok",
+          `${job.label}: impreso al intento ${job.attempts}.`,
+        );
+      } else if (job.status === "failed") {
+        log(
+          "printer",
+          "Cola de impresión",
+          "error",
+          `${job.label}: falló ${job.attempts} veces (${job.lastError ?? "sin detalle"}).`,
+        );
+        toast({
+          title: "No se pudo imprimir",
+          description: job.lastError ?? undefined,
+          variant: "error",
+        });
+      } else if (job.status === "pending" && job.lastError) {
+        log(
+          "printer",
+          "Cola de impresión",
+          "warn",
+          `${job.label}: ${job.lastError}. Reintenta solo.`,
+        );
+      }
+    },
+    // HW-03: el Mostrador es la pantalla que se mira; toma el turno de la
+    // cola del equipo mientras está abierto.
+    // Mientras cargan las impresoras todo iría al simulador: se espera.
+    { force: true, accept: () => printers !== undefined },
+  );
   const counts = queueCounts(q.queue);
   const last = printer.printed[0] ?? null;
 

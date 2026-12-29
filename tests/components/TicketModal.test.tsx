@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 const toast = vi.fn();
 let docs: { data: unknown[]; isSuccess: boolean; isError: boolean };
 let profilePaper = "80";
+let printTarget: unknown = null;
 let pollingStopped = false;
 const refresh = vi.fn();
 
@@ -53,7 +54,7 @@ vi.mock("@/modules/sales/hooks", () => ({
 }));
 vi.mock("@/modules/tickets/hooks", () => ({
   usePrintProfiles: () => ({ data: { sale: { paper: profilePaper, copies: 1, auto: false } }, isFetched: true, isLoading: false }),
-  usePrintTarget: () => null,
+  usePrintTarget: () => printTarget,
   useTenantSmtpStatus: () => ({ data: { allowed: false, configured: false } }),
   useTicketBranding: () => ({ data: null }),
 }));
@@ -140,6 +141,7 @@ beforeEach(() => {
   toast.mockReset();
   docs = { data: [], isSuccess: true, isError: false };
   profilePaper = "80";
+  printTarget = null;
   pollingStopped = false;
   refresh.mockReset();
   // Storage en memoria: igual en jsdom y en Node con localStorage propio.
@@ -160,6 +162,32 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe("TicketModal · ESC/POS (HW-03)", () => {
+  const escposTarget = (output: "web" | "escpos") => ({
+    printer: { id: "22222222-2222-2222-2222-222222222222", name: "Térmica", kind: "thermal_80", connection: "network" },
+    reason: "assigned",
+    degraded: false,
+    profile: { paper: "80", copies: 1, auto: false, font: "md", margin: "normal", output, density: null, cut: "partial", openDrawer: true },
+  });
+
+  it("perfil ESC/POS con impresora directa: 1 trabajo en la cola, sin diálogo del navegador", async () => {
+    printTarget = escposTarget("escpos");
+    const { onOpenChange } = setup({ silent: true, autoPrint: true });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(print).not.toHaveBeenCalled();
+    const q = JSON.parse(window.localStorage.getItem("ninja-print-queue") ?? "[]");
+    expect(q).toHaveLength(1);
+    expect(q[0]).toMatchObject({ doc: "sale_ticket", status: "pending", printerId: "22222222-2222-2222-2222-222222222222" });
+  });
+
+  it("perfil web (default): imprime por el navegador como siempre y no encola", async () => {
+    printTarget = escposTarget("web");
+    setup({ silent: true, autoPrint: true });
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    expect(window.localStorage.getItem("ninja-print-queue")).toBeNull();
+  });
 });
 
 describe("TicketModal · auto-imprimir sin ventana (silent)", () => {

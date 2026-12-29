@@ -2,7 +2,8 @@
 // =============================================================================
 // Importaciones XLSX (TX-4 · ADR-078, migraciones 20261104100000/100100):
 // RPCs import_products / customers / stock / price_lists / stores /
-// warranty_plans / return_reasons.
+// warranty_plans / return_reasons, e import_suppliers (PLT-52 · H174,
+// migración 20270207250000: cruce por CUIT, exige compras).
 //   • Rol: dueño y encargado importan; el cajero nunca (forbidden).
 //   • Feature: sin importacion_excel no hay importación; las entidades
 //     gateadas (garantías, listas de precios, varias sucursales) se rechazan.
@@ -138,6 +139,7 @@ describe.skipIf(!enabled)("importaciones XLSX · RPC, rol, feature y dry-run", (
       { tenant_id: ctx.tenantA, addon_key: "garantias", status: "active", source: "granted" },
       { tenant_id: ctx.tenantA, addon_key: "listas_precios", status: "active", source: "granted" },
       { tenant_id: ctx.tenantA, addon_key: "devoluciones", status: "active", source: "granted" },
+      { tenant_id: ctx.tenantA, addon_key: "compras", status: "active", source: "granted" },
       { tenant_id: ctx.tenantB, addon_key: "importacion_excel", status: "active", source: "granted" },
     ]);
     if (addErr) throw addErr;
@@ -181,6 +183,7 @@ describe.skipIf(!enabled)("importaciones XLSX · RPC, rol, feature y dry-run", (
         "categories",
         "brands",
         "customers",
+        "suppliers",
         "warranty_plans",
         "return_reasons",
         "cash_registers",
@@ -360,5 +363,132 @@ describe.skipIf(!enabled)("importaciones XLSX · RPC, rol, feature y dry-run", (
     expect(((await rpc(ctx.owner.client, "import_return_reasons", { p_rows: [reason], p_apply: true })).data as Result).created).toBe(1);
     const skip = await rpc(ctx.owner.client, "import_return_reasons", { p_rows: [reason] });
     expect((skip.data as Result).rows[0]!.action).toBe("skip");
+  });
+  // ── Proveedores (PLT-52) ──────────────────────────────────────────────────
+  const supplier = (row: number, over: Record<string, unknown>) => ({
+    _row: row,
+    name: null,
+    cuit: null,
+    iva_condition: null,
+    email: null,
+    phone: null,
+    address: null,
+    payment_terms_days: null,
+    ...over,
+  });
+  const CUIT = "20123456786";
+  async function suppliersOf(tenant: string) {
+    const { data } = await ctx.admin
+      .from("suppliers")
+      .select("id, name, cuit, iva_condition, email, payment_terms_days")
+      .eq("tenant_id", tenant)
+      .like("name", `%${STAMP}%`);
+    return (data ?? []) as { id: string; name: string; cuit: string | null; iva_condition: string; email: string | null; payment_terms_days: number }[];
+  }
+
+  it("proveedores: sin compras en el plan, import_suppliers falla", async () => {
+    const r = await rpc(ctx.ownerB.client, "import_suppliers", {
+      p_rows: [supplier(2, { name: `Prov B ${STAMP}`, cuit: CUIT })],
+    });
+    expect(r.error?.message).toMatch(/feature_not_in_plan: compras/);
+    expect(await suppliersOf(ctx.tenantB)).toHaveLength(0);
+  });
+
+  it("proveedores: una CUIT inválida da error en su fila y no frena las demás; el dry-run no escribe", async () => {
+    const r = await rpc(ctx.owner.client, "import_suppliers", {
+      p_rows: [
+        supplier(2, { name: `Mal DV ${STAMP}`, cuit: "20123456780" }),
+        supplier(3, { name: `Corta ${STAMP}`, cuit: "2012345" }),
+        supplier(4, { name: `Buena ${STAMP}`, cuit: "20-12345678-6", payment_terms_days: 30 }),
+        supplier(5, { name: `Plazo ${STAMP}`, payment_terms_days: 400 }),
+      ],
+    });
+    expect(r.error).toBeNull();
+    const res = r.data as Result;
+    expect(res.applied).toBe(false);
+    expect(res.rows.find((x) => x.row === 2)).toMatchObject({ action: "error", message: "import_cuit_invalid" });
+    expect(res.rows.find((x) => x.row === 3)).toMatchObject({ action: "error", message: "import_cuit_invalid" });
+    expect(res.rows.find((x) => x.row === 4)).toMatchObject({ action: "create" });
+    expect(res.rows.find((x) => x.row === 5)).toMatchObject({ action: "error", message: "import_terms_invalid" });
+    expect(await suppliersOf(ctx.tenantA)).toHaveLength(0);
+    expect(await importAudits(ctx.tenantA, "suppliers")).toHaveLength(0);
+  });
+
+  it("proveedores: aplicar crea, una CUIT existente actualiza y sin cambios omite", async () => {
+    const first = await rpc(ctx.manager.client, "import_suppliers", {
+      p_rows: [supplier(2, { name: `Distribuidora ${STAMP}`, cuit: "20-12345678-6", iva_condition: "monotributo", payment_terms_days: 30 })],
+      p_apply: true,
+      p_file_name: "proveedores.xlsx",
+    });
+    expect(first.error).toBeNull();
+    expect((first.data as Result).created).toBe(1);
+    let [s] = await suppliersOf(ctx.tenantA);
+    expect(s).toMatchObject({ cuit: CUIT, iva_condition: "monotributo", payment_terms_days: 30 });
+    const audits = await importAudits(ctx.tenantA, "suppliers");
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.after_data).toMatchObject({ file: "proveedores.xlsx", created: 1, source: "xlsx" });
+
+    const upd = await rpc(ctx.owner.client, "import_suppliers", {
+      p_rows: [supplier(2, { name: `Distribuidora Nueva ${STAMP}`, cuit: CUIT, email: "ventas@prov.test" })],
+      p_apply: true,
+    });
+    expect((upd.data as Result).rows[0]).toMatchObject({ action: "update" });
+    const all = await suppliersOf(ctx.tenantA);
+    expect(all).toHaveLength(1);
+    [s] = all;
+    expect(s).toMatchObject({ name: `Distribuidora Nueva ${STAMP}`, email: "ventas@prov.test", iva_condition: "monotributo", payment_terms_days: 30 });
+
+    const same = await rpc(ctx.owner.client, "import_suppliers", {
+      p_rows: [supplier(2, { cuit: CUIT, email: "ventas@prov.test" })],
+      p_apply: true,
+    });
+    expect((same.data as Result).rows[0]).toMatchObject({ action: "skip", message: "unchanged" });
+  });
+
+  it("proveedores: sin CUIT cruza por razón social; el proveedor sin CUIT recibe la del archivo", async () => {
+    const name = `Sin Cuit ${STAMP}`;
+    const { error } = await ctx.owner.client.from("suppliers").insert({ name } as never);
+    expect(error).toBeNull();
+    const byName = await rpc(ctx.owner.client, "import_suppliers", {
+      p_rows: [supplier(2, { name: `  ${name.toUpperCase()} `, phone: "341555" })],
+      p_apply: true,
+    });
+    expect((byName.data as Result).rows[0]).toMatchObject({ action: "update" });
+    const withCuit = await rpc(ctx.owner.client, "import_suppliers", {
+      p_rows: [supplier(2, { name, cuit: "30-71234567-1" })],
+      p_apply: true,
+    });
+    expect((withCuit.data as Result).rows[0]).toMatchObject({ action: "update" });
+    const rows = (await suppliersOf(ctx.tenantA)).filter((x) => x.name === name);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.cuit).toBe("30712345671");
+
+    // Sin CUIT en la fila: también reconoce al proveedor que ya tiene CUIT.
+    const known = await rpc(ctx.owner.client, "import_suppliers", {
+      p_rows: [supplier(2, { name: `Distribuidora Nueva ${STAMP}`, payment_terms_days: 45 })],
+      p_apply: true,
+    });
+    expect((known.data as Result).rows[0]).toMatchObject({ action: "update" });
+    const dist = (await suppliersOf(ctx.tenantA)).filter((x) => x.cuit === CUIT);
+    expect(dist).toHaveLength(1);
+    expect(dist[0]!.payment_terms_days).toBe(45);
+  });
+
+  it("proveedores: negocio ajeno con la misma CUIT crea el suyo y no toca el de A", async () => {
+    const { error } = await ctx.admin
+      .from("subscription_addons")
+      .insert({ tenant_id: ctx.tenantB, addon_key: "compras", status: "active", source: "granted" });
+    expect(error).toBeNull();
+    const r = await rpc(ctx.ownerB.client, "import_suppliers", {
+      p_rows: [supplier(2, { name: `Prov B ${STAMP}`, cuit: CUIT })],
+      p_apply: true,
+    });
+    expect(r.error).toBeNull();
+    expect((r.data as Result).created).toBe(1);
+    const a = (await suppliersOf(ctx.tenantA)).find((x) => x.cuit === CUIT);
+    expect(a!.name).toBe(`Distribuidora Nueva ${STAMP}`);
+    const b = await suppliersOf(ctx.tenantB);
+    expect(b).toHaveLength(1);
+    expect(b[0]).toMatchObject({ cuit: CUIT, name: `Prov B ${STAMP}` });
   });
 });

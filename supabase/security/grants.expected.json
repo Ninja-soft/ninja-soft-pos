@@ -1096,6 +1096,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_suppliers_run(p_tenant uuid, p_rows jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "_import_txt(p_row jsonb, p_key text)"
     },
@@ -6649,6 +6656,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "import_stores(p_rows jsonb, p_apply boolean, p_file_name text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "import_suppliers(p_rows jsonb, p_apply boolean, p_file_name text)"
     },
     {
       "anon": false,

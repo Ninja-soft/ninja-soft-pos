@@ -75,7 +75,9 @@ update arca_platform
 
 const APPROVE = `
 create temp table _inv on commit drop as select platform_doc_enqueue_for_charge((select id from _c)) as id;
-create temp table _cl on commit drop as select platform_doc_claim(50) as r;
+-- Sin platform_doc_claim: su advisory lock lo comparten otras suites que corren
+-- en paralelo (devolvería skipped: running). Se pone en vuelo a mano.
+update platform_documents set status = 'sending', claimed_at = now(), attempts = 1 where id = (select id from _inv);
 select platform_doc_mark_sending((select id from _inv), jsonb_build_object('cbte_nro', 9, 'issue_date', platform_ar_date(now())));
 select platform_doc_apply_result((select id from _inv), jsonb_build_object(
   'outcome', 'approved', 'cae', '75123456789012', 'cae_vto', platform_ar_date(now()) + 10, 'cbte_nro', 9));

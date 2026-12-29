@@ -1,0 +1,12 @@
+{
+  "_source": "OpenAPI Web Checkout API v1.6.0 (docs.globalgetnet.com), GET /payment-intent/{id}; inferido: campos que lee decidePaymentIntent (supabase/functions/_shared/getnet.ts); datos sintéticos, sin datos personales; webhook único del Portal",
+  "description": "Webhook Web Checkout: payment_intent_id como pista.",
+  "kind": "getnet.webhook_intent",
+  "payload": {
+    "payment_intent_id": "pi_8Hc3Lm0Q",
+    "status": "paid"
+  },
+  "expect": {
+    "ref": "pi_8Hc3Lm0Q"
+  }
+}

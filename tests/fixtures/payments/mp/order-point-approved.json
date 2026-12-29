@@ -1,0 +1,36 @@
+{
+  "_source": "inferido: campos que lee resolveOrder (supabase/functions/_shared/mpOrders.ts); datos sintéticos, sin datos personales; forma de GET /v1/orders/{id} (Orders API, ADR-032)",
+  "description": "Order Point (posnet) cobrada con débito, monto con centavos.",
+  "kind": "mp.order",
+  "intent": {
+    "id": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "amount": 2350.5
+  },
+  "payload": {
+    "id": "ORD01JQ4S4KY8HWQ6NA5PXB65B3D3",
+    "type": "point",
+    "external_reference": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "status": "processed",
+    "status_detail": "accredited",
+    "total_amount": "2350.50",
+    "transactions": {
+      "payments": [
+        {
+          "id": "PAY01JQ5T7PNT0DEBITO00000001",
+          "amount": "2350.50",
+          "status": "processed",
+          "status_detail": "accredited",
+          "payment_method": {
+            "id": "debvisa",
+            "type": "debit_card",
+            "installments": 1
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": "approved",
+    "amountCents": 235050
+  }
+}

@@ -18,6 +18,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 ### Added
 
 - **Verificación de "primer cobro" por intent (PAY-10).** Script de sólo lectura `scripts/payments/first-charge-check.ts <intent_id>` (`npx -y tsx …`, con la service role del `.env.local`, nunca en el front) que imprime un checklist ✓/✗: intent `approved` con monto, venta con su `payments.method`, webhook recibido en `webhook_events` o polling, conciliación (Cobros QR o línea de liquidación), auditoría y reintegro si corresponde. Su cliente de Supabase usa un `fetch` que rechaza todo lo que no sea GET/HEAD y no imprime claves ni datos crudos. La lógica del checklist vive en `scripts/payments/firstChargeChecklist.ts` (tests en `tests/unit/firstChargeChecklist.test.ts`). Procedimiento humano por proveedor (medio, monto, qué capturar, cómo devolver) en `docs/payments/primer-cobro.md`. Sin migraciones ni Edges.
+- **Fixtures de contrato por proveedor de pago (PAY-05).** Nueva base `tests/fixtures/payments/<proveedor>/<caso>.json` (36 casos: Mercado Pago orders QR/Point, pagos y avisos topic `order`/`payment`; Mobbex operación, listado y webhook; Payway GET/POST de pagos y webhook; Getnet orden Geopagos APPROVED/PROCESSED/rechazo y Web Checkout), cada uno con `_source` y datos sintéticos. El helper `tests/fixtures/payments/load.ts` los lee y congela. `tests/unit/paymentContracts.test.ts` corre cada fixture por el `parse*`/`decide*` real de `_shared` y compara estado y monto en centavos; además falla si un fixture trae un PAN (13 a 19 dígitos seguidos) o `security_code`. Sólo tests.
 
 ### Fixed
 

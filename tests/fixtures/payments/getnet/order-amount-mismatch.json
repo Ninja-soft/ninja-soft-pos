@@ -1,0 +1,34 @@
+{
+  "_source": "plugin oficial integrar-getnet-con-woo v0.1.5 (status en la raíz); inferido: campos que lee decideIntentUpdate (supabase/functions/_shared/getnet.ts); datos sintéticos, sin datos personales para la forma del monto",
+  "description": "APPROVED por otro monto: se rechaza.",
+  "kind": "getnet.order",
+  "intent": {
+    "id": "3f2e1d0c-9b8a-4c7d-8e6f-5a4b3c2d1e0f",
+    "amount": 12500
+  },
+  "payload": {
+    "status": "APPROVED",
+    "data": {
+      "id": "3f2e1d0c-9b8a-4c7d-8e6f-5a4b3c2d1e0f",
+      "attributes": {
+        "status": "APPROVED",
+        "items": [
+          {
+            "id": "1",
+            "name": "Venta NinjaPos",
+            "unitPrice": {
+              "currency": "032",
+              "amount": "125000"
+            },
+            "quantity": 1
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "status": "rejected",
+    "amountCents": 125000,
+    "reason": "amount_mismatch"
+  }
+}

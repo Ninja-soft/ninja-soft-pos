@@ -1,0 +1,32 @@
+{
+  "_source": "inferido: campos que lee unwrapOperation / pickOperationFromList + decideMobbex (supabase/functions/_shared/mobbex.ts); datos sintéticos, sin datos personales; forma de GET /p/operations/{uid}",
+  "description": "Aprobada por un monto distinto: no se toca el intent.",
+  "kind": "mobbex.operation",
+  "webhookType": "checkout",
+  "intent": {
+    "id": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+    "amount": 12500
+  },
+  "payload": {
+    "result": true,
+    "data": {
+      "transaction": {
+        "payment": {
+          "id": "op_3kQ9z7Wm",
+          "reference": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+          "status": {
+            "code": "200",
+            "text": "x"
+          },
+          "total": 125,
+          "requestedTotal": 125
+        }
+      }
+    }
+  },
+  "expect": {
+    "status": "ignore",
+    "amountCents": 12500,
+    "reason": "amount_mismatch"
+  }
+}

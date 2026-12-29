@@ -1,0 +1,13 @@
+{
+  "_source": "inferido: campos que lee paywayPaymentId (handlePaywayWebhook) (supabase/functions/_shared/payway.ts, paywayWebhookHandler.ts); datos sintéticos, sin datos personales; notificación de Payway",
+  "description": "Notificación (notifications_url ?i=<12 hex>): sólo el payment_id, que se re-verifica.",
+  "kind": "payway.webhook",
+  "query": "i=7c3e9a1b2d4f",
+  "payload": {
+    "payment_id": 98765432,
+    "status": "approved"
+  },
+  "expect": {
+    "ref": "98765432"
+  }
+}

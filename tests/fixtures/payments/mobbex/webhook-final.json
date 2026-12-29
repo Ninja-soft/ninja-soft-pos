@@ -1,0 +1,24 @@
+{
+  "_source": "inferido: campos que lee webhookPaymentId / webhookType (supabase/functions/_shared/mobbex.ts); datos sintéticos, sin datos personales; webhook final de Mobbex",
+  "description": "Webhook final: sólo da el id de operación a re-consultar.",
+  "kind": "mobbex.webhook",
+  "payload": {
+    "type": "checkout",
+    "data": {
+      "payment": {
+        "id": "op_3kQ9z7Wm",
+        "status": {
+          "code": "200"
+        },
+        "total": 12500
+      },
+      "checkout": {
+        "uid": "CHK:abc123"
+      }
+    }
+  },
+  "expect": {
+    "type": "checkout",
+    "ref": "op_3kQ9z7Wm"
+  }
+}

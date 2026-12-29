@@ -1,0 +1,24 @@
+{
+  "_source": "inferido: campos que lee classifyPayResponse (supabase/functions/_shared/payway.ts); datos sintéticos, sin datos personales; respuesta de POST {v2}/payments",
+  "description": "POST /payments aprobado (201).",
+  "kind": "payway.pay_response",
+  "httpStatus": 201,
+  "intent": {
+    "id": "7c3e9a1b-2d4f-4e6a-8b0c-1d2e3f4a5b6c",
+    "amount": 12500
+  },
+  "payload": {
+    "id": 98765432,
+    "site_transaction_id": "7c3e9a1b-2d4f-4e6a-8b0c-1d2e3f4a5b6c",
+    "status": "approved",
+    "amount": 1250000,
+    "currency": "ars",
+    "payment_method_id": 1,
+    "bin": "450799",
+    "installments": 1
+  },
+  "expect": {
+    "status": "approved",
+    "amountCents": 1250000
+  }
+}

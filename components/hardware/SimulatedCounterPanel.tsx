@@ -38,7 +38,13 @@ import {
   SimulatedPrinter,
   type SimulatedFault,
 } from "@/lib/print/simulator";
-import { usePrintQueue } from "@/lib/print/usePrintQueue";
+import { usePrintQueue, usePrinterDriver } from "@/lib/print/usePrintQueue";
+import { PRINT_ROUTE_LABELS } from "@/lib/print/driverSelect";
+import {
+  pairPrinterSerial,
+  webSerialAvailable,
+} from "@/lib/print/webSerialDriver";
+import { usePrinters } from "@/modules/config/hooks";
 import { DrawerSimulatorTransport } from "@/lib/hardware/devices";
 import {
   decodePole,
@@ -51,7 +57,9 @@ import type { useDiagnosticsLog } from "@/lib/hardware/diagnosticsLog";
 // Mostrador simulado (F10 · ADR-101): prueba impresión ESC/POS, cola con
 // reintentos, cajón y visor de 2 líneas SIN equipos. Los simuladores reciben
 // exactamente los bytes que recibiría el equipo real; lo que se ve acá es la
-// interpretación de esos bytes. Nada sale del navegador.
+// interpretación de esos bytes. El ticket de prueba también puede ir a una
+// impresora registrada: la cola elige el driver (puente local, Web Serial o
+// web print) según la impresora (HW-01).
 
 type Log = ReturnType<typeof useDiagnosticsLog>["log"];
 
@@ -105,6 +113,14 @@ export function SimulatedCounterPanel({
 }) {
   const { toast } = useToast();
   const printer = useMemo(() => new SimulatedPrinter(), []);
+  const { data: printers } = usePrinters();
+  const driver = usePrinterDriver(printers, printer);
+  const [target, setTarget] = useState<string>("simulator");
+  const realPrinters = (printers ?? []).filter(
+    (p) => p.active && !p.deleted_at,
+  );
+  const targetPrinter = realPrinters.find((p) => p.id === target) ?? null;
+  const route = driver.routeFor(target);
   const [fault, setFault] = useState<SimulatedFault>("none");
   const [paper, setPaper] = useState<PaperWidth>(80);
   const [cut, setCut] = useState<"partial" | "full" | "none">("partial");
@@ -112,19 +128,19 @@ export function SimulatedCounterPanel({
   const [withDrawer, setWithDrawer] = useState(false);
   const [, force] = useState(0);
 
-  const q = usePrintQueue(printer, (job) => {
+  const q = usePrintQueue(driver, (job) => {
     force((n) => n + 1);
     if (job.status === "printed") {
       log(
         "printer",
-        "Cola de impresión (simulada)",
+        "Cola de impresión",
         "ok",
         `${job.label}: impreso al intento ${job.attempts}.`,
       );
     } else if (job.status === "failed") {
       log(
         "printer",
-        "Cola de impresión (simulada)",
+        "Cola de impresión",
         "error",
         `${job.label}: falló ${job.attempts} veces (${job.lastError ?? "sin detalle"}).`,
       );
@@ -136,7 +152,7 @@ export function SimulatedCounterPanel({
     } else if (job.status === "pending" && job.lastError) {
       log(
         "printer",
-        "Cola de impresión (simulada)",
+        "Cola de impresión",
         "warn",
         `${job.label}: ${job.lastError}. Reintenta solo.`,
       );
@@ -166,10 +182,37 @@ export function SimulatedCounterPanel({
     );
     q.add({
       doc: "test",
-      label: `Prueba ${paper} mm`,
-      printerId: "simulator",
+      label: `Prueba ${paper} mm${targetPrinter ? ` · ${targetPrinter.name}` : ""}`,
+      printerId: targetPrinter ? targetPrinter.id : "simulator",
       payload: toBase64(bytes),
     });
+  }
+
+  const canPairSerial =
+    !!targetPrinter &&
+    (targetPrinter.connection === "usb" ||
+      targetPrinter.connection === "bluetooth") &&
+    webSerialAvailable();
+  async function pairSerial() {
+    if (!targetPrinter) return;
+    try {
+      const m = await pairPrinterSerial(targetPrinter.id);
+      log(
+        "printer",
+        "Emparejar impresora (Web Serial)",
+        "ok",
+        `${targetPrinter.name}: ${m.name}.`,
+      );
+      force((n) => n + 1);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "No se pudo emparejar";
+      log("printer", "Emparejar impresora (Web Serial)", "error", msg);
+      toast({
+        title: "No se pudo emparejar",
+        description: msg,
+        variant: "error",
+      });
+    }
   }
 
   const [drawerResult, setDrawerResult] = useState<string | null>(null);
@@ -233,6 +276,26 @@ export function SimulatedCounterPanel({
               />
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <Select
+                  label="Imprimir en"
+                  value={target}
+                  onChange={setTarget}
+                  options={[
+                    { value: "simulator", label: "Impresora simulada" },
+                    ...realPrinters.map((p) => ({
+                      value: p.id,
+                      label: p.name,
+                    })),
+                  ]}
+                />
+                <p className="mt-1 text-xs text-muted-foreground" role="status">
+                  Sale por: {PRINT_ROUTE_LABELS[route]}
+                  {route === "web" && targetPrinter
+                    ? " (sin puente local ni Web Serial para esta impresora)"
+                    : ""}
+                </p>
+              </div>
               <Select
                 label="Densidad"
                 value={density}
@@ -266,6 +329,11 @@ export function SimulatedCounterPanel({
               <Button size="sm" onClick={testPrint}>
                 <Printer size={14} /> Ticket de prueba
               </Button>
+              {canPairSerial && (
+                <Button size="sm" variant="secondary" onClick={pairSerial}>
+                  <Printer size={14} /> Emparejar USB
+                </Button>
+              )}
               <Button size="sm" variant="secondary" onClick={testDrawer}>
                 <Vault size={14} /> Abrir cajón
               </Button>

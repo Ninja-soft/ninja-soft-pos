@@ -57,6 +57,8 @@ export function columnsFor(paper: PaperWidth): number {
 const ESC = 0x1b;
 const GS = 0x1d;
 const LF = 0x0a;
+const DLE = 0x10;
+const EOT = 0x04;
 
 export const CMD = {
   init: [ESC, 0x40],
@@ -205,6 +207,8 @@ export type EscposEvent =
   | { kind: "cut"; partial: boolean }
   | { kind: "drawer"; pin: 2 | 5; onMs: number; offMs: number }
   | { kind: "density"; raw: number }
+  /** DLE EOT n: pedido de estado en tiempo real (no imprime nada). */
+  | { kind: "status"; n: number }
   | { kind: "unknown"; byte: number };
 
 export interface EscposPreview {
@@ -233,6 +237,11 @@ export function decodeEscpos(bytes: Uint8Array): EscposPreview {
       continue;
     }
     if (c === 0x0d) continue;
+    if (c === DLE && bytes[i + 1] === EOT) {
+      events.push({ kind: "status", n: bytes[i + 2] ?? 0 });
+      i += 2;
+      continue;
+    }
     if (c === ESC) {
       const cmd = bytes[i + 1];
       if (cmd === 0x40) {

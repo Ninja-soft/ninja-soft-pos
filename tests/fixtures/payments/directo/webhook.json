@@ -1,0 +1,11 @@
+{
+  "_source": "docs/payments/directo/IntegracionApiCommerce20.pdf (Directo 2.0: create_order, get_order_status / get_by_notification y webhook { notification_id }); inferido: campos que leen decideIntentUpdate / parseOrderResponse / extractNotificationId (supabase/functions/_shared/directo.ts); datos sintéticos, sin datos personales",
+  "description": "Webhook { notification_id }: sólo la pista a re-consultar con get_by_notification.",
+  "kind": "directo.webhook",
+  "payload": {
+    "notification_id": "ntf-20261229-7731"
+  },
+  "expect": {
+    "ref": "ntf-20261229-7731"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "_source": "doc oficial Nave (developer-portal-doc-mfe-website-mfe.ranty.io, guía \"Nave Dynamic QR Integration\" V1.1 y sección Nave Point); inferido: campos que leen evaluatePayment / paymentRequestOutcome / parseNotification (supabase/functions/_shared/nave.ts); datos sintéticos, sin datos personales",
+  "description": "Nave Point (smart_pos): FAILURE_PROCESSED descarta la intención en la terminal → rechazado.",
+  "kind": "nave.payment_request",
+  "channel": "point",
+  "payload": {
+    "id": "pr-a1b2c3d4-e5f6-4a7b-8c9d",
+    "external_payment_id": "b4c8e2a6-1f3d-4b5e-9a7c-2e4f6a8b0c1d",
+    "status": {
+      "name": "FAILURE_PROCESSED"
+    }
+  },
+  "expect": {
+    "status": "rejected",
+    "ref": null
+  }
+}

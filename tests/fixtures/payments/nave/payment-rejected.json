@@ -1,0 +1,40 @@
+{
+  "_source": "doc oficial Nave (developer-portal-doc-mfe-website-mfe.ranty.io, guía \"Nave Dynamic QR Integration\" V1.1 y sección Nave Point); inferido: campos que leen evaluatePayment / paymentRequestOutcome / parseNotification (supabase/functions/_shared/nave.ts); datos sintéticos, sin datos personales",
+  "description": "Pago REJECTED por el emisor: el intent pasa a rechazado.",
+  "kind": "nave.payment",
+  "intent": {
+    "id": "b4c8e2a6-1f3d-4b5e-9a7c-2e4f6a8b0c1d",
+    "amount": 12500,
+    "paymentRequestId": "pr-a1b2c3d4-e5f6-4a7b-8c9d"
+  },
+  "payload": {
+    "id": "f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5",
+    "external_payment_id": "b4c8e2a6-1f3d-4b5e-9a7c-2e4f6a8b0c1d",
+    "status": {
+      "name": "REJECTED",
+      "reason_code": "insufficient_funds",
+      "reason_name": "Fondos insuficientes"
+    },
+    "payment_request": {
+      "id": "pr-a1b2c3d4-e5f6-4a7b-8c9d"
+    },
+    "payment_method": {
+      "type": "card",
+      "card_type": "DEBIT"
+    },
+    "transactions": [
+      {
+        "transaction_type": "PURCHASE",
+        "amount": {
+          "currency": "ARS",
+          "value": "12500.00"
+        }
+      }
+    ]
+  },
+  "expect": {
+    "status": "rejected",
+    "amountCents": 1250000,
+    "reason": "insufficient_funds"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "_source": "doc oficial Nave (developer-portal-doc-mfe-website-mfe.ranty.io, guía \"Nave Dynamic QR Integration\" V1.1 y sección Nave Point); inferido: campos que leen evaluatePayment / paymentRequestOutcome / parseNotification (supabase/functions/_shared/nave.ts); datos sintéticos, sin datos personales",
+  "description": "Webhook de baja de intención de Nave Point: sólo la pista de la payment_request.",
+  "kind": "nave.notification",
+  "env": "sandbox",
+  "channel": "point",
+  "payload": {
+    "payment_request_id": "pr-a1b2c3d4-e5f6-4a7b-8c9d",
+    "status": "DISABLED",
+    "disabled_reason": "CANCELLED_BY_USER",
+    "external_payment_id": "b4c8e2a6-1f3d-4b5e-9a7c-2e4f6a8b0c1d"
+  },
+  "expect": {
+    "type": "payment_request",
+    "ref": "pr-a1b2c3d4-e5f6-4a7b-8c9d",
+    "url": null
+  }
+}

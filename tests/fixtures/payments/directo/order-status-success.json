@@ -1,0 +1,22 @@
+{
+  "_source": "docs/payments/directo/IntegracionApiCommerce20.pdf (Directo 2.0: create_order, get_order_status / get_by_notification y webhook { notification_id }); inferido: campos que leen decideIntentUpdate / parseOrderResponse / extractNotificationId (supabase/functions/_shared/directo.ts); datos sintéticos, sin datos personales",
+  "description": "get_order_status Success con capital igual al precio: acredita.",
+  "kind": "directo.order_status",
+  "intent": {
+    "id": "e5f6a7b8-c9d0-4e1f-a2b3-c4d5e6f7a8b9",
+    "amount": 98000,
+    "merchantOrderId": "MO-48213"
+  },
+  "payload": {
+    "status": "Success",
+    "merchantOrderId": "MO-48213",
+    "installments": 6,
+    "installmentAmount": 21500.5,
+    "amount": 98000,
+    "creditNumber": "8698"
+  },
+  "expect": {
+    "status": "approved",
+    "amountCents": 9800000
+  }
+}

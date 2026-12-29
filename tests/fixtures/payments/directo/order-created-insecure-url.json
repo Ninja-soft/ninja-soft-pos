@@ -1,0 +1,12 @@
+{
+  "_source": "docs/payments/directo/IntegracionApiCommerce20.pdf (Directo 2.0: create_order, get_order_status / get_by_notification y webhook { notification_id }); inferido: campos que leen decideIntentUpdate / parseOrderResponse / extractNotificationId (supabase/functions/_shared/directo.ts); datos sintéticos, sin datos personales",
+  "description": "create_order con redirectUrl http: la respuesta se descarta.",
+  "kind": "directo.order_created",
+  "payload": {
+    "merchantOrderId": "MO-48213",
+    "redirectUrl": "http://public.qa.directo.com.ar/checkout"
+  },
+  "expect": {
+    "ref": null
+  }
+}

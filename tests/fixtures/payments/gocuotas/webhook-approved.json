@@ -1,0 +1,18 @@
+{
+  "_source": "https://gocuotas-api.stoplight.io/docs/gocuotas (API Redirect V1: GET /api_redirect/v1/orders/{id} y webhook); inferido: campos que leen decideIntentUpdate / extractWebhookHint (supabase/functions/_shared/gocuotas.ts); datos sintéticos, sin datos personales",
+  "description": "Webhook approved: sólo la pista (order_id a re-consultar), nunca el estado.",
+  "kind": "gocuotas.webhook",
+  "payload": {
+    "order_reference_id": "d3e4f5a6-b7c8-4d9e-a0f1-b2c3d4e5f6a7",
+    "status": "approved",
+    "order_id": 4815162,
+    "number_of_installments": 3,
+    "amount_in_cents": 4500000
+  },
+  "expect": {
+    "ref": "4815162",
+    "hint": {
+      "reference": "d3e4f5a6-b7c8-4d9e-a0f1-b2c3d4e5f6a7"
+    }
+  }
+}

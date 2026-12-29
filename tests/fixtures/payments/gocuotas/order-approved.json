@@ -1,0 +1,20 @@
+{
+  "_source": "https://gocuotas-api.stoplight.io/docs/gocuotas (API Redirect V1: GET /api_redirect/v1/orders/{id} y webhook); inferido: campos que leen decideIntentUpdate / extractWebhookHint (supabase/functions/_shared/gocuotas.ts); datos sintéticos, sin datos personales",
+  "description": "Orden re-consultada approved por el monto exacto en centavos: acredita.",
+  "kind": "gocuotas.order",
+  "intent": {
+    "id": "d3e4f5a6-b7c8-4d9e-a0f1-b2c3d4e5f6a7",
+    "amount": 45000
+  },
+  "payload": {
+    "id": 4815162,
+    "order_reference_id": "d3e4f5a6-b7c8-4d9e-a0f1-b2c3d4e5f6a7",
+    "status": "approved",
+    "amount_in_cents": 4500000,
+    "number_of_installments": 3
+  },
+  "expect": {
+    "status": "approved",
+    "amountCents": 4500000
+  }
+}

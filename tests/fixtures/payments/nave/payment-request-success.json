@@ -1,0 +1,34 @@
+{
+  "_source": "doc oficial Nave (developer-portal-doc-mfe-website-mfe.ranty.io, guía \"Nave Dynamic QR Integration\" V1.1 y sección Nave Point); inferido: campos que leen evaluatePayment / paymentRequestOutcome / parseNotification (supabase/functions/_shared/nave.ts); datos sintéticos, sin datos personales",
+  "description": "payment_request SUCCESS_PROCESSED (QR): no acredita sola, obliga a verificar el pago aprobado.",
+  "kind": "nave.payment_request",
+  "channel": "qr",
+  "payload": {
+    "id": "pr-a1b2c3d4-e5f6-4a7b-8c9d",
+    "external_payment_id": "b4c8e2a6-1f3d-4b5e-9a7c-2e4f6a8b0c1d",
+    "status": {
+      "name": "SUCCESS_PROCESSED"
+    },
+    "payment_attempts": {
+      "payments": [
+        {
+          "payment_id": "e1d2c3b4-a5f6-4e7d-8c9b-0a1f2e3d4c5b",
+          "status": {
+            "name": "REJECTED"
+          }
+        },
+        {
+          "payment_id": "f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5",
+          "status": {
+            "name": "APPROVED"
+          }
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": "pending",
+    "reason": "check_payment",
+    "ref": "f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5"
+  }
+}

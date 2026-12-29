@@ -1,6 +1,6 @@
 // @vitest-environment node
 // PAY-05: test de contrato por proveedor (MP, Mobbex, Payway, Getnet) en forma
-// de tabla. Cada fixture de tests/fixtures/payments/<proveedor>/<caso>.json
+// de tabla. PAY-06 suma Nave (QR y Point), GO Cuotas, Directo y Clover. Cada fixture de tests/fixtures/payments/<proveedor>/<caso>.json
 // pasa por el parse*/decide* real de supabase/functions/_shared y se compara
 // con el estado esperado del intent y el monto leído en centavos.
 // Sin red ni base: sólo lógica pura.
@@ -34,6 +34,29 @@ import {
   extractWebhookOrderId,
 } from "@/supabase/functions/_shared/getnet";
 import {
+  type NaveChannel,
+  type NaveEnv,
+  evaluatePayment as evaluateNavePayment,
+  approvedPaymentIdFromRequest,
+  parseNotification as parseNaveNotification,
+  paymentRequestOutcome,
+  resolvePaymentCheckUrl,
+} from "@/supabase/functions/_shared/nave";
+import {
+  decideIntentUpdate as decideGoCuotas,
+  extractWebhookHint as goCuotasWebhookHint,
+} from "@/supabase/functions/_shared/gocuotas";
+import {
+  decideIntentUpdate as decideDirecto,
+  extractNotificationId as directoNotificationId,
+  parseOrderResponse as parseDirectoOrder,
+} from "@/supabase/functions/_shared/directo";
+import {
+  evaluateCloverPayment,
+  payErrorOutcome as cloverPayErrorOutcome,
+  parseCloverWebhook,
+} from "@/supabase/functions/_shared/clover";
+import {
   type Pagos360PaymentRequest,
   decidePagos360,
 } from "@/supabase/functions/_shared/pagos360";
@@ -51,8 +74,15 @@ type Outcome = {
   status: ContractStatus;
   amountCents: number | null;
   reason?: string;
+  /** Id que el flujo re-consulta después (Nave: pago aprobado de la request). */
+  ref?: string | null;
 };
-type Notice = { type?: string | null; ref: string | null };
+type Notice = {
+  type?: string | null;
+  ref: string | null;
+  url?: string | null;
+  hint?: Record<string, string | null>;
+};
 
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
 const pesosToCents = (v: unknown): number | null => {
@@ -172,6 +202,83 @@ const DECIDE: Record<string, (fx: PaymentFixture) => Outcome> = {
       reason: d.reason,
     };
   },
+  // Espejo de applyEvaluation (nave_server.ts): mismatch rechaza desde pending
+  // igual que un rechazo; los estados post-pago ("other") no tocan el intent.
+  "nave.payment": (fx) => {
+    const intent = intentOf(fx);
+    const ev = evaluateNavePayment(fx.payload, {
+      intentId: intent.id,
+      amount: intent.amount,
+      paymentRequestId: intent.paymentRequestId ?? null,
+    });
+    const status: ContractStatus =
+      ev.outcome === "mismatch"
+        ? "rejected"
+        : ev.outcome === "other"
+          ? "ignore"
+          : ev.outcome;
+    return {
+      status,
+      amountCents: pesosToCents(ev.amount),
+      reason:
+        ev.outcome === "mismatch" ? "mismatch" : (ev.reasonCode ?? undefined),
+    };
+  },
+  // Estado de la payment_request (no es el pago): SUCCESS_PROCESSED nunca
+  // acredita por sí sola, obliga a verificar el pago aprobado (ref).
+  "nave.payment_request": (fx) => {
+    const o = paymentRequestOutcome(fx.payload, fx.channel ?? "qr");
+    return {
+      status: o === "check_payment" ? "pending" : o,
+      amountCents: null,
+      reason: o === "check_payment" ? "check_payment" : undefined,
+      ref: approvedPaymentIdFromRequest(fx.payload),
+    };
+  },
+  "gocuotas.order": (fx) => {
+    const intent = intentOf(fx);
+    const d = decideGoCuotas(fx.payload, intent.amount, intent.id);
+    const cents = obj(fx.payload).amount_in_cents;
+    return {
+      status: d.status,
+      amountCents: typeof cents === "number" ? cents : null,
+      reason: d.reason,
+    };
+  },
+  // Directo: Success aprueba aunque el capital difiera del precio (ADR-181);
+  // queda marcado para revisar (reason capital_differs).
+  "directo.order_status": (fx) => {
+    const intent = intentOf(fx);
+    if (!intent.merchantOrderId)
+      throw new Error(`fixture ${fx.kind} sin merchantOrderId`);
+    const d = decideDirecto(fx.payload, {
+      merchantOrderId: intent.merchantOrderId,
+      amount: intent.amount,
+    });
+    return {
+      status: d.status,
+      amountCents: pesosToCents(obj(fx.payload).amount),
+      reason:
+        d.reason ?? (d.credit?.capital_differs ? "capital_differs" : undefined),
+    };
+  },
+  // Espejo de applyEvaluation (clover_server.ts): mismatch → rejected.
+  "clover.payment": (fx) => {
+    const intent = intentOf(fx);
+    const ev = evaluateCloverPayment(fx.payload, {
+      intentId: intent.id,
+      amount: intent.amount,
+    });
+    return {
+      status: ev.outcome === "mismatch" ? "rejected" : ev.outcome,
+      amountCents: ev.amountCents,
+      reason: ev.reason ?? undefined,
+    };
+  },
+  "clover.pay_error": (fx) => {
+    const o = cloverPayErrorOutcome(fx.httpStatus ?? 500, fx.payload);
+    return { status: o.outcome, amountCents: null, reason: o.reason };
+  },
   "getnet.payment_intent": (fx) => {
     const d = decidePaymentIntent(fx.payload, intentOf(fx).amount);
     const amount = obj(obj(fx.payload).payment).amount;
@@ -222,18 +329,51 @@ const NOTICE: Record<string, (fx: PaymentFixture) => Notice> = {
   "getnet.webhook_intent": (fx) => ({
     ref: extractWebhookIntentId(fx.payload),
   }),
+  "nave.notification": (fx) => {
+    const n = parseNaveNotification(fx.payload);
+    if (!n) return { type: null, ref: null, url: null };
+    if (n.kind === "payment_request")
+      return { type: n.kind, ref: n.paymentRequestId, url: null };
+    return {
+      type: n.kind,
+      ref: n.paymentId,
+      url: resolvePaymentCheckUrl(n, fx.env ?? "prod", fx.channel ?? "qr"),
+    };
+  },
+  "gocuotas.webhook": (fx) => {
+    const h = goCuotasWebhookHint(fx.payload);
+    return { ref: h.orderId, hint: { reference: h.reference } };
+  },
+  "directo.order_created": (fx) => ({
+    ref: parseDirectoOrder(fx.payload)?.merchantOrderId ?? null,
+  }),
+  "directo.webhook": (fx) => ({ ref: directoNotificationId(fx.payload) }),
+  "clover.webhook": (fx): Notice => {
+    const w = parseCloverWebhook(fx.payload);
+    if (!w) return { type: null, ref: null };
+    if (w.kind === "verification")
+      return { type: w.kind, ref: null, hint: { code: w.code } };
+    const m = w.merchants[0];
+    return {
+      type: w.kind,
+      ref: m?.paymentIds[0] ?? null,
+      hint: { merchantId: m?.merchantId ?? null },
+    };
+  },
 };
 
 const ALL = loadAllPaymentFixtures();
 const decisions = ALL.filter((f) => f.data.kind in DECIDE);
 const notices = ALL.filter((f) => f.data.kind in NOTICE);
 const label = (f: LoadedFixture) => `${f.provider}/${f.name}`;
+const PAY05_PROVIDERS = ["mp", "mobbex", "payway", "getnet"];
+const PAY06_PROVIDERS = ["nave", "gocuotas", "directo", "clover"];
 
 describe("PAY-05 · fixtures de pagos", () => {
-  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet y Pagos360", () => {
+  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet, Pagos360, Nave, GO Cuotas, Directo y Clover", () => {
     expect(ALL.length).toBeGreaterThanOrEqual(20);
     expect(new Set(ALL.map((f) => f.provider))).toEqual(
-      new Set(["getnet", "mobbex", "mp", "pagos360", "payway"]),
+      new Set([...PAY05_PROVIDERS, "pagos360", ...PAY06_PROVIDERS]),
     );
   });
 
@@ -249,7 +389,7 @@ describe("PAY-05 · fixtures de pagos", () => {
   );
 
   it("por proveedor hay al menos un aprobado y un no aprobado", () => {
-    for (const p of ["mp", "mobbex", "payway", "getnet", "pagos360"]) {
+    for (const p of [...PAY05_PROVIDERS, "pagos360", ...PAY06_PROVIDERS]) {
       const statuses = decisions
         .filter((f) => f.provider === p)
         .map((f) => f.data.expect.status);
@@ -280,8 +420,11 @@ describe("PAY-05 · contrato de decisión (parse*/decide* de _shared)", () => {
       expect(got.amountCents).toBe(fx.expect.amountCents);
     if (fx.expect.reason !== undefined)
       expect(got.reason).toBe(fx.expect.reason);
-    if (fx.expect.status === "approved") {
-      // Un aprobado siempre declara y cumple el monto exacto del intent.
+    if (fx.expect.ref !== undefined) expect(got.ref).toBe(fx.expect.ref);
+    // Un aprobado siempre declara y cumple el monto exacto del intent. Única
+    // excepción: Directo informa el capital del crédito, que puede diferir del
+    // precio (ADR-181); aprueba igual y queda marcado capital_differs.
+    if (fx.expect.status === "approved" && got.reason !== "capital_differs") {
       expect(fx.expect.amountCents).toBe(Math.round(intentOf(fx).amount * 100));
     }
   });
@@ -293,6 +436,91 @@ describe("PAY-05 · contrato de avisos de webhook", () => {
     expect(got.ref).toBe(f.data.expect.ref);
     if (f.data.expect.type !== undefined)
       expect(got.type).toBe(f.data.expect.type);
+    if (f.data.expect.url !== undefined)
+      expect(got.url).toBe(f.data.expect.url);
+    if (f.data.expect.hint !== undefined)
+      expect(got.hint).toEqual(f.data.expect.hint);
+  });
+});
+
+describe("PAY-06 · cobertura por proveedor (Nave, GO Cuotas, Directo, Clover)", () => {
+  it.each(PAY06_PROVIDERS)(
+    "%s tiene aprobado, rechazado, monto distinto, referencia ajena y aviso",
+    (p) => {
+      const mine = decisions.filter((f) => f.provider === p).map((f) => f.data);
+      expect(mine.some((fx) => fx.expect.status === "approved")).toBe(true);
+      // Directo no tiene "rechazado": un crédito no otorgado llega como Cancel.
+      expect(
+        mine.some(
+          (fx) =>
+            fx.expect.status === "rejected" || fx.expect.status === "cancelled",
+        ),
+      ).toBe(true);
+      for (const c of ["amount_mismatch", "foreign_reference"] as const) {
+        const cases = mine.filter((fx) => fx.case === c);
+        expect(cases.length, `${p} ${c}`).toBeGreaterThan(0);
+        // Ningún caso de monto distinto o referencia ajena acredita por el
+        // monto del intent (Directo aprueba marcando capital_differs).
+        for (const fx of cases) {
+          const got = DECIDE[fx.kind]!(fx);
+          expect(
+            got.status !== "approved" || got.reason === "capital_differs",
+            `${p} ${c}`,
+          ).toBe(true);
+        }
+      }
+      expect(notices.some((f) => f.provider === p)).toBe(true);
+    },
+  );
+});
+
+describe("PAY-06 · Nave anti-SSRF (resolvePaymentCheckUrl)", () => {
+  const PAY = "f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5";
+  const path = `/integrations/payments/${PAY}`;
+  const resolve = (
+    url: string,
+    env: NaveEnv = "prod",
+    ch: NaveChannel = "qr",
+  ) =>
+    resolvePaymentCheckUrl({ paymentId: PAY, paymentCheckUrl: url }, env, ch);
+
+  it.each([
+    `https://pagos.example.com${path}`,
+    `https://api.ranty.io.example.com${path}`,
+    `https://api.ranty.io@example.com${path}`,
+    `https://example.com/?u=https://api.ranty.io${path}`,
+    `http://api.ranty.io${path}`,
+    `https://api.ranty.io:8443${path}`,
+    `https://api.ranty.io${path}?redirect=https://example.com`,
+    `https://api-sandbox.ranty.io${path}`,
+    "http://169.254.169.254/latest/meta-data",
+    "no-es-una-url",
+  ])("rechaza %s y consulta la base confiable de Nave", (url) => {
+    const got = resolve(url);
+    expect(got).toBe(`https://api.ranty.io${path}`);
+    expect(new URL(got!).hostname).toBe("api.ranty.io");
+  });
+
+  it("en sandbox sólo acepta hosts de sandbox", () => {
+    expect(resolve(`https://api.ranty.io${path}`, "sandbox", "point")).toBe(
+      `https://e3-api.ranty.io${path}`,
+    );
+    expect(
+      resolve(`https://api-sandbox.ranty.io${path}`, "sandbox", "point"),
+    ).toBe(`https://api-sandbox.ranty.io${path}`);
+  });
+
+  it("un payment_id inseguro no consulta nada", () => {
+    expect(
+      resolvePaymentCheckUrl(
+        {
+          paymentId: "../payments",
+          paymentCheckUrl: `https://api.ranty.io${path}`,
+        },
+        "prod",
+        "qr",
+      ),
+    ).toBeNull();
   });
 });
 

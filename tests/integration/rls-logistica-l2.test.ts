@@ -283,6 +283,22 @@ describe.skipIf(!enabled)("ADR-161 · L2: reparto propio y rol Repartidor (RLS +
     expect(failed.error).toBeNull();
     expect(failed.data).toMatchObject({ stop_status: "no_entregada", open_stops: 0 });
 
+    // LOG-09 (H145): la cola sin señal manda 3 eventos y la segunda
+    // sincronización los repite con el mismo id → siguen siendo 3.
+    const notes = [uuid(), uuid(), uuid()].map((id, i) => ({ id, type: "nota", route_id: ctx.route, stop_id: ctx.stopText, note: `Nota ${i + 1}` }));
+    for (const round of [false, true]) {
+      for (const p of notes) {
+        const r = await rpc(ctx.driver, "delivery_event_record", { p });
+        expect(r.error).toBeNull();
+        expect(r.data).toMatchObject({ ok: true, duplicate: round });
+      }
+    }
+    const { count: noteCount } = await ctx.admin
+      .from("delivery_events" as never)
+      .select("id", { count: "exact", head: true })
+      .in("id", notes.map((n) => n.id));
+    expect(noteCount).toBe(3);
+
     const close = await rpc(ctx.driver, "route_close", { p_route: ctx.route, p_event: null });
     expect(close.error).toBeNull();
     expect((close.data as { summary: Record<string, number> }).summary).toMatchObject({ stops: 2, delivered: 1, failed: 1 });

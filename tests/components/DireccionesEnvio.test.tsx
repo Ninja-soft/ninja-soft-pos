@@ -9,11 +9,12 @@ import type { GeoAddress, GeoSuggestion } from "@/lib/geo/address";
 
 const suggest = vi.fn();
 const normalize = vi.fn();
+const reverse = vi.fn();
 vi.mock("@/modules/geo/api", () => ({
   geoApi: {
     suggest: (...a: unknown[]) => suggest(...a),
     normalize: (...a: unknown[]) => normalize(...a),
-    reverse: vi.fn(),
+    reverse: (...a: unknown[]) => reverse(...a),
   },
 }));
 // El mini mapa (Leaflet del CDN) no corre en jsdom.
@@ -56,6 +57,7 @@ describe("AddressAutocomplete", () => {
     vi.useFakeTimers();
     suggest.mockReset();
     normalize.mockReset();
+    reverse.mockReset();
   });
   afterEach(() => vi.useRealTimers());
 
@@ -98,6 +100,43 @@ describe("AddressAutocomplete", () => {
     fireEvent.change(screen.getByLabelText("Piso"), { target: { value: "3" } });
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ floor: "3", locality: "Pilar" }));
     expect(screen.getByTestId("mapa")).toBeTruthy();
+  });
+
+  // LOG-09 (H144): tipear no le pega a Nominatim (`reverse` es sólo para el
+  // pin del mapa) y Photon (`suggest`) recibe una sola búsqueda por pausa.
+  it("20 teclas: 0 llamadas a reverse (Nominatim) y suggest con debounce", async () => {
+    suggest.mockResolvedValue({ ok: true, suggestions: SUG });
+    render(<Harness onChange={vi.fn()} />);
+    const input = screen.getByRole("combobox");
+    const text = "San Martín 1234 Pila";
+    expect(text).toHaveLength(20);
+    for (let i = 1; i <= text.length; i++) {
+      fireEvent.change(input, { target: { value: text.slice(0, i) } });
+      await act(async () => {
+        vi.advanceTimersByTime(120);
+      });
+    }
+    // Entre tecla y tecla (120 ms < 300 ms) no salió ninguna búsqueda.
+    expect(suggest).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(suggest).toHaveBeenCalledWith(text, null);
+    // Una pausa más larga a mitad de la palabra dispara otra, no una por tecla.
+    for (const ch of "r ") {
+      fireEvent.change(input, { target: { value: (input as HTMLInputElement).value + ch } });
+      await act(async () => {
+        vi.advanceTimersByTime(120);
+      });
+    }
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(suggest).toHaveBeenCalledTimes(2);
+    expect(suggest).toHaveBeenLastCalledWith("San Martín 1234 Pilar", null);
+    expect(reverse).not.toHaveBeenCalled();
+    expect(normalize).not.toHaveBeenCalled();
   });
 
   it("si la búsqueda falla, avisa y deja cargarla a mano", async () => {

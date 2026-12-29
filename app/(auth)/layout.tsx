@@ -16,7 +16,8 @@ import { LAST_BUSINESS_KEY } from "@/lib/auth/rememberedBusiness";
 // pantallas mantiene el formulario de 420px. Celular: una columna limpia con el
 // logo arriba.
 // Sigue el tema del usuario (ninja-dark por defecto, ver ThemeProvider): el
-// fondo es el plano del tema, sin manchas ni degradados.
+// fondo de la columna del formulario es el plano del tema, sin manchas ni
+// degradados (los destellos son sólo del panel de marca, ADR-247).
 const LAST_BUSINESS_SCRIPT = `try{var v=JSON.parse(localStorage.getItem(${JSON.stringify(
   LAST_BUSINESS_KEY,
 )})||"null");var d=document.documentElement;if(location.pathname==="/login"&&v&&typeof v.name==="string"&&v.name.trim()&&typeof v.logoUrl==="string"&&/^(https?:|data:image\\/)/i.test(v.logoUrl)){d.setAttribute("data-last-business","")}else{d.removeAttribute("data-last-business")}}catch(e){}`;

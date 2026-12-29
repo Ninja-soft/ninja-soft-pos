@@ -19,7 +19,8 @@ import s from "./ValuePanel.module.css";
 // una venta de retail cobrada (con fotos de producto y variantes), las ventas
 // del día, la factura de ARCA y un aviso de stock bajo. Capas planas y bordes de
 // 1px: sin degradados, sin sombras, sin glow. Es decorativo (aria-hidden); el
-// mensaje real vive en el titular y el párrafo.
+// mensaje real vive en el titular y el párrafo. Detrás, el fondo lleva una
+// grilla de puntos tenue y destellos de degradado de marca (ADR-247).
 // Fotos: public/images/demo-products (Unsplash, ver LICENSE.txt ahí).
 // En /login, si este dispositivo recuerda el negocio (lib/auth/rememberedBusiness)
 // el collage se reemplaza por el logo del negocio en órbita (BusinessOrbit).
@@ -483,12 +484,20 @@ export function ValuePanel() {
       data-theme="ninja-dark"
       className="relative isolate hidden overflow-hidden border-r border-white/10 bg-ninja-deepViolet text-ninja-softWhite lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:px-10 lg:py-10 xl:px-14 [@media(max-height:780px)]:lg:py-8"
     >
-      {/* Fondo animado de soft.ninja (pedido del dueño). La máscara lo concentra
-          detrás del collage y lo apaga bajo el titular y los textos, para que
-          conserven el contraste. */}
+      {/* Destellos de degradado de marca, muy lentos (ADR-247). */}
+      <div aria-hidden className={s.glows}>
+        <div className={cn(s.glow, s.glowViolet)} />
+        <div className={cn(s.glow, s.glowIndigo)} />
+        <div className={cn(s.glow, s.glowFlame)} />
+      </div>
+      {/* Fondo animado de soft.ninja (pedido del dueño), suavizado: puntos más
+          chicos y tenues. La máscara (s.dots) lo concentra detrás del collage,
+          lo apaga bajo el titular y los textos y lo desvanece hacia los bordes. */}
       <TechBackground
-        dotColor="rgba(247,244,255,0.1)"
-        className="-z-10 [mask-image:linear-gradient(to_bottom,transparent_42%,#000_58%,#000_78%,transparent_94%)]"
+        dotColor="rgba(247,244,255,0.055)"
+        dotRadius={2}
+        intensity={0.6}
+        className={cn("-z-10", s.dots)}
       />
       <Link
         href="/"

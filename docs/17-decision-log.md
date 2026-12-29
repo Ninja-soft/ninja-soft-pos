@@ -8475,3 +8475,21 @@ Función **BASE** (informativa, sin datos del negocio): sin feature key ni gatin
 ### Rollback
 
 Revertir el PR: no hay migración ni cambios de datos.
+
+## ADR-247: Destellos de degradado y puntos más suaves en el panel de marca del login
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por Lucas) · **Migración:** ninguna · **Base:** §8 de `docs/11-ui-brand.md` (sin glow ni degradados decorativos, dirección 2026-10)
+
+### Contexto
+
+Lucas pidió para el panel izquierdo de `/login` (desktop, `components/auth/ValuePanel.tsx`): "hacé más suaves los puntos y ponele destellos de degradados". La regla de marca prohíbe glow y degradados decorativos.
+
+### Decisión
+
+1. **Excepción acotada al fondo del panel de marca de auth** (siempre oscuro, `data-theme="ninja-dark"`). El collage, las tarjetas, el formulario y el resto de la app siguen planos.
+2. **Destellos:** tres manchas `radial-gradient` (fuego `#FF4B22`, violeta `#6D4AFF`, índigo `#4F46E5`, opacidad 0.18–0.26 al centro) detrás de todo, que derivan y respiran entre 28 y 40 s (`ease-in-out`, `alternate`). Sólo animan `transform` y `opacity` (capa propia, sin `filter: blur`, sin canvas nuevo). Con `prefers-reduced-motion` quedan quietas. Con los temas claros (`ninja-light`, `ninja-sand`) bajan al 60% porque el panel queda al lado de un formulario claro.
+3. **Puntos más suaves:** `TechBackground` suma las props `dotRadius` e `intensity` (por defecto, como antes: Tiendita no cambia). En el panel: radio 2 px (antes 3), base `rgba(247,244,255,0.055)` (antes 0.1), onda y destellos del canvas al 60%, y a la banda vertical se le intersecta una máscara radial que los desvanece hacia los bordes.
+
+### Rollback
+
+Revertir el PR: no hay migración ni cambios de datos.

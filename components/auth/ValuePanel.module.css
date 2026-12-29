@@ -1,6 +1,105 @@
 /* Animaciones del panel de marca de auth (components/auth/ValuePanel.tsx).
-   Sin sombras, glow ni degradados: sólo opacidad y transformaciones. Todo se
-   apaga con prefers-reduced-motion (las piezas quedan en su estado final). */
+   Las piezas del collage van sin sombras, glow ni degradados: sólo opacidad y
+   transformaciones. La única excepción son los destellos del fondo (ADR-247).
+   Todo se apaga con prefers-reduced-motion (las piezas quedan en su estado
+   final). */
+
+/* ---- Fondo: grilla de puntos + destellos (ADR-247) ------------------------
+   Grilla (TechBackground): la banda vertical la concentra detrás del collage y
+   la apaga bajo el titular y los textos; la máscara radial la desvanece hacia
+   los bordes. Las dos se intersectan. */
+.dots {
+  -webkit-mask-image:
+    linear-gradient(to bottom, transparent 40%, #000 58%, #000 76%, transparent 94%),
+    radial-gradient(75% 65% at 50% 64%, #000 30%, transparent 78%);
+  mask-image:
+    linear-gradient(to bottom, transparent 40%, #000 58%, #000 76%, transparent 94%),
+    radial-gradient(75% 65% at 50% 64%, #000 30%, transparent 78%);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+/* Destellos: manchas de luz en los colores de marca (fuego y violeta) que
+   derivan y respiran muy lento. El degradado ya es suave por sí mismo (sin
+   filter: blur) y sólo se animan transform y opacity, en su propia capa. */
+.glows {
+  position: absolute;
+  inset: 0;
+  z-index: -20;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.glow {
+  position: absolute;
+  border-radius: 9999px;
+  will-change: transform, opacity;
+  animation: glow-drift var(--dur, 30s) ease-in-out infinite alternate;
+  animation-delay: var(--delay, 0s);
+}
+
+/* Fuego, abajo a la izquierda (detrás del collage). */
+.glowFlame {
+  left: -18%;
+  bottom: -14%;
+  width: 70%;
+  aspect-ratio: 1;
+  background: radial-gradient(closest-side, rgb(255 75 34 / 0.2), rgb(255 75 34 / 0.07) 55%, transparent);
+  --dx: 9%;
+  --dy: -7%;
+  --dur: 34s;
+}
+
+/* Violeta brillante, arriba a la derecha. */
+.glowViolet {
+  right: -22%;
+  top: -16%;
+  width: 78%;
+  aspect-ratio: 1;
+  background: radial-gradient(closest-side, rgb(109 74 255 / 0.26), rgb(109 74 255 / 0.08) 55%, transparent);
+  --dx: -8%;
+  --dy: 8%;
+  --dur: 28s;
+  --delay: -9s;
+}
+
+/* Índigo, al centro a la derecha: une los otros dos. */
+.glowIndigo {
+  right: -10%;
+  top: 38%;
+  width: 56%;
+  aspect-ratio: 1;
+  background: radial-gradient(closest-side, rgb(79 70 229 / 0.18), rgb(79 70 229 / 0.05) 55%, transparent);
+  --dx: -10%;
+  --dy: -6%;
+  --dur: 40s;
+  --delay: -17s;
+}
+
+@keyframes glow-drift {
+  0% {
+    opacity: 0.75;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(var(--dx, 0), var(--dy, 0), 0) scale(1.12);
+  }
+}
+
+/* El panel es siempre oscuro, pero con los temas claros queda al lado de un
+   formulario claro: destellos más tenues para que no pesen. */
+:global(html[data-theme="ninja-light"]) .glows,
+:global(html[data-theme="ninja-sand"]) .glows {
+  opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glow {
+    animation: none;
+    opacity: 0.85;
+  }
+}
 
 /* Escenario del collage: tamaño de diseño fijo, escalado por JS para entrar
    en el alto/ancho disponible sin cortarse. */

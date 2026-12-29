@@ -9275,3 +9275,74 @@ Al conectar una cuenta, el worker empuja stock y precio de todo lo vinculado. Si
 Redeploy de `ml_worker` anterior; `drop function ml_account_set_writes(uuid, boolean), ml_writes_preview(uuid), ml_account_writes_enabled(uuid);` y `alter table ml_accounts drop column writes_enabled;`.
 
 ---
+
+## ADR-254: Nota de crédito financiera: importe o % de la factura, sin stock (PLT-53 · H168)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207270000_plt53_nc_financiera.sql` · **Edge:** `arca_wsfe` (redeploy: `_shared/arca/worker.ts` y `wsfe.ts`) · **Base:** ADR-072 (cola fiscal), ADR-138 (capacidades), ADR-158 (asientos), H160 (cobros), PLT-54 (validación humana en homologación)
+
+### Contexto
+
+Hasta acá la única NC era la de una devolución (mueve stock) o la de una anulación (total). Faltaba la bonificación, el descuento por pronto pago o el ajuste de precio posterior: una NC por importe libre o por un % de la factura, que no toca stock y acredita en la cuenta corriente.
+
+### Decisión
+
+1. **Tabla `financial_credit_notes`** (negocio, cliente, venta opcional, sucursal, importe, %, motivo, desglose prorrateado `tax_lines`, letra, factura asociada, comprobante, movimiento de cuenta, clave de idempotencia, supervisor, autor). RLS por negocio y por la venta (como `fiscal_documents`), `internal_scope()`; sólo lectura por el Data API, se escribe sólo por la RPC.
+2. **RPC `financial_credit_note_create(p_customer, p_sale?, p_amount?, p_pct?, p_reason, p_idempotency_key?, p_store?)`**, SECURITY DEFINER. Orden: miembro que no sea solo lectura → plan `cuenta_corriente` (el crédito siempre va a la cuenta; sin feature nueva de plan) → personal operativo → cliente del negocio (bloqueado `for update`) → venta completada del cliente en una sucursal del usuario → **capacidad nueva `sales.credit_note`** en esa sucursal (`has_capability_at`; Dueño y Encargado, no el Cajero por defecto) → reintento idempotente (misma clave → la misma nota; otro cliente o venta → `idempotency_conflict`) → validaciones → **PIN opcional** (`require_supervisor('credit_note', importe)`, apagado por defecto).
+3. **Importe:** uno solo de `p_amount` o `p_pct`; el % es sobre el total de la factura y redondea a centavos. **Tope:** total de la venta − devoluciones − NC financieras previas (`amount_exceeds_balance`). Sin factura no hay % ni tope, pero sólo para un cliente con cuenta corriente (movimientos o límite de crédito > 0: `customer_without_account`).
+4. **IVA prorrateado** (`_fcn_tax_lines`, espejo en `lib/sales/financialCreditNote.ts`): con factura, las bases de IVA, los importes de cada línea (IVA, internos, percepciones) y lo que el desglose no explica (exento / no gravado) se reparten por resto mayor en centavos; el resto va a la base de la primera línea de IVA. Siempre cierra al centavo. Sin factura (o sin desglose): la alícuota general del negocio (`default_rate_code`); letra C sin IVA.
+5. **Cuenta corriente:** un `adjust_credit` por −importe con `sale_id` y `financial_credit_id`, imputado primero a los cargos abiertos de esa venta y el resto con `account_reconcile`.
+6. **Comprobante:** con factura, como una devolución (`arca_enqueue_financial_credit`): letra, punto de venta, ambiente y receptor de la factura, `assoc_document_id`, espera a que la factura esté aprobada y sale con `CbtesAsoc`; si la venta no tiene factura, no hay comprobante. Sin factura y con ARCA activo: letra de la matriz (`cbte_letter_infer`), receptor de la ficha, punto de venta de la caja abierta del usuario o de la sucursal, `_arca_blocker` decide pendiente o requiere acción, y sale con **`PeriodoAsoc`** (del primer día del mes del comprobante a su fecha). `fiscal_documents.sale_id` deja de ser obligatorio sólo para `origin = 'financial_credit'`; la clave de idempotencia fiscal suma la nota.
+7. **Foto del worker** (`arca_snapshot`): total, fecha y desglose de la nota; `credited_total` cuenta también las NC financieras (la NC de anulación posterior acredita sólo lo que queda). **Libro IVA:** la NC sin venta entra con el importe y el desglose de la nota.
+8. **Asiento** (`acc_sync_cc_movement`, por el trigger diferido de la cuenta): Devoluciones de ventas (neto) + IVA débito fiscal por alícuota + internos + percepciones, contra Deudores por el total.
+9. **Auditoría:** `financial_credit_note_created` (entity `financial_credit_notes`) con cliente, venta, importe, %, letra, movimiento, comprobante y supervisor.
+11. **Coherencia con devoluciones y anulación** (revisión): una venta con NC financiera **no se anula** (`sale_has_credit_notes`, trigger en `sales`): la anulación revierte el cargo entero y dejaría el crédito de la nota como saldo a favor. Una devolución bloquea la venta (serializa con las notas) y, si hay notas, no puede pasar lo que queda de la factura (`return_exceeds_credit_balance`, trigger en `sale_returns`); sin notas no cambia nada. Orden de bloqueo de la RPC: venta → cliente (como `void_sale` y `return_sale_v2`). La RPC respeta `assert_account_active`.
+10. **UI:** "Nota de crédito por importe" en el detalle de la venta (venta completada con cliente) y en la ficha de cuenta corriente (sin factura), sólo con la capacidad; modal con importe o %, motivo, clave de idempotencia por apertura y PIN por `withSupervisor`.
+
+**Alternativas descartadas.** (a) Reutilizar `sale_returns` con líneas en cero: mezcla stock y reintegros con un crédito puramente financiero. (b) Feature de plan nueva: el crédito depende de la cuenta corriente, que ya está gateada. (c) Concepto 2/3 con fechas de servicio para la NC sin factura: `PeriodoAsoc` es lo que pide ARCA para una NC sin comprobante asociado.
+
+### Riesgos y seguimiento
+
+- **A validar en homologación (PLT-54):** `PeriodoAsoc` de la NC sin factura y el concepto (1) que se informa.
+- Si la factura asociada termina `rechazada` o `cancelada`, la NC queda pendiente en la cola (espera la factura aprobada): se cancela a mano. `arca_document_retry` no recalcula receptor ni punto de venta de una NC sin factura. Las pantallas de devolución y anulación muestran los códigos nuevos sin traducción propia.
+- La notificación del PIN muestra la acción como texto crudo `credit_note` si `_pin_notify` no tiene etiqueta.
+- La fecha de la NC es la de la nota, no la de la factura.
+
+### Rollback
+
+Sin datos: `drop function financial_credit_note_create(...)`, `arca_enqueue_financial_credit`, `_fcn_tax_lines`, `_fcn_result`; volver a aplicar las definiciones anteriores de `arca_snapshot`, `acc_sync_cc_movement`, `libro_iva_data` y `security_default_policy`. Con notas emitidas no se borra nada: se apaga la capacidad en los roles.
+
+---
+
+## ADR-255: Capa genérica de conectores de ecommerce: cuentas, vínculos, cola y `ChannelConnector` (PLT-56)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207290000_plt56_channels_core.sql` · **Edge:** `channel_worker` (nueva), `ml_worker` (sin cambio de comportamiento) · **Base:** ADR-104 (integración ML), ADR-102 (canales de delivery), ADR-253 (sólo lectura), roadmap H170 P1
+
+### Contexto
+
+Cada canal tenía su propio esquema (`ml_*`, `delivery_channel_*`). Antes de sumar Tienda Nube (PLT-57) hace falta una capa común para no copiar por tercera vez cuentas, tokens, vínculos y cola. PLT-55 dejó la regla "una cuenta nueva arranca en sólo lectura" sólo para ML.
+
+### Decisión
+
+1. **Tablas** (`tenant_id`, RLS, baja lógica `deleted_at`, UUID): `channel_accounts` (provider, cuenta externa única por provider mientras esté vigente, estado, `writes_enabled` **default false**, `stock_sync` / `price_sync`, `store_id` / `warehouse_id` del stock que se publica, `price_list_id`), `channel_tokens` (deny-all: ni policies ni grants; los valores llegan sellados con secretBox, ADR-206), `channel_product_links` (producto/variante POS ↔ producto/variante externo) y `channel_jobs` (cola con lease `locked_until` de 3 min, `attempts` / `max_attempts`, dead letter = `status 'dead'`, coalescing con índice único parcial `dedupe_key where status = 'pending'`). Lectura del negocio activo (`tenant_id = current_tenant_id()`, sin `is_internal()`); la cola sólo dueño o encargado; nadie escribe por REST. Triggers de scope: sucursal, depósito, lista, producto y variante tienen que ser del negocio de la cuenta.
+2. **Sólo lectura como propiedad de la capa**: `writeGate(kind, writeKinds, isEnabled)` (`_shared/channels/writeGate.ts`) corta los trabajos que escriben (`stock_push`, `price_push`) si `channel_account_writes_enabled` no devuelve `true` estricto (cuenta inexistente, dada de baja, no activa o en sólo lectura); terminan `done` con `writes_disabled` sin llamar al canal. El worker de ML usa el mismo helper con su conjunto (`stock_push`, `price_push`, `item_status`) y `ml_account_writes_enabled`: mismo orden de evaluación y mismo resultado que PLT-55 (`tests/unit/plt56MlRegresion.test.ts` corre igual contra el worker anterior).
+3. **`ChannelConnector`** (`_shared/channels/types.ts`): `pushStock`, `pushPrice` (valores absolutos calculados al enviar por `channel_link_snapshot`), `fetchOrders`, `ackOrder`; errores como `ChannelApiError`. El conector no toca la base. Registro por provider en `_shared/channels/registry.ts` (vacío hasta PLT-57).
+4. **Worker genérico** puro (`_shared/channels/worker.ts`) y Edge `channel_worker` (cron, `verifyCronSecret`): `channel_jobs_claim` primero cancela lo de cuentas dadas de baja, desconectadas o sin la feature del provider; `channel_job_finish` con el mismo mapeo que `ml_worker` (429 espera sin gastar intento; 5xx backoff 30 s…6 h; credenciales/validación espera de 6 h; al agotar intentos, `dead`). `orders_fetch` ingresa con `ingestOrder` (lo aporta cada provider) y encola un `order_ack` por orden; sin `ingestOrder` queda en error (nunca se dan por leídas). Provider sin conector = error con espera larga.
+5. **Encolado**: triggers en `stock_movements`, `warehouse_stock`, `products.price`, `product_variants.price_override`, `price_list_items` (sólo las cuentas con esa lista) y el alta o reactivación del vínculo; un trabajo por vínculo (`<kind>:<link_id>`), con salida rápida si el producto no tiene vínculos y `exception when others → warning` (nunca frenan al POS).
+6. **Gating**: la feature de cada provider se llama igual que el provider (`tiendanube`, PLT-57, con su checklist). Sin la feature no hay alta (`channel_account_upsert`, service_role), no se habilita la escritura (`channel_account_set_writes`, sólo el dueño, auditado `channel_writes_enabled` / `channel_writes_disabled`, reencola lo vinculado) y el worker cancela. Esta tarjeta no crea features: es infraestructura sin función visible.
+
+**Alternativas descartadas.** (a) Migrar ML a `channel_*` ya: la tarjeta lo deja afuera y ML tiene una cola con tipos propios (facturas, preguntas, reclamos); se hace en una tarjeta aparte con doble escritura. (b) Cortar `order_ack` en sólo lectura: no pisa el catálogo (mismo criterio que ADR-253 con preguntas y facturas); un conector puede hacerlo no-op.
+
+### Riesgos y seguimiento
+
+- Sin cron todavía: PLT-57 suma el job de pg_cron (`where channel_any_due()`, URL desde `internal_cron`, OPS-61) junto con el primer conector.
+- Los triggers suman un `exists` sobre `channel_product_links(product_id)` por movimiento de stock y cambio de precio (índice parcial); con 0 vínculos el costo es mínimo.
+- Migrar ML a la capa (cuentas, vínculos y cola) queda como paso posterior; mientras tanto ML y la capa comparten sólo el `writeGate`.
+- La RLS de `channel_jobs` usa `is_tenant_manager()` como `ml_sync_jobs`.
+- Revisión independiente, corregido en el PR: una orden que no entra corta la página y el `orders_fetch` se reintenta (no se pierde ni avanza el cursor); la paginación usa su propia clave (`orders_fetch:<cuenta>:page`); un trabajo `running` vencido que agotó los intentos va a `dead`; `channel_job_finish` sólo cierra lo que está `running`; la reconexión (`channel_account_upsert`) reencola stock y precio de lo vinculado.
+- Deuda conocida (igual que ML): no hay triggers sobre reservas de stock (`stock_reservations*`) ni sobre la configuración de precios o la cotización; esos cambios se publican en el próximo movimiento o con un barrido periódico (PLT-57/PLT-59). Un 429 permanente no gasta intentos (como `ml_job_finish`). `channel_job_finish` no lleva token de intento: un worker con el lease vencido podría cerrar el trabajo que tomó otro (la Edge corre de a una por cron y el presupuesto, 45 s, es menor que el lease, 3 min). `settings` de la cuenta lo lee todo el negocio: nunca guardar secretos ahí.
+
+### Rollback
+
+Redeploy de `ml_worker` anterior (opcional: el comportamiento es el mismo); `drop table channel_jobs, channel_product_links, channel_tokens, channel_accounts cascade;` y las funciones `channel_*`, `_channel_*`, `trg_channel_*` (los triggers caen con las tablas o con `drop function ... cascade`).
+
+---

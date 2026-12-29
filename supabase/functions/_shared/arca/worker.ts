@@ -44,8 +44,9 @@ import type { ArcaEnv } from "./config.ts";
 export interface SnapshotDoc {
   id: string;
   tenant_id: string;
-  sale_id: string;
-  origin: "sale" | "return" | "void";
+  /** PLT-53: null en una NC financiera sin factura asociada. */
+  sale_id: string | null;
+  origin: "sale" | "return" | "void" | "financial_credit";
   environment: ArcaEnv;
   cbte_letter: string | null;
   cbte_tipo: number | null;
@@ -76,7 +77,9 @@ export interface Receptor {
 export interface Snapshot {
   document: SnapshotDoc;
   sale: {
-    id: string;
+    /** PLT-53: null en una NC financiera sin factura asociada. */
+    id: string | null;
+    /** En una NC financiera, la fecha de la nota (no la de la factura). */
     created_at: string;
     /** FIS-001: momento real de la venta offline (created_at = sincronización). */
     offline_sold_at?: string | null;
@@ -131,6 +134,11 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
   let b = full;
   if (doc.origin === "return") {
     b = scaleBreakdown(full, Number(s.return_total ?? doc.imp_total ?? 0));
+  } else if (doc.origin === "financial_credit") {
+    // PLT-53: la foto ya trae el importe de la NC como total y su desglose
+    // prorrateado (financial_credit_notes.tax_lines); el escalado no cambia
+    // nada salvo que el desglose no cierre.
+    b = scaleBreakdown(full, Number(doc.imp_total ?? s.sale.total));
   } else if (doc.origin === "void") {
     const left = Math.round((Number(s.sale.total) - Number(s.credited_total ?? 0)) * 100) / 100;
     if (left <= 0) return { ok: false, code: "nada_para_acreditar" };
@@ -218,7 +226,16 @@ export function detalleFor(s: Snapshot, p: Plan, nro: number, fch: string, cuitE
           CbteFch: isoToYmd(s.assoc.cbte_fch),
         }]
       : undefined,
+    // PLT-53: una NC financiera sin factura asociada informa el período (del
+    // primer día del mes del comprobante a su fecha). A validar en
+    // homologación (PLT-54).
+    PeriodoAsoc: !s.assoc && s.document.origin === "financial_credit" ? periodoAsocFor(fch) : undefined,
   };
+}
+
+/** Período de una NC sin comprobante asociado: el mes del comprobante hasta su fecha. */
+export function periodoAsocFor(fch: string): { FchDesde: string; FchHasta: string } {
+  return { FchDesde: `${fch.slice(0, 6)}01`, FchHasta: fch };
 }
 
 // ---------------------------------------------------------------------------

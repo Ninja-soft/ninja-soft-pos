@@ -565,6 +565,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_channel_available_qty(p_acc channel_accounts, p_product uuid, p_variant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_channel_bill(p_id uuid, p_cash_shift_id uuid)"
     },
     {
@@ -600,7 +607,21 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_channel_enqueue(p_account uuid, p_kind text, p_dedupe text, p_ref text, p_payload jsonb, p_delay_seconds integer, p_user uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_channel_enqueue(p_order uuid, p_action text, p_payload jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_channel_enqueue_link_pushes(p_tenant uuid, p_product uuid, p_variant uuid, p_kind text, p_price_list uuid)"
     },
     {
       "anon": false,
@@ -636,6 +657,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_channel_order_new(p_connection uuid, o jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_channel_price_for(p_acc channel_accounts, p_product uuid, p_variant uuid)"
     },
     {
       "anon": false,
@@ -902,6 +930,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_expedition_settings(p_tenant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_fcn_result(p_note uuid, p_duplicate boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_fcn_tax_lines(p_tenant uuid, p_sale uuid, p_amount numeric, p_letter text)"
     },
     {
       "anon": true,
@@ -4576,6 +4618,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "arca_enqueue_financial_credit(p_note uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "arca_enqueue_return(p_return_id uuid)"
     },
     {
@@ -5396,6 +5445,76 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "cbu_is_valid(p text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_account_set_writes(p_account uuid, p_enabled boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_account_upsert(p_tenant uuid, p_user uuid, p_provider text, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_account_writes_enabled(p_account uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_any_due()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_job_finish(p_id uuid, p_status text, p_error text, p_result jsonb, p_retry_ms integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_jobs_claim(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_link_pushed(p_link uuid, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_link_snapshot(p_link uuid, p_kind text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_token_get(p_account uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "channel_token_save(p_account uuid, p_access text, p_refresh text, p_scope text, p_expires timestamp with time zone)"
     },
     {
       "anon": false,
@@ -6285,6 +6404,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "finalize_catalog_purchase(p_intent_id uuid, p_payment_id text, p_price numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "financial_credit_note_create(p_customer uuid, p_sale uuid, p_amount numeric, p_pct numeric, p_reason text, p_idempotency_key text, p_store uuid)"
     },
     {
       "anon": false,
@@ -13599,6 +13725,48 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_channel_accounts_scope()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_link_push()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_links_scope()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_price_change()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_stock_change()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_channel_tokens_scope()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_commercial_maker_checker()"
     },
     {
@@ -14144,6 +14312,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sale_returns_credit_cap()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_sale_returns_supervisor()"
     },
@@ -14160,6 +14335,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_sales_account_void()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_block_void_with_credit_notes()"
     },
     {
       "anon": false,
@@ -15430,6 +15612,42 @@
     },
     {
       "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_accounts",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_jobs",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_product_links",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "channel_tokens",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -15964,6 +16182,15 @@
       "kind": "r",
       "name": "features",
       "policies": 3,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "financial_credit_notes",
+      "policies": 1,
       "rls": true
     },
     {

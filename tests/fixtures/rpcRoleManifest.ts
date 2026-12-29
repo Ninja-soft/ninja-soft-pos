@@ -56,6 +56,8 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "account_accrue_interest(p_as_of date)": { min: "manager" },
   "account_add_collection_item(p_customer_id uuid, p_type text, p_body text, p_promise_date date, p_promise_amount numeric, p_due_at timestamp with time zone, p_assignee uuid, p_channel text)": { min: "cashier" },
   "account_adjust(p_customer_id uuid, p_kind text, p_amount numeric, p_reason text, p_due_date date)": { min: "manager" },
+  // PLT-53: capacidad sales.credit_note (cajero sin ella por defecto; el manager sí).
+  "financial_credit_note_create(p_customer uuid, p_sale uuid, p_amount numeric, p_pct numeric, p_reason text, p_idempotency_key text, p_store uuid)": { min: "manager" },
   "account_authorize_override(p_customer_id uuid, p_supervisor_id uuid, p_pin text, p_amount numeric, p_reason text)": { min: "manager", viewer: "datos", note: "Con IDs de relleno contesta supervisor_not_found antes del guard de rol; falta probarla con una entidad real." },
   "account_clear_supervisor_pin(p_user_id uuid)": { min: "owner" },
   "account_collect(p_customer_id uuid, p_amount numeric, p_method text, p_allocations jsonb, p_idempotency_key text, p_note text, p_transfer_account uuid)": { min: "cashier" },
@@ -116,6 +118,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "cash_shift_save_count(p_shift_id uuid, p_count jsonb)": { min: "manager", viewer: "datos", note: "Con IDs de relleno contesta shift_not_open antes del guard de rol; falta probarla con una entidad real." },
   "cash_z_confirm(p_id uuid, p_note text)": { min: "owner", viewer: "datos", note: "Con IDs de relleno contesta z_not_found antes del guard de rol; falta probarla con una entidad real." },
   "cash_z_review(p_id uuid, p_kind text, p_reason text)": { min: "manager" },
+  "channel_account_set_writes(p_account uuid, p_enabled boolean)": { min: "owner", note: "PLT-56: sólo el dueño habilita la escritura de una cuenta de canal (rls-channels.test.ts)." },
   "catalog_recount_products(p_catalog_id uuid)": { min: "internal" },
   "catalog_recount_step(p_catalog_id uuid, p_restart boolean, p_limit integer)": { min: "cashier" },
   "cheque_register(p jsonb)": { min: "cashier" },

@@ -50,6 +50,12 @@ export interface CbteAsoc {
   CbteFch?: string | null;
 }
 
+/** Período de los comprobantes asociados (NC/ND sin CbtesAsoc, PLT-53). */
+export interface PeriodoAsoc {
+  FchDesde: string; // AAAAMMDD
+  FchHasta: string; // AAAAMMDD
+}
+
 export interface CbteDetalle extends Breakdown {
   Concepto: number;
   DocTipo: number;
@@ -64,6 +70,8 @@ export interface CbteDetalle extends Breakdown {
   MonCotiz: number;
   CondicionIVAReceptorId?: number | null;
   CbtesAsoc?: CbteAsoc[];
+  /** PLT-53: NC financiera sin factura asociada (ARCA pide CbtesAsoc o PeriodoAsoc). */
+  PeriodoAsoc?: PeriodoAsoc;
   /** Sólo CAEA (FECAEARegInformativo). */
   CAEA?: string;
   CbteFchHsGen?: string;
@@ -112,6 +120,13 @@ function asocXml(a: CbteAsoc[] | undefined): string {
   );
 }
 
+// En el WSDL de FEDetRequest, PeriodoAsoc va después de Iva (y de Opcionales y
+// Compradores, que no se mandan) y antes de los campos propios del CAEA.
+function periodoXml(p: PeriodoAsoc | undefined): string {
+  if (!p) return "";
+  return `<ar:PeriodoAsoc><ar:FchDesde>${escapeXml(p.FchDesde)}</ar:FchDesde><ar:FchHasta>${escapeXml(p.FchHasta)}</ar:FchHasta></ar:PeriodoAsoc>`;
+}
+
 /** Cuerpo de FECAEDetRequest / FECAEADetRequest en el orden del WSDL. */
 export function detalleXml(d: CbteDetalle, tag = "FECAEDetRequest"): string {
   const serv = d.Concepto === 2 || d.Concepto === 3;
@@ -140,6 +155,7 @@ export function detalleXml(d: CbteDetalle, tag = "FECAEDetRequest"): string {
     asocXml(d.CbtesAsoc) +
     tributosXml(d.Tributos) +
     ivaXml(d.Iva) +
+    periodoXml(d.PeriodoAsoc) +
     (d.CAEA ? `<ar:CAEA>${escapeXml(d.CAEA)}</ar:CAEA>` : "") +
     (d.CbteFchHsGen ? `<ar:CbteFchHsGen>${escapeXml(d.CbteFchHsGen)}</ar:CbteFchHsGen>` : "") +
     `</ar:${tag}>`

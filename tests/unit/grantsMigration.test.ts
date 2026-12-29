@@ -82,6 +82,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270207300000_plt61_equivalencia_bulto.sql",
     sql: "revoke all on table public.price_list_sale_unit_prices from anon, authenticated;\ngrant select on table public.price_list_sale_unit_prices to authenticated;",
   },
+  // PLT-53 (ADR-254): notas de crédito financieras; el negocio sólo lee (las escribe la RPC).
+  financial_credit_notes: {
+    migration: "20270207270000_plt53_nc_financiera.sql",
+    sql: "revoke all on financial_credit_notes from anon, authenticated;\ngrant select on financial_credit_notes to authenticated;",
+  },
   // PAY-21 (ADR-067, adenda 2): devoluciones por la API de Payway; el negocio sólo lee.
   payway_refunds: {
     migration: "20270207210000_pay21_devolucion_payway.sql",
@@ -143,6 +148,23 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
   platform_documents: {
     migration: "20270207160000_fis048_platform_documents.sql",
     sql: "grant select on table public.platform_documents to authenticated;",
+  },
+  // PLT-56 (ADR-255): capa de conectores de ecommerce; el negocio lee por RLS, escribe service_role; tokens deny-all.
+  channel_accounts: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_product_links: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_jobs: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_tokens: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "revoke all on channel_tokens from public, anon, authenticated;",
   },
   platform_document_lines: {
     migration: "20270207160000_fis048_platform_documents.sql",

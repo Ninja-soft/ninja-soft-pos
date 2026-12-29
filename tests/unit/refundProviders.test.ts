@@ -37,8 +37,9 @@ const provOpts = (payments: RefundablePayment[], over: Partial<ProviderRefundOpt
 });
 
 describe("registro de medios", () => {
-  it("tiene los cuatro medios con su Edge, si devuelven una parte y su plazo", () => {
-    expect(Object.keys(REFUND_PROVIDERS).sort()).toEqual(["dlocalgo", "mercadopago", "talo", "ualabis"]);
+  it("tiene los cinco medios con su Edge, si devuelven una parte y su plazo", () => {
+    expect(Object.keys(REFUND_PROVIDERS).sort()).toEqual(["dlocalgo", "mercadopago", "payway", "talo", "ualabis"]);
+    expect(REFUND_PROVIDERS.payway).toMatchObject({ edge: "payway", partial: true }); // PAY-21
     expect(REFUND_PROVIDERS.mercadopago).toMatchObject({ edge: "mp_refund", partial: true, windowDays: 180 });
     expect(REFUND_PROVIDERS.talo).toMatchObject({ edge: "talo", partial: true });
     expect(REFUND_PROVIDERS.ualabis).toMatchObject({ edge: "ualabis", partial: false });
@@ -48,7 +49,8 @@ describe("registro de medios", () => {
   it("resuelve el medio por el provider_key del intent", () => {
     expect(refundProviderFor("mercadopago_point")?.key).toBe("mercadopago");
     expect(refundProviderFor("ualabis")?.key).toBe("ualabis");
-    expect(refundProviderFor("payway")).toBeNull();
+    expect(refundProviderFor("payway")?.key).toBe("payway"); // PAY-21
+    expect(refundProviderFor("getnet")).toBeNull();
     expect(refundProviderFor(null)).toBeNull();
   });
 

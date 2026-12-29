@@ -25,6 +25,7 @@ import {
 import {
   classifyPayResponse,
   decidePaymentStatus,
+  parseRefund as paywayRefundResponse,
   paywayPaymentId,
   toCents,
 } from "@/supabase/functions/_shared/payway";
@@ -467,6 +468,11 @@ const REFUND: Record<string, (fx: PaymentFixture) => Refund> = {
     const r = dlocalRefundResponse(fx.httpStatus ?? 200, fx.payload);
     return { refund: r.state, code: r.code, ref: r.ref };
   },
+  // PAY-21: POST {v2}/payments/{id}/refunds (monto pedido en centavos).
+  "payway.refund_response": (fx) => {
+    const r = paywayRefundResponse(fx.httpStatus ?? 200, fx.payload, fx.expect.amountCents ?? 0);
+    return { refund: r.state, code: r.code, ref: r.ref };
+  },
 };
 
 // Avisos de webhook: sólo dan la pista (id a re-consultar), nunca el estado.
@@ -742,7 +748,7 @@ describe("PAY-07 · cobertura (Ualá Bis, Viumi, Talo, dLocal Go, MP cupón)", (
   );
 
   // Viumi no publica devoluciones por API y el cupón se cobra en efectivo.
-  it.each(["ualabis", "talo", "dlocalgo"])("%s tiene devolución", (p) => {
+  it.each(["ualabis", "talo", "dlocalgo", "payway"])("%s tiene devolución", (p) => {
     expect(refunds.some((f) => f.provider === p)).toBe(true);
   });
 

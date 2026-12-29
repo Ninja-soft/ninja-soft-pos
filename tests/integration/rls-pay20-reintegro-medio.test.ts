@@ -239,7 +239,7 @@ describe.skipIf(!enabled)("PAY-20 · reintegro por el medio original · RLS y RP
   });
 
   it("valida medio, feature, motivo, tope y PIN sin dejar nada registrado", async () => {
-    const bad = await rpc(ctx.owner.client, "return_sale_v2", args(ctx.talo, { p_refund_provider: "payway" }));
+    const bad = await rpc(ctx.owner.client, "return_sale_v2", args(ctx.talo, { p_refund_provider: "getnet" }));
     expect(bad.error?.message).toMatch(/invalid_refund_provider/);
 
     // dLocal Go no está en el plan: el servidor corta aunque la UI no lo ofrezca.

@@ -14,17 +14,24 @@
 //     site_transaction_id del intent → approved; rejected/annulled o monto
 //     distinto → rejected. Sin id → pending (el cobro sincrónico de
 //     payway_checkout es el que aprueba en el caso normal).
+//   * refund {intent_id, return_refund_id} (PAY-21) → pata de una devolución
+//     del wizard (mp_refunds): POST {v2}/payments/{id}/refunds con el monto
+//     de la pata en centavos (total o parcial), fila en payway_refunds y
+//     audit_logs. Ver _shared/paywayRefundLeg.ts y _shared/returnRefundLeg.ts.
 //
 // Bases v2 (elige tenant_payment_methods.sandbox): sandbox
 // https://developers.decidir.com/api/v2 · prod
 // https://ventasonline.payway.com.ar/api/v2. Lógica pura en _shared/payway.ts.
-// Gating real: tenant_has_feature_for(tenant,'payway') en create.
+// Gating real: tenant_has_feature_for(tenant,'payway') en create y refund
+// (refund además reintegro_mp, en el claim y en return_sale_v2).
 // Credenciales: public_apikey + private_apikey + site en payment_secrets
 // provider_key='payway'.
 // =============================================================================
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { decidePaymentStatus, paywayPaymentId, paywayV2Base } from "../_shared/payway.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, loadProviderSecret } from "../_shared/paymentSecrets.ts";
+import { returnRefundId, runReturnLeg } from "../_shared/returnRefundLeg.ts"; // PAY-21
+import { executePaywayLeg, type PaywayLegStore } from "../_shared/paywayRefundLeg.ts"; // PAY-21
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -57,7 +64,7 @@ Deno.serve(async (req: Request) => {
   // Miembro activo (no suspendido) del tenant de la sesión: 403 si no.
   const member = await requireTenantMember(session, { respond: json });
   if (member instanceof Response) return member;
-  const { tenantId, admin } = member;
+  const { tenantId, admin, user } = member;
 
   const secretRow = await loadProviderSecret(admin, tenantId, "payway", action === "create" ? { storeId: bodyStoreId(b) } : { scopeStoreId: await intentSecretScope(admin, String(b.intent_id ?? "")) });
   const sec = (secretRow?.secrets ?? {}) as {
@@ -183,6 +190,111 @@ Deno.serve(async (req: Request) => {
       });
     }
     return json({ status: "pending", mp_payment_id: null });
+  }
+
+  // ── refund (PAY-21) ────────────────────────────────────────────────────────
+  // Pata de una devolución del wizard (mp_refunds, return_refund_id). La
+  // autorizó return_sale_v2 (PIN 'reintegro_mp'); el claim valida medio,
+  // intent, quien la pide (quien la registró o dueño / encargado) y la
+  // feature reintegro_mp antes de tocarla.
+  if (action === "refund") {
+    const legId = returnRefundId(b);
+    if (!legId) return json({ error: "invalid_refund" }, 400);
+    const intentId = String(b.intent_id ?? "");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(intentId)) {
+      return json({ error: "invalid_intent" }, 400);
+    }
+    const { data: allowed } = await admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "payway" });
+    if (allowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
+    const { data: row } = await admin
+      .from("mp_payment_intents")
+      .select("id, status, amount, mp_payment_id")
+      .eq("id", intentId)
+      .eq("tenant_id", tenantId)
+      .eq("provider_key", "payway")
+      .maybeSingle();
+    if (!row) return json({ error: "intent_not_found" }, 404);
+
+    const sandbox = methodRow?.sandbox === true;
+    const http = async (method: "GET" | "POST", path: string, body?: unknown) => {
+      const r = await fetch(`${v2}${path}`, {
+        method,
+        headers: { apikey: sec.private_apikey!, "Content-Type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const text = await r.text();
+      let parsed: unknown = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        parsed = null;
+      }
+      return { status: r.status, body: parsed };
+    };
+    const store: PaywayLegStore = {
+      priorRows: async (id) => {
+        const { data, error } = await admin
+          .from("payway_refunds")
+          .select("id, status, error_code, refund_ref")
+          .eq("tenant_id", tenantId)
+          .eq("return_refund_id", id);
+        return { data, error };
+      },
+      intentRows: async (iid) => {
+        const { data, error } = await admin
+          .from("payway_refunds")
+          .select("amount, status, error_code")
+          .eq("tenant_id", tenantId)
+          .eq("intent_id", iid);
+        return { data, error };
+      },
+      insertRow: async (r) => {
+        const { data, error } = await admin.from("payway_refunds").insert(r).select("id").single();
+        return { id: (data as { id?: string } | null)?.id ?? null, error };
+      },
+      updateRow: async (id, patch) => {
+        const { data, error } = await admin
+          .from("payway_refunds")
+          .update(patch)
+          .eq("id", id)
+          .eq("tenant_id", tenantId)
+          .eq("status", "requested")
+          .select("id");
+        // Sin fila cerrada no se da por registrada (needs_review:ledger_write_*).
+        if (!error && (!data || data.length === 0)) return { error: { message: "no_row_updated" } };
+        return { error };
+      },
+      audit: async (e) => {
+        const { error } = await admin.from("audit_logs").insert({
+          tenant_id: tenantId,
+          actor_user_id: user.id,
+          entity_type: "payway_refunds",
+          entity_id: e.entity_id,
+          action: e.action,
+          after_data: e.after_data,
+        });
+        return { error };
+      },
+    };
+    const out = await runReturnLeg(
+      admin,
+      { refundId: legId, tenantId, userId: user.id, provider: "payway", intentId: row.id },
+      (leg) =>
+        executePaywayLeg({
+          store,
+          http,
+          tenantId,
+          userId: user.id,
+          intent: row as { id: string; status: string; amount: number; mp_payment_id: unknown },
+          leg,
+          sandbox,
+        }),
+    );
+    if (out.http >= 500 || out.body.status === "error") {
+      console.error("payway return leg", { leg: legId, http: out.http, error: out.body.error });
+    }
+    return json(out.body, out.http);
   }
 
   return json({ error: "invalid_action" }, 400);

@@ -11,7 +11,7 @@
 // Vitest (tests/unit/returnRefundLeg.test.ts).
 // =============================================================================
 
-export type LegProvider = "talo" | "ualabis" | "dlocalgo";
+export type LegProvider = "talo" | "ualabis" | "dlocalgo" | "payway"; // PAY-21: payway
 export type LegStatus = "approved" | "in_process" | "failed" | "error";
 
 export interface LegClaim {

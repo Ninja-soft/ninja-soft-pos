@@ -1,0 +1,8 @@
+{
+  "_source": "SDK oficial payway-ar/sdk-node-ventaonline (lib/services/refunds.js: POST {v2}/payments/{id}/refunds) y decidir/sdk-java-v2 (RefundPaymentResponse: id, amount en centavos, status, status_details); inferido: parseRefund (supabase/functions/_shared/payway.ts); datos sintéticos, sin datos personales; NO grabado de sandbox",
+  "description": "Falla interna del gateway: dudoso, se reintenta (no se paga en efectivo).",
+  "kind": "payway.refund_response",
+  "httpStatus": 500,
+  "payload": { "error_type": "api_error", "message": "internal error" },
+  "expect": { "refund": "failed", "code": "retry_gateway", "ref": null, "amountCents": 300000 }
+}

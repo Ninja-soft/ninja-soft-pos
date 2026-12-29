@@ -84,7 +84,7 @@ export interface AuditRow {
 }
 
 export interface RefundRow {
-  table: string; // mp_refunds | talo_refunds | ualabis_refunds | dlocalgo_refunds
+  table: string; // mp_refunds | talo_refunds | ualabis_refunds | dlocalgo_refunds | payway_refunds
   status: string;
   amount: number | string;
 }

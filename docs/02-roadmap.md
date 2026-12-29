@@ -535,7 +535,7 @@ Objetivo: cobrar por cualquier medio, con arquitectura extensible. **Arquitectur
   - [x] Permiso por rol (el cajero puede necesitar autorización del encargado o PIN de supervisor), motivo obligatorio y comprobante de devolución con el dato del reintegro. *(PIN `reintegro_mp` y motivo hechos; el comprobante imprime el monto y el n° de devolución de Mercado Pago cuando MP lo acepta, ADR-099, `mpRefundReceipt` en `lib/payments/mpRefund.ts`)*
   - [x] Errores honestos: saldo insuficiente en la cuenta MP, plazo vencido, pago en disputa o ya reintegrado. En esos casos se ofrece efectivo o vale.
   - [x] Conciliación: el reintegro aparece en el detalle del pago, en el historial del cliente (H31b) y en la conciliación de Mercado Pago.
-  - [~] Después: mismo patrón para Payway y otros medios con API de devolución. *(PAY-20, 2026-12-29, ADR-067 adenda: Talo (total o parcial), Ualá Bis y dLocal Go (sólo el cobro completo) dentro del wizard con `return_sale_v2(p_refund_provider)`, registro `lib/payments/refundProviders.ts`, `ProviderRefundPanel` y la pata en las Edges `talo` / `ualabis` / `dlocalgo`; migración `20270207170000_pay20_reintegro_medio_original`. Falta Payway, sin API de devolución integrada.)*
+  - [x] Después: mismo patrón para Payway y otros medios con API de devolución. *(PAY-20, 2026-12-29, ADR-067 adenda: Talo (total o parcial), Ualá Bis y dLocal Go (sólo el cobro completo) dentro del wizard con `return_sale_v2(p_refund_provider)`, registro `lib/payments/refundProviders.ts`, `ProviderRefundPanel` y la pata en las Edges `talo` / `ualabis` / `dlocalgo`; migración `20270207170000_pay20_reintegro_medio_original`. Falta Payway, sin API de devolución integrada.)* *(PAY-21, 2026-12-29, ADR-067 adenda 2: Payway total o parcial por la API (`POST {v2}/payments/{id}/refunds`, monto en centavos) en la Edge `payway`, tabla `payway_refunds`, migración `20270207210000_pay21_devolucion_payway`; tests `paywayRefundLeg`, `pay21Migration`, `rls-pay21-payway`. Sin verificar contra el sandbox.)*
   - [ ] *Criterio:* una venta cobrada con QR de MP se devuelve parcialmente desde el wizard, el cliente ve el reintegro en su tarjeta o cuenta, y la devolución queda con el id del refund, auditada y conciliada.
 
 #### F8 · Cobros sin terceros (ADR-099)
@@ -1907,7 +1907,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
-| **F8** | 18/61 | 27 | 16 | 30% | 52% |
+| **F8** | 19/61 | 26 | 16 | 31% | 52% |
 | **F9** | 12/20 | 7 | 1 | 60% | 78% |
 | **F10** | 32/48 | 13 | 3 | 67% | 80% |
 | **F11** | 79/93 | 12 | 2 | 85% | 91% |
@@ -1925,7 +1925,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 36/135 | 11 | 88 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 731/1349 | 321 | 297 | 54% | 66% |
+| **Total** | 732/1349 | 320 | 297 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

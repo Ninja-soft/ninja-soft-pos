@@ -1,0 +1,8 @@
+{
+  "_source": "SDK oficial payway-ar/sdk-node-ventaonline (lib/services/refunds.js: POST {v2}/payments/{id}/refunds) y decidir/sdk-java-v2 (RefundPaymentResponse: id, amount en centavos, status, status_details); inferido: parseRefund (supabase/functions/_shared/payway.ts); datos sintéticos, sin datos personales; NO grabado de sandbox",
+  "description": "Payway aprobó otro monto: no se da por bueno ni se paga en efectivo.",
+  "kind": "payway.refund_response",
+  "httpStatus": 201,
+  "payload": { "id": 4455662, "amount": 1250000, "sub_payments": [], "status": "approved" },
+  "expect": { "refund": "failed", "code": "needs_review:amount_mismatch", "ref": "4455662", "amountCents": 300000 }
+}

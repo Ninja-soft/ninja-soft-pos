@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PAY-21 (ADR-067, adenda 2): devoluciones por la API de Payway; el negocio sólo lee.
+  payway_refunds: {
+    migration: "20270207210000_pay21_devolucion_payway.sql",
+    sql: "revoke all on payway_refunds from anon, authenticated;\ngrant select on payway_refunds to authenticated;",
+  },
   // SEC-64 (ADR-195): intentos de tarjeta de los checkouts propios; sólo service_role.
   card_payment_attempts: {
     migration: "20270130100000_sec64_card_attempts.sql",

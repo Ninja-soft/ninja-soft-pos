@@ -222,9 +222,15 @@ export function OrderWizardModal({
     const nextUnits = next?.units ?? 1;
     const units = qty * curUnits;
     const unitCost = cost / curUnits;
+    // Bultos enteros: si las unidades no llenan bultos, se sube al bulto
+    // siguiente y se avisa (nada de redondeos silenciosos).
+    const packs = next ? Math.max(1, Math.ceil(Math.round((units / nextUnits) * 1000) / 1000)) : units;
+    if (next && units > 1 && packs * nextUnits !== units) {
+      toast({ title: `${formatQty(units)} u no llenan bultos: quedan ${formatQty(packs)} ${packLabel(next)} (${formatQty(packs * nextUnits)} u)` });
+    }
     patch(l.key, {
       pack: next ? { id: next.id, label: next.label, units: next.units } : null,
-      qty: numStr(next ? Math.max(1, Math.round(units / nextUnits)) : units),
+      qty: numStr(packs),
       unit_cost: l.unit_cost.trim() === "" ? "" : numStr(Math.round(unitCost * nextUnits * 10000) / 10000),
     });
   }

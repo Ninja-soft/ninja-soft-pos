@@ -90,6 +90,7 @@ export function InvoiceLinesSection({
   open: boolean;
 }) {
   const [picking, setPicking] = useState(false);
+  const [packError, setPackError] = useState<string | null>(null);
   const acc = useAccountingAccess();
   const { data: accounts = [] } = useAccAccounts(open && acc.enabled);
   const imputable = accounts.filter((a) => a.imputable && a.is_active);
@@ -107,15 +108,28 @@ export function InvoiceLinesSection({
     const units = parseNum(l.qty) * cur;
     const unitCost = parseNum(l.unitCost) / cur;
     const str = (n: number) => String(n).replace(".", ",");
+    // Bultos enteros: si las unidades no llenan bultos, se sube al bulto
+    // siguiente y se avisa (nada de redondeos silenciosos).
+    const packs = next ? Math.max(1, Math.ceil(Math.round((units / nu) * 1000) / 1000)) : units;
+    setPackError(
+      next && units > 1 && packs * nu !== units
+        ? `${formatQty(units)} u no llenan bultos: quedan ${formatQty(packs)} ${packLabel(next)} (${formatQty(packs * nu)} u).`
+        : null,
+    );
     patch(l.key, {
       pack: next ? { id: next.id, label: next.label, units: next.units } : null,
-      qty: str(next ? Math.max(1, Math.round(units / nu)) : units),
+      qty: str(packs),
       unitCost: l.unitCost.trim() === "" ? "" : str(Math.round(unitCost * nu * 10000) / 10000),
     });
   };
 
   return (
     <section className="space-y-2">
+      {packError && (
+        <p role="status" className="text-xs text-warning">
+          {packError}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Renglones (opcional)

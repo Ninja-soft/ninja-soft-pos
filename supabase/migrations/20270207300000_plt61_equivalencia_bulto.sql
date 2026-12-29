@@ -22,8 +22,9 @@
 --        purchase_order_save   (20261016100200_compras_ordenes_recepciones)
 --        purchase_receive      (20261016100200_compras_ordenes_recepciones)
 --        supplier_invoice_save_full (20270116100000_h167_compras)
---      El pesable no se combina con el bulto (regla de H163): lo cortan
---      _purchase_sale_unit y el guard de product_sale_units.
+--      El pesable no se combina con el bulto (regla de H163): lo corta
+--      _purchase_sale_unit al comprar (y el guard de H163 no deja crear un
+--      bulto activo en un pesable).
 --   B) Precio por bulto en una lista: price_list_sale_unit_prices (lista,
 --      bulto, precio), escrita sólo por la RPC price_list_sale_unit_price_set
 --      (dueño o encargado, feature listas_precios, audit_logs, baja lógica).
@@ -538,7 +539,12 @@ begin
       v_cost := round(purchase_unit_net(v_oi.sale_unit_cost, v_oi.discounts, v_o.discount_pct) / v_oi.sale_unit_units, 4);
     end if;
     if v_su.id is not null and v_su_cost is null then
-      v_su_cost := round(v_cost * v_su.units, 4);
+      -- El bulto de la OC: su costo neto, sin pasar por el costo por unidad.
+      if v_oi.id is not null and v_oi.sale_unit_cost is not null and v_oi.sale_unit_units = v_su.units then
+        v_su_cost := purchase_unit_net(v_oi.sale_unit_cost, v_oi.discounts, v_o.discount_pct);
+      else
+        v_su_cost := round(v_cost * v_su.units, 4);
+      end if;
     end if;
     -- <<< PLT-61
     if v_cost < 0 then

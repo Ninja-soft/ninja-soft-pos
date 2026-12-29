@@ -1,5 +1,6 @@
 import { tenantScoped } from "@/lib/supabase/tenantScoped";
 import { getCurrentTenantId } from "@/lib/supabase/currentUser";
+import { canBuyByPack } from "@/lib/purchases/packs";
 import { createClient } from "@/lib/supabase/client";
 import type { Tables } from "@/types/database";
 import type { Paged } from "@/lib/utils/pagination";
@@ -954,18 +955,17 @@ export const saleUnitsApi = {
     if (!tenantId) return [];
     const { data, error } = await createClient()
       .from("product_sale_units" as never)
-      .select("id, product_id, label, units")
+      .select("id, product_id, label, units, products(unit, has_variants, is_serialized, is_service)")
       .eq("tenant_id", tenantId)
       .is("deleted_at", null)
       .order("units")
       .limit(5000);
     if (error) return [];
-    return ((data ?? []) as unknown as { id: string; product_id: string; label: string; units: number }[]).map((r) => ({
-      id: r.id,
-      productId: r.product_id,
-      label: r.label,
-      units: Number(r.units),
-    }));
+    type Row = { id: string; product_id: string; label: string; units: number; products?: Parameters<typeof canBuyByPack>[0] | null };
+    // El pesable, las variantes, las series y los servicios no se compran por bulto.
+    return ((data ?? []) as unknown as Row[])
+      .filter((r) => canBuyByPack(r.products ?? {}))
+      .map((r) => ({ id: r.id, productId: r.product_id, label: r.label, units: Number(r.units) }));
   },
 };
 

@@ -16,24 +16,29 @@
 // F20-10 y F20-11 (ADR-131): vista "Cartera" (?vista=cartera, cobranza 360 con
 // filtros, cobrador asignado, timeline y export XLSX) y "Conciliación"
 // (?vista=conciliacion, bandeja de diferencias con Mercado Pago).
+//
+// FIS-055 (ADR-237): vista "Arrepentimientos" (?vista=arrepentimiento),
+// bandeja del botón de arrepentimiento.
 // =============================================================================
 
 import Link from "next/link";
 import type { Route } from "next";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { CalendarClock, ChartColumnStacked, ChevronRight, CircleAlert, Gavel, GitCompareArrows, Inbox, Landmark, LayoutGrid, PiggyBank, Settings2, UserRoundSearch, Users, Wallet } from "lucide-react";
+import { CalendarClock, ChartColumnStacked, ChevronRight, CircleAlert, Gavel, GitCompareArrows, Inbox, Landmark, LayoutGrid, PiggyBank, Settings2, Undo2, UserRoundSearch, Users, Wallet } from "lucide-react";
 import { Segmented } from "@/components/ui/Segmented";
 import { TransferInbox } from "@/components/internal/billing/TransferInbox";
 import { BillingKpisView } from "@/components/internal/billing/BillingKpisView";
 import { MoraOverview } from "@/components/internal/billing/MoraOverview";
 import { CollectionPortfolio } from "@/components/internal/billing/CollectionPortfolio";
 import { ReconInbox } from "@/components/internal/billing/ReconInbox";
+import { WithdrawalInbox } from "@/components/internal/billing/WithdrawalInbox";
 import {
   CollectionConfigSkeleton,
   CollectionSettingsCard,
   PlatformBankAccountsCard,
 } from "@/components/internal/billing/CollectionConfig";
 import { useCollection } from "@/modules/billing/collection";
+import { AutoInvoiceSettingsCard } from "@/components/internal/billing/AutoInvoiceConfig";
 import { PageHeader, SectionHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { Callout } from "@/components/ui/Callout";
@@ -49,8 +54,8 @@ import { useBillingAccess, useBillingOverview } from "@/modules/billing/ledger";
 
 const tenantHref = (id: string) => `/internal/tenants/${id}?tab=cuenta` as Route;
 
-type Vista = "resumen" | "cartera" | "metricas" | "pagos" | "mora" | "conciliacion" | "config";
-const VISTAS: readonly Vista[] = ["resumen", "cartera", "metricas", "pagos", "mora", "conciliacion", "config"];
+type Vista = "resumen" | "cartera" | "metricas" | "pagos" | "mora" | "conciliacion" | "arrepentimiento" | "config";
+const VISTAS: readonly Vista[] = ["resumen", "cartera", "metricas", "pagos", "mora", "conciliacion", "arrepentimiento", "config"];
 const isVista = (v: string | null): v is Vista => VISTAS.includes(v as Vista);
 
 export default function InternalCobranzaPage() {
@@ -100,6 +105,7 @@ export default function InternalCobranzaPage() {
             },
             { value: "mora", label: "Mora y punitorios", icon: <Gavel size={15} /> },
             { value: "conciliacion", label: "Conciliación", icon: <GitCompareArrows size={15} /> },
+            { value: "arrepentimiento", label: "Arrepentimientos", icon: <Undo2 size={15} /> },
             { value: "config", label: "Cuentas y avisos", icon: <Settings2 size={15} /> },
           ]}
         />
@@ -110,6 +116,19 @@ export default function InternalCobranzaPage() {
       {vista === "cartera" && <CollectionPortfolio access={access} />}
 
       {vista === "conciliacion" && <ReconInbox access={access} />}
+
+      {vista === "arrepentimiento" && (
+        <section className="mt-6" aria-labelledby="cob-arrepentimiento">
+          <SectionHeader
+            title={<span id="cob-arrepentimiento">Arrepentimientos</span>}
+            icon={Undo2}
+            description="Pedidos del botón de arrepentimiento (Ley 24.240 art. 34, Res. 424/2020). Dentro de los 10 días corridos se aprueban: la suscripción se cancela y se reintegra todo lo pagado."
+          />
+          <div className="mt-3">
+            <WithdrawalInbox canOperate={Boolean(access?.can_operate)} />
+          </div>
+        </section>
+      )}
 
       {vista === "metricas" && <BillingKpisView canView={access ? Boolean(access.can_operate) : accessError ? false : undefined} />}
 
@@ -146,6 +165,7 @@ export default function InternalCobranzaPage() {
             <>
               <PlatformBankAccountsCard view={coll} canEdit={Boolean(access?.can_configure)} />
               <CollectionSettingsCard key={JSON.stringify(coll.settings)} view={coll} canEdit={Boolean(access?.can_configure)} />
+              <AutoInvoiceSettingsCard />
             </>
           )}
         </div>

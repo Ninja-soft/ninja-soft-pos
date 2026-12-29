@@ -36,6 +36,7 @@ import { ChoiceCard } from "@/components/ui/ChoiceCard";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { SectionHeader } from "@/components/ui/PageHeader";
+import { TenantAutoInvoiceCard } from "@/components/internal/billing/AutoInvoiceConfig";
 import { Segmented } from "@/components/ui/Segmented";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
@@ -618,6 +619,8 @@ export function TenantCollectionPanel({
           </Callout>
         )}
       </section>
+
+      <TenantAutoInvoiceCard tenantId={tenantId} />
 
       {(isAccount || view.reports.length > 0) && (
         <section>

@@ -8,6 +8,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { formatCurrency } from "@/lib/utils/format";
 import { printTicketIsolated } from "@/lib/print/webPrint";
+import { markOfflineTicketPrinted } from "@/lib/tickets/caeReprint";
 import type { OfflineQueueEntry } from "@/lib/pos/offline/queue";
 import type { SampleBrand, SampleTicketData } from "@/lib/tickets/sample";
 import { resolveInvoiceStyle } from "@/lib/invoices/style";
@@ -106,7 +107,12 @@ export function OfflineTicketModal({
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Listo
           </Button>
-          <Button onClick={() => printTicketIsolated(printRef.current, 1)}>
+          <Button
+            onClick={() => {
+              // FIS-002: ticket sin CAE impreso; al sincronizar se sugiere reimprimir.
+              if (printTicketIsolated(printRef.current, 1) && entry) markOfflineTicketPrinted(entry.client_sale_id);
+            }}
+          >
             <Printer size={16} aria-hidden />
             Imprimir
           </Button>

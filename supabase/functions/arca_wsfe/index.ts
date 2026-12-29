@@ -6,7 +6,9 @@
 //   1. Cron (pg_cron + pg_net cada minuto si arca_any_due()): header
 //      X-Cron-Secret == platform_secrets('internal_cron').token. Procesa la
 //      cola de los negocios con trabajo (arca_due_tenants) y sus tareas de
-//      CAEA, dentro de un presupuesto de tiempo.
+//      CAEA, dentro de un presupuesto de tiempo. En los minutos 7-8 y 37-38
+//      además concilia la numeración por serie con FECompUltimoAutorizado
+//      (FIS-009 · ADR-243): sólo informa, nunca corrige números.
 //   2. Usuario (JWT; arca_edge_guard):
 //      cualquier miembro activo con la feature:
 //        { action: "emitir_venta", sale_id }      la factura de la venta recién hecha
@@ -19,6 +21,11 @@
 //        { action: "generar_csr", environment, alias?, organization? }
 //        { action: "subir_certificado", environment, cert_pem }
 //        { action: "caea_tareas" }                pedir/informar CAEA ya
+//
+// FIS-003 (ADR-244): al aprobar con CAE la factura de una venta cuyo
+// comprobante ya se había mandado por email sin CAE, se reenvía con los datos
+// de la factura (arca_cae_email_enqueue decide e idempotencia cae:{doc_id};
+// sale con el email del negocio, sendTenantEmail). Flag arca_settings.email_on_cae.
 //      staff interno (app_metadata.is_internal):
 //        { action: "platform_set_cuit" | "platform_generar_csr" | "platform_subir_certificado" | "platform_subir_par" (ADR-133; con `cuit` opcional de la empresa titular), ... }
 //
@@ -44,6 +51,11 @@ import { cuitIsValid } from "../_shared/arca/padron.ts";
 import { processDocument, type AuthOutcome, type Snapshot, type WorkerDeps } from "../_shared/arca/worker.ts";
 import { runCaeaTasks, type CaeaTasks } from "../_shared/arca/caeaTasks.ts";
 import { isTransientWsaaCode, withRetry } from "../_shared/arca/retry.ts";
+import { runSeriesChecks, seriesCheckWindow, type SeriesRecordStatus, type SeriesToCheck } from "../_shared/arca/seriesCheck.ts";
+import { buildCaeEmail, resendOnCae, type CaeEmailDeps, type EnqueueResult } from "../_shared/arca/caeEmail.ts";
+import { sendTenantEmail, tenantProviderReady, type TenantEmailCfg } from "../_shared/tenantMailer.ts";
+import { fetchTradeName } from "../_shared/businessName.ts";
+import { openSecrets } from "../_shared/secretBox.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -230,10 +242,77 @@ async function authFor(
 }
 
 // -----------------------------------------------------------------------------
+// FIS-003: reenvío del comprobante con CAE (cola en la base, envío acá)
+// -----------------------------------------------------------------------------
+function caeEmailDeps(admin: SupabaseClient): CaeEmailDeps {
+  const subjects = new Map<string, string>();
+  return {
+    enqueue: async (id) => {
+      const { data, error } = await admin.rpc("arca_cae_email_enqueue", { p_doc: id });
+      if (error) throw new Error(`arca_cae_email_enqueue: ${error.message}`);
+      return data as EnqueueResult;
+    },
+    send: async (p) => {
+      const { data: raw } = await admin.from("tenant_email_smtp").select("*").eq("tenant_id", p.tenant_id).maybeSingle();
+      // SEC-35: password / resend_api_key en claro o sellados (ADR-206).
+      const cfg = ((await openSecrets(raw)) ?? null) as (TenantEmailCfg & { from_name?: string | null }) | null;
+      if (!cfg || !tenantProviderReady(cfg)) throw new Error("tenant_smtp_not_configured");
+      const [{ data: brand }, tradeName] = await Promise.all([
+        admin.from("tenant_branding").select("legal_name, logo_url, accent").eq("tenant_id", p.tenant_id).maybeSingle(),
+        fetchTradeName(admin, p.tenant_id),
+      ]);
+      const b = brand as { legal_name?: string | null; logo_url?: string | null; accent?: string | null } | null;
+      const name = tradeName || b?.legal_name || cfg.from_name || "NinjaSoft POS";
+      const mail = buildCaeEmail(p, { name, accent: b?.accent ?? null, logoUrl: b?.logo_url ?? null });
+      subjects.set(p.email_id, mail.subject);
+      // Complemento NinjaSoft: cupo y vigencia se validan acá (ADR-156).
+      await sendTenantEmail(admin, p.tenant_id, cfg, { to: p.to, subject: mail.subject, html: mail.html, text: mail.text, fromName: name });
+    },
+    finish: async (p, r) => {
+      const now = new Date().toISOString();
+      const subject = subjects.get(p.email_id);
+      await admin
+        .from("system_emails")
+        .update({
+          status: r.ok ? "sent" : "failed",
+          sent_at: r.ok ? now : null,
+          error_message: r.ok ? null : r.error.slice(0, 500),
+          attempts: 1,
+          last_attempt_at: now,
+          ...(subject ? { subject: subject.slice(0, 200) } : {}),
+        })
+        .eq("id", p.email_id);
+      const { data: doc } = await admin.from("fiscal_documents").select("environment, attempts").eq("id", p.document_id).maybeSingle();
+      const d = doc as { environment: string; attempts: number } | null;
+      await admin.from("fiscal_document_events").insert({
+        tenant_id: p.tenant_id,
+        document_id: p.document_id,
+        environment: d?.environment ?? "produccion",
+        action: "email_cae",
+        outcome: r.ok ? "enviado" : "fallido",
+        attempt: d?.attempts ?? null,
+        error_code: p.idempotency_key,
+        error_msg: r.ok ? p.email_id : r.error.slice(0, 500),
+      });
+      await admin.from("audit_logs").insert({
+        tenant_id: p.tenant_id,
+        actor_user_id: null,
+        entity_type: "sale",
+        entity_id: p.sale_id,
+        action: r.ok ? "receipt_cae_emailed" : "receipt_cae_email_failed",
+        after_data: { document_id: p.document_id, email_id: p.email_id, idempotency_key: p.idempotency_key },
+        ...(p.store_id ? { store_id: p.store_id } : {}),
+      });
+    },
+  };
+}
+
+// -----------------------------------------------------------------------------
 // Dependencias del worker
 // -----------------------------------------------------------------------------
 function makeDeps(admin: SupabaseClient, tenantId: string, s: Settings, emitter: { cuit: string | null }): WorkerDeps {
   const authCache = new Map<ArcaEnv, Promise<AuthOutcome>>();
+  const caeMail = caeEmailDeps(admin);
   const rpc = async (fn: string, args: Record<string, unknown>) => {
     const { data, error } = await admin.rpc(fn, args);
     if (error) throw new Error(`${fn}: ${error.message}`);
@@ -252,6 +331,12 @@ function makeDeps(admin: SupabaseClient, tenantId: string, s: Settings, emitter:
     wsfe: (env, opts) => createWsfeClient({ fetch: fetcher, endpoints: endpointsFor(env, envVars()), queryTimeoutMs: opts?.queryTimeoutMs }),
     // QR de un comprobante CAEA emitido sin acceso a ARCA: la CUIT del negocio.
     cuitFor: (_env, snap: Snapshot) => snap.emitter.cuit ?? emitter.cuit,
+    // FIS-003: la base decide (flag, envío previo, idempotencia); nunca lanza.
+    afterApproved: async (id) => {
+      const r = await resendOnCae(caeMail, id);
+      if (r.outcome !== "omitido") console.log(JSON.stringify({ fn: "arca_wsfe", tenant: tenantId, doc: id, cae_email: r.outcome }));
+      return r;
+    },
     db: {
       snapshot: async (id) => (await rpc("arca_snapshot", { p_doc: id })) as Snapshot | null,
       markSending: async (id, p) => void (await rpc("arca_mark_sending", { p_doc: id, p })),
@@ -333,6 +418,48 @@ function caeaDb(admin: SupabaseClient, tenantId: string) {
       await admin.rpc("arca_caea_checked", { p_tenant: tenantId, p_next: next.toISOString(), p_message: message });
     },
   };
+}
+
+// -----------------------------------------------------------------------------
+// Conciliación de numeración por serie (FIS-009 · ADR-243)
+// -----------------------------------------------------------------------------
+async function runSeriesCron(admin: SupabaseClient, deadline: number) {
+  const { data, error } = await admin.rpc("arca_series_to_check", { p_limit: 20 });
+  if (error) throw new Error(`arca_series_to_check: ${error.message}`);
+  const series = (data ?? []) as SeriesToCheck[];
+  if (!series.length) return { checked: 0 };
+  // Un ticket por negocio y ambiente (cacheado 12 h en arca_tickets).
+  const authCache = new Map<string, Promise<AuthOutcome>>();
+  const summary = await runSeriesChecks(
+    {
+      auth: (s) => {
+        const k = `${s.tenant_id}:${s.environment}`;
+        let p = authCache.get(k);
+        if (!p) {
+          p = emitterOf(admin, s.tenant_id).then((e) => authFor(admin, s.tenant_id, s.environment, s.auth_mode, e.cuit));
+          authCache.set(k, p);
+        }
+        return p;
+      },
+      wsfe: (env) => createWsfeClient({ fetch: fetcher, endpoints: endpointsFor(env, envVars()), queryTimeoutMs: 10_000 }),
+      record: async (s, arcaLast, err) => {
+        const { data: st, error: e } = await admin.rpc("arca_series_check_record", {
+          p_tenant: s.tenant_id,
+          p_env: s.environment,
+          p_pto_vta: s.pto_vta,
+          p_cbte_tipo: s.cbte_tipo,
+          p_arca_last: arcaLast,
+          p_error: err,
+        });
+        if (e) throw new Error(`arca_series_check_record: ${e.message}`);
+        return st as SeriesRecordStatus;
+      },
+      deadline,
+    },
+    series,
+  );
+  console.log(JSON.stringify({ fn: "arca_wsfe", task: "series_check", ...summary }));
+  return summary;
 }
 
 // -----------------------------------------------------------------------------
@@ -672,7 +799,25 @@ Deno.serve(async (req: Request) => {
         out.push({ tenant: d.tenant_id, error: "failed" });
       }
     }
-    return json({ ok: true, tenants: out, ms: Date.now() - t0 });
+    // FIS-009: conciliación de numeración por serie, con lo que quede del presupuesto.
+    // Una serie puede tardar WSAA + 10 s de ARCA: no se empieza ninguna
+    // pasados los 28 s, así el tick no se pasa de los 40 s del presupuesto.
+    let series: unknown = null;
+    const seriesDeadline = t0 + CRON_BUDGET_MS - 12_000;
+    if (seriesCheckWindow(new Date())) {
+      if (Date.now() >= seriesDeadline) {
+        console.log(JSON.stringify({ fn: "arca_wsfe", task: "series_check", skipped: "presupuesto" }));
+        series = { skipped: "presupuesto" };
+      } else {
+        try {
+          series = await runSeriesCron(admin, seriesDeadline);
+        } catch (e) {
+          console.error(JSON.stringify({ fn: "arca_wsfe", task: "series_check", error: String(e) }));
+          series = { error: "failed" };
+        }
+      }
+    }
+    return json({ ok: true, tenants: out, series, ms: Date.now() - t0 });
   }
 
   // --- Usuario ----------------------------------------------------------------

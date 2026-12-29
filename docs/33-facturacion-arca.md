@@ -57,9 +57,23 @@ Antes: Configuración > Impuestos con **condición frente al IVA y CUIT** del ne
 | Estado para el POS | `arca_status()` |
 | Worker y acciones | Edge `arca_wsfe` |
 | Lógica pura | `supabase/functions/_shared/arca/` (`wsaa`, `wsfe`, `comprobante`, `qr`, `pki`, `crypto`, `caea`, `errors`, `client`, `worker`, `caeaTasks`) |
-| Cron | `arca-wsfe`, cada minuto si `arca_any_due()` |
+| Conciliación de numeración (FIS-009) | `arca_series_checks`, `arca_series_to_check`, `arca_series_check_record`; lógica en `_shared/arca/seriesCheck.ts` |
+| Cron | `arca-wsfe`, cada minuto si `arca_any_due()` (también en los minutos 7 y 37 si hay series para conciliar) |
+| Reenvío con CAE (FIS-003 · ADR-244) | flag `arca_settings.email_on_cae`; RPC `arca_cae_email_enqueue` (sólo service_role, idempotencia `cae:{doc_id}`); `_shared/arca/caeEmail.ts`; eventos `email_cae` (`encolado` / `enviado` / `fallido`) |
 
 Un comprobante en el worker: foto de la venta → importes (`sale_tax_lines`) → ticket WSAA (cacheado) → si tenía número de un intento incierto, recuperación con `FECompUltimoAutorizado` + `FECompConsultar` → `FECompUltimoAutorizado` → número siguiente guardado antes de mandar → `FECAESolicitar` → aprobado con CAE y QR, rechazado con observaciones, reintento con backoff (1, 2, 4 ... 60 minutos, dead-letter a los 10 intentos) o requiere acción.
+
+Al aprobar con CAE la factura de una venta de producción, si el negocio prendió "Reenviar la factura con CAE por email" y al cliente ya le había llegado el comprobante sin CAE (`sales.receipt_emailed_at` anterior a `approved_at`), el worker le manda un email con el número, la fecha, el total, el CAE, su vencimiento y el enlace de verificación de ARCA, con el email del negocio. Una sola vez por factura; sin PDF adjunto (ADR-244).
+
+**Conciliación periódica de numeración (FIS-009, ADR-243).** Si alguien emite con el mismo punto de venta por fuera de NinjaSoft (otro sistema, la web de ARCA), la serie puede quedar desfasada sin que nadie lo vea hasta la próxima venta. En los minutos 7-8 y 37-38 de cada hora el tick de `arca_wsfe` pide `FECompUltimoAutorizado` de hasta 20 series (`arca_series_to_check`: emisión CAE en los últimos 60 días o con un desfasaje abierto, sin chequear hace 6 h o 1 h si dio error, sin números en vuelo; excluye el PV de CAEA y homologación con delegación) y lo graba con `arca_series_check_record`, que compara contra el último aprobado local:
+
+- `ok`: coinciden. Si venía en desfasaje, se resuelve el incidente.
+- `drift_ahead`: ARCA tiene más números. En producción: aviso al dueño (`notifications` tipo `afip`), `audit_logs` `arca_series_drift` e incidente `ops_incidents` `arca` / `series_drift:<negocio>:<ambiente>:<pv>:<tipo>`.
+- `drift_behind`: NinjaSoft tiene aprobados que ARCA no tiene (otra CUIT o certificado, ambiente cruzado). Audita e incidente, sin aviso al dueño.
+- `error`: ARCA no respondió o no hubo acceso; conserva el último desfasaje detectado.
+- `busy` (no graba): un número en vuelo o un aprobado de hace menos de 2 minutos.
+
+Sólo informa: nunca corrige la numeración. La próxima emisión ya toma el último de ARCA. En homologación se graba el estado, sin aviso ni incidente.
 
 ## 5. Contingencia CAEA
 
@@ -97,6 +111,35 @@ Un comprobante en el worker: foto de la venta → importes (`sale_tax_lines`) �
   ```
 
   Hace WSAA (o usa el ticket guardado junto a la clave), FEDummy, `FECompUltimoAutorizado` y una Factura B de $121 en el punto de venta 1, y la consulta. `ARCA_SMOKE_ONLY=dummy` prueba sólo FEDummy. Necesita Node 22.18 o superior (ejecuta TypeScript sin compilar).
+- **Fixtures SOAP grabados (FIS-004, ADR-233).** `scripts/arca-record-fixtures.mjs` graba requests y responses reales de homologación en `tests/fixtures/arca/recorded/` (`<op>-<caso>.xml`, `<op>-<caso>.request.xml` y `manifest.json`). Para regrabar:
+
+  ```powershell
+  $env:ARCA_CERT_PATH="C:\Users\<vos>\.ninja-arca\homo\ninjapos-homo.crt"
+  $env:ARCA_KEY_PATH="C:\Users\<vos>\.ninja-arca\homo\ninjapos-homo.key"
+  node scripts/arca-record-fixtures.mjs            # --dry-run para probarlo sin ARCA
+  pnpm vitest run tests/unit/arcaRecorded.test.ts tests/unit/arcaSanitize.test.ts
+  git diff --stat tests/fixtures/arca/recorded     # revisar antes de commitear
+  ```
+
+  - **Sólo homologación:** endpoints fijos (`wsaahomo`, `wswhomo`, `awshomo`); cualquier otra URL corta antes de salir a la red, y un certificado que no sea de "Computadores Test" aborta.
+  - **Emite de verdad en homologación:** FEDummy, WSAA (`wsfe` y `ws_sr_constancia_inscripcion`, sólo si no hay ticket vigente en `ta-<servicio>.json` junto a la clave), `FECompUltimoAutorizado` B y A, Factura B de $121 a consumidor final, `FECompConsultar` de esa B, un pedido con número salteado (rechazo 10016), Factura A de $231,50 con 21 % y 10,5 % (receptor: `--receptor-cuit` / `ARCA_RECEPTOR_CUIT`, por defecto la CUIT del certificado; se graba como `a-observaciones`, `a-aprobado` o `a-rechazado` según lo que conteste ARCA), `FEParamGetPtosVenta`, `FEParamGetTiposIva`, `FECAEAConsultar` de la quincena en curso (no pide CAEA) y `getPersona_v2` (`--padron-cuit`, `--no-padron`). El 501 no se puede provocar: queda el sintético `CAE_TRANSITORIO`. Lo que no se pudo grabar queda en `manifest.skipped` con el motivo.
+  - **Saneador** (`tests/fixtures/arca/sanitize.ts`): Token, Sign y CMS por placeholders; toda CUIT válida (también con guiones) por una falsa válida (`20000000001` la del certificado, después `20000000028`, …; la de ARCA `33693450239` queda); DNI de `DocNro` por `12345678`; CAE por `7600000000000n` y CAEA por `3100000000000n` (el mismo en la respuesta y en la consulta); razón social, nombre, apellido, domicilio, CP y CN del certificado por textos fijos; las fechas de la sesión se corren de mes para que la grabación caiga en enero de 2026 (las de catálogo, `FchDesde`/`FchHasta`, quedan). Si algo queda, `assertClean` corta y ese archivo no se escribe.
+  - **Tests:** `tests/unit/arcaRecorded.test.ts` parsea cada grabado con `wsaa.ts`, `wsfe.ts` y `padron.ts` y lo cruza con el XML y con el caso; sin grabados se saltea, y siempre corre sobre la semilla sintética (el grabador contra el ARCA falso `tests/fixtures/arca/fakeArca.ts`). Los sintéticos de `tests/fixtures/arcaSoap.ts` se quedan.
+- **Runner de 100 comprobantes consecutivos (FIS-006, ADR-241).** `scripts/arca-homo-runner.mjs` emite N comprobantes seguidos en homologación con el cliente de la Edge, directo contra ARCA (no usa la Edge ni la base: no deja `fiscal_documents` en ningún negocio). Lo corre Lucas con el certificado de homologación (FIS-007):
+
+  ```powershell
+  $env:ARCA_CERT_PATH="C:\Users\<vos>\.ninja-arca\homo\ninjapos-homo.crt"
+  $env:ARCA_KEY_PATH="C:\Users\<vos>\.ninja-arca\homo\ninjapos-homo.key"
+  node scripts/arca-homo-runner.mjs --dry-run --count 100   # ARCA falso: tiene que dar "100/100 consecutivos"
+  node scripts/arca-homo-runner.mjs --count 100 --pv 1      # homologación de verdad (~10-15 min)
+  ```
+
+  - **Mezcla determinística** (`--seed`, por defecto 1; `--mix` para un subconjunto): Factura B a consumidor final, B identificada por encima del tope (`--dni`, `--cf-threshold`, por defecto $10.000.000), Factura A a un RI con 21 % y 10,5 % (`--receptor-cuit`, por defecto la del certificado), B con exento y no gravado, A con percepción de IIBB en `Tributos`, B con internos, servicios (concepto 2 con fechas) y NC parcial y total asociadas (`CbtesAsoc`) a una factura previa del lote. Con `--emisor monotributo`: Factura C y NC C. Los primeros casos recorren toda la mezcla; el resto se sortea.
+  - **Por comprobante:** `FECompUltimoAutorizado` → `FECAESolicitar` con último + 1 → `FECompConsultar`, y compara número (el anterior de la serie + 1), CAE, total, fecha y documento. Al final, el último autorizado de cada serie tiene que ser el último que aprobó el runner.
+  - **Reintentos** (`--max-retries`, por defecto 3, backoff 2/4/8 s): 501/502 y sin respuesta se reintentan con el mismo número; un timeout o 10016 primero consulta ese número (si ARCA lo autorizó igual, se reconcilia sin duplicar). **Corta** ante cualquier rechazo (`Errors` o resultado R), un error de configuración (600, 601, 602, WSAA), una diferencia con `FECompConsultar` o si la serie avanzó por fuera del runner (usá un punto de venta exclusivo), y explica el motivo y qué hacer.
+  - **Reporte** `arca-homo-run-<fecha>.json` y `.md` junto al certificado (o `--out`, nunca dentro del repo): aprobados, observaciones, latencias p50 y p95, reintentos, series y números. Sin CUIT, token ni sign. Sale con código 0 sólo con N/N consecutivos.
+  - **`--chaos`** (FIS-008, `scripts/arca/chaos.ts`): `FECAESolicitar` con timeout de 250 ms (`--chaos-emit-ms=N`) para provocar casos inciertos reales; el runner los reconcilia con `FECompConsultar` y el reporte lo marca.
+  - **Guardas** (las del grabador): endpoints fijos de homologación y `assertHomologacion` antes de cada llamada, sin seguir redirects, certificado de "Computadores Test", clave y tickets (`ta-wsfe.json`, compartido con el grabador) fuera del repo.
 - **Delegación:** cuando NinjaSoft tenga CUIT, el staff la carga en `/internal/arca` (CUIT, generar pedido, pegar certificado por ambiente). Recién ahí el camino A se habilita para los clientes.
 
 ## 8. Libro IVA Digital (ADR-076)
@@ -113,4 +156,4 @@ Contabilidad > **Libro IVA Digital** (`/contabilidad/libro-iva`, dueño o encarg
 
 ## 9. Pendiente
 
-Con certificado real: 100 comprobantes consecutivos en homologación, recuperación ante un error transitorio real, CAEA en homologación y paso a producción de un piloto. Funcional: factura E (WSFEX), FCE MiPyME, moneda extranjera, notas de débito, venta offline del POS con CAEA local, reimpresión y reenvío automático del ticket con CAE.
+Con certificado real: 100 comprobantes consecutivos en homologación, recuperación ante un error transitorio real, CAEA en homologación y paso a producción de un piloto. Funcional: factura E (WSFEX), FCE MiPyME, moneda extranjera, notas de débito, venta offline del POS con CAEA local, reenvío automático del ticket con CAE por email (FIS-003). *La actualización del ticket con el CAE y la reimpresión sugerida ("Reimprimir con CAE", nunca automática) están hechas: FIS-002 · ADR-232.*

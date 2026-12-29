@@ -477,6 +477,24 @@ export function billingErrorMessage(e: unknown): string {
     note_already_voided: "Esa nota ya estaba anulada.",
     invalid_settings: "Revisá la ventana (24 a 720 horas) y la tolerancia.",
     invalid_outcome: "Elegí un resultado válido.",
+    // FIS-055 (ADR-237): botón de arrepentimiento
+    request_not_found: "No encontramos ese pedido de arrepentimiento.",
+    already_resolved: "Ese pedido ya fue resuelto.",
+    tenant_mismatch: "El pedido ya está vinculado a otro negocio.",
+    in_term: "El pedido está dentro del plazo de 10 días: no se puede rechazar por fuera de término.",
+    out_of_term: "El pedido se hizo fuera del plazo de 10 días corridos: rechazalo por fuera de término.",
+    request_not_approved: "Primero aprobá el pedido.",
+    reference_required: "Cargá la referencia del reintegro (número de operación o transferencia).",
+    no_mp_payments: "El pedido no tiene pagos de Mercado Pago: registrá el reintegro a mano.",
+    platform_not_configured: "Falta la credencial de Mercado Pago de la plataforma.",
+    mfa_required: "Activá el segundo factor para operar.",
+    plan_outdated: "Entró un pago después de aprobar: aprobá de nuevo para actualizar el reintegro.",
+    owner_request_has_contract: "El pedido lo hizo el dueño desde su panel: tiene contratación.",
+    mark_failed: "Mercado Pago devolvió, pero no se pudo registrar: registralo a mano con la referencia de MP.",
+    // FIS-053 (ADR-245): facturación automática
+    checklist_incomplete: "Falta completar el checklist de producción (emisor, CUIT, datos fiscales y certificado) para prenderla.",
+    invalid_auto_invoice_settings: "Revisá la demora (0 a 60 días) y el disparo.",
+    invalid_auto_invoice_terms: "Revisá la demora (0 a 60 días) y el disparo del negocio.",
     "check constraint": "Revisá los datos: hay un valor fuera de rango.",
   };
   // La clave más larga primero: "forbidden_exempt" antes que "forbidden".

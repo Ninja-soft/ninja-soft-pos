@@ -9275,3 +9275,39 @@ Al conectar una cuenta, el worker empuja stock y precio de todo lo vinculado. Si
 Redeploy de `ml_worker` anterior; `drop function ml_account_set_writes(uuid, boolean), ml_writes_preview(uuid), ml_account_writes_enabled(uuid);` y `alter table ml_accounts drop column writes_enabled;`.
 
 ---
+
+## ADR-254: Nota de crédito financiera: importe o % de la factura, sin stock (PLT-53 · H168)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207270000_plt53_nc_financiera.sql` · **Edge:** `arca_wsfe` (redeploy: `_shared/arca/worker.ts` y `wsfe.ts`) · **Base:** ADR-072 (cola fiscal), ADR-138 (capacidades), ADR-158 (asientos), H160 (cobros), PLT-54 (validación humana en homologación)
+
+### Contexto
+
+Hasta acá la única NC era la de una devolución (mueve stock) o la de una anulación (total). Faltaba la bonificación, el descuento por pronto pago o el ajuste de precio posterior: una NC por importe libre o por un % de la factura, que no toca stock y acredita en la cuenta corriente.
+
+### Decisión
+
+1. **Tabla `financial_credit_notes`** (negocio, cliente, venta opcional, sucursal, importe, %, motivo, desglose prorrateado `tax_lines`, letra, factura asociada, comprobante, movimiento de cuenta, clave de idempotencia, supervisor, autor). RLS por negocio y por la venta (como `fiscal_documents`), `internal_scope()`; sólo lectura por el Data API, se escribe sólo por la RPC.
+2. **RPC `financial_credit_note_create(p_customer, p_sale?, p_amount?, p_pct?, p_reason, p_idempotency_key?, p_store?)`**, SECURITY DEFINER. Orden: miembro que no sea solo lectura → plan `cuenta_corriente` (el crédito siempre va a la cuenta; sin feature nueva de plan) → personal operativo → cliente del negocio (bloqueado `for update`) → venta completada del cliente en una sucursal del usuario → **capacidad nueva `sales.credit_note`** en esa sucursal (`has_capability_at`; Dueño y Encargado, no el Cajero por defecto) → reintento idempotente (misma clave → la misma nota; otro cliente o venta → `idempotency_conflict`) → validaciones → **PIN opcional** (`require_supervisor('credit_note', importe)`, apagado por defecto).
+3. **Importe:** uno solo de `p_amount` o `p_pct`; el % es sobre el total de la factura y redondea a centavos. **Tope:** total de la venta − devoluciones − NC financieras previas (`amount_exceeds_balance`). Sin factura no hay % ni tope, pero sólo para un cliente con cuenta corriente (movimientos o límite de crédito > 0: `customer_without_account`).
+4. **IVA prorrateado** (`_fcn_tax_lines`, espejo en `lib/sales/financialCreditNote.ts`): con factura, las bases de IVA, los importes de cada línea (IVA, internos, percepciones) y lo que el desglose no explica (exento / no gravado) se reparten por resto mayor en centavos; el resto va a la base de la primera línea de IVA. Siempre cierra al centavo. Sin factura (o sin desglose): la alícuota general del negocio (`default_rate_code`); letra C sin IVA.
+5. **Cuenta corriente:** un `adjust_credit` por −importe con `sale_id` y `financial_credit_id`, imputado primero a los cargos abiertos de esa venta y el resto con `account_reconcile`.
+6. **Comprobante:** con factura, como una devolución (`arca_enqueue_financial_credit`): letra, punto de venta, ambiente y receptor de la factura, `assoc_document_id`, espera a que la factura esté aprobada y sale con `CbtesAsoc`; si la venta no tiene factura, no hay comprobante. Sin factura y con ARCA activo: letra de la matriz (`cbte_letter_infer`), receptor de la ficha, punto de venta de la caja abierta del usuario o de la sucursal, `_arca_blocker` decide pendiente o requiere acción, y sale con **`PeriodoAsoc`** (del primer día del mes del comprobante a su fecha). `fiscal_documents.sale_id` deja de ser obligatorio sólo para `origin = 'financial_credit'`; la clave de idempotencia fiscal suma la nota.
+7. **Foto del worker** (`arca_snapshot`): total, fecha y desglose de la nota; `credited_total` cuenta también las NC financieras (la NC de anulación posterior acredita sólo lo que queda). **Libro IVA:** la NC sin venta entra con el importe y el desglose de la nota.
+8. **Asiento** (`acc_sync_cc_movement`, por el trigger diferido de la cuenta): Devoluciones de ventas (neto) + IVA débito fiscal por alícuota + internos + percepciones, contra Deudores por el total.
+9. **Auditoría:** `financial_credit_note_created` (entity `financial_credit_notes`) con cliente, venta, importe, %, letra, movimiento, comprobante y supervisor.
+10. **UI:** "Nota de crédito por importe" en el detalle de la venta (venta completada con cliente) y en la ficha de cuenta corriente (sin factura), sólo con la capacidad; modal con importe o %, motivo, clave de idempotencia por apertura y PIN por `withSupervisor`.
+
+**Alternativas descartadas.** (a) Reutilizar `sale_returns` con líneas en cero: mezcla stock y reintegros con un crédito puramente financiero. (b) Feature de plan nueva: el crédito depende de la cuenta corriente, que ya está gateada. (c) Concepto 2/3 con fechas de servicio para la NC sin factura: `PeriodoAsoc` es lo que pide ARCA para una NC sin comprobante asociado.
+
+### Riesgos y seguimiento
+
+- **A validar en homologación (PLT-54):** `PeriodoAsoc` de la NC sin factura y el concepto (1) que se informa.
+- Anular una venta con NC financiera no revierte el saldo a favor del cliente (la NC de anulación sí descuenta lo ya acreditado). Una devolución posterior puede acreditar en la cuenta más allá del 100 % de la factura (el tope fiscal sí lo cuenta `credited_total` sólo para la anulación).
+- La notificación del PIN muestra la acción como texto crudo `credit_note` si `_pin_notify` no tiene etiqueta.
+- La fecha de la NC es la de la nota, no la de la factura.
+
+### Rollback
+
+Sin datos: `drop function financial_credit_note_create(...)`, `arca_enqueue_financial_credit`, `_fcn_tax_lines`, `_fcn_result`; volver a aplicar las definiciones anteriores de `arca_snapshot`, `acc_sync_cc_movement`, `libro_iva_data` y `security_default_policy`. Con notas emitidas no se borra nada: se apaga la capacidad en los roles.
+
+---

@@ -19,7 +19,8 @@ export type PinAction =
   | "shift_force_close"
   | "abrir_cajon"
   | "reintegro_mp"
-  | "cart_remove";
+  | "cart_remove"
+  | "credit_note";
 
 export interface PinRule {
   enabled: boolean;
@@ -61,6 +62,7 @@ export const PIN_ACTIONS: PinAction[] = [
   "abrir_cajon",
   "reintegro_mp",
   "cart_remove",
+  "credit_note",
 ];
 
 /** Acciones que siempre piden PIN cuando se consultan (espejo de pin_action_required). */
@@ -81,6 +83,8 @@ export const DEFAULT_POLICY: PinPolicy = {
   reintegro_mp: { enabled: true, threshold: 0 },
   // H159 (ADR-172): sacar del carrito antes de cobrar; apagado por defecto.
   cart_remove: { enabled: false, threshold: 0 },
+  // PLT-53 (H168): nota de crédito por importe; apagado por defecto.
+  credit_note: { enabled: false, threshold: 0 },
 };
 
 export const DEFAULT_SECURITY: SecuritySettings = {
@@ -159,6 +163,12 @@ export const ACTION_INFO: Record<
   cart_remove: {
     label: "Sacar productos del carrito",
     desc: "Borrar un renglón o limpiar la venta antes de cobrar, desde el monto indicado. Siempre queda registrado en la auditoría.",
+    unit: "money",
+    reasonRequired: false,
+  },
+  credit_note: {
+    label: "Nota de crédito por importe",
+    desc: "Nota de crédito financiera (importe o % de la factura, sin mover stock) desde el monto indicado. El motivo queda en la nota.",
     unit: "money",
     reasonRequired: false,
   },

@@ -1,19 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { safeNextPath } from "@/lib/auth/redirect";
-import {
-  INTERNAL_HOME_PATH,
-  MFA_ENROLL_PATH,
-  isTotpCode,
-  normalizeTotpCode,
-} from "@/lib/auth/internalMfa";
+import { INTERNAL_HOME_PATH, MFA_ENROLL_PATH, isTotpCode } from "@/lib/auth/internalMfa";
 import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
 import { Spinner } from "@/components/ui/Spinner";
 import { AuthAlert, AuthHeading } from "@/components/auth/AuthBits";
+import { AuthenticatorCarousel } from "@/components/auth/AuthenticatorCarousel";
+import { AuthenticatorLogo } from "@/components/auth/AuthenticatorLogo";
+import { OtpCodeInput } from "@/components/auth/OtpCodeInput";
+import { appFromFriendlyName, factorDisplayName } from "@/lib/auth/authenticatorApps";
 
 type Factor = { id: string; friendly_name?: string | null };
 
@@ -34,6 +32,7 @@ export default function LoginMfaPage({
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -57,25 +56,30 @@ export default function LoginMfaPage({
     };
   }, [next, router]);
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!factorId) return;
-    if (!isTotpCode(code)) {
+  async function verify(value: string) {
+    if (!factorId || submitting) return;
+    if (!isTotpCode(value)) {
       setError("El código tiene 6 dígitos.");
       return;
     }
     setError(null);
     setSubmitting(true);
     const supabase = createClient();
-    const { error: vErr } = await supabase.auth.mfa.challengeAndVerify({ factorId, code });
+    const { error: vErr } = await supabase.auth.mfa.challengeAndVerify({ factorId, code: value });
     if (vErr) {
       setSubmitting(false);
       setCode("");
       setError("Código incorrecto o vencido. Probá con el código nuevo de la app.");
+      requestAnimationFrame(() => codeRef.current?.focus());
       return;
     }
     router.replace(next as never);
     router.refresh();
+  }
+
+  function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    void verify(code);
   }
 
   async function signOut() {
@@ -87,9 +91,12 @@ export default function LoginMfaPage({
   return (
     <>
       <AuthHeading
+        className="mb-6"
         title="Verificación en dos pasos"
-        description="Escribí el código de 6 dígitos que muestra tu app autenticadora (Google Authenticator, 1Password, Authy…)."
+        description="Abrí tu app autenticadora y escribí el código de 6 dígitos de NinjaSoft."
       />
+
+      <AuthenticatorCarousel className="mb-8" />
 
       {loading ? (
         <div className="flex justify-center py-8">
@@ -105,33 +112,42 @@ export default function LoginMfaPage({
       ) : (
         <form onSubmit={onSubmit} className="space-y-5" noValidate>
           {factors.length > 1 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-foreground">App autenticadora</p>
+            <fieldset className="space-y-2">
+              <legend className="mb-2 text-sm font-medium text-foreground">¿Con qué app vas a entrar?</legend>
               <div className="flex flex-wrap gap-2">
-                {factors.map((f) => (
-                  <Button
-                    key={f.id}
-                    type="button"
-                    size="sm"
-                    variant={f.id === factorId ? "primary" : "secondary"}
-                    onClick={() => setFactorId(f.id)}
-                  >
-                    {f.friendly_name || "App autenticadora"}
-                  </Button>
-                ))}
+                {factors.map((f) => {
+                  const app = appFromFriendlyName(f.friendly_name);
+                  return (
+                    <Button
+                      key={f.id}
+                      type="button"
+                      size="sm"
+                      variant={f.id === factorId ? "primary" : "secondary"}
+                      aria-pressed={f.id === factorId}
+                      onClick={() => {
+                        setFactorId(f.id);
+                        codeRef.current?.focus();
+                      }}
+                    >
+                      {app && <AuthenticatorLogo app={app} size={16} decorative />}
+                      {factorDisplayName(f.friendly_name)}
+                    </Button>
+                  );
+                })}
               </div>
-            </div>
+            </fieldset>
           )}
-          <Input
-            label="Código"
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            autoFocus
-            maxLength={6}
-            placeholder="123456"
+          <OtpCodeInput
+            ref={codeRef}
             value={code}
-            onChange={(e) => setCode(normalizeTotpCode(e.target.value))}
-            className="text-center font-mono text-lg tracking-[0.4em]"
+            onChange={(c) => {
+              setCode(c);
+              if (error) setError(null);
+            }}
+            onComplete={(c) => void verify(c)}
+            autoFocus
+            disabled={submitting}
+            invalid={!!error}
           />
           {error && <AuthAlert>{error}</AuthAlert>}
           <Button type="submit" loading={submitting} disabled={code.length !== 6} className="w-full">

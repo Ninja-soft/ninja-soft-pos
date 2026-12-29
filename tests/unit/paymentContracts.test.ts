@@ -88,7 +88,20 @@ import {
   parseNotification as parseDlocalNotification,
   verifySignature as verifyDlocalSignature,
 } from "@/supabase/functions/_shared/dlocalgo";
+import { createHmac } from "node:crypto";
 import { parseVoucher } from "@/supabase/functions/_shared/mpCupon";
+import {
+  buildMpManifest,
+  signMpWebhook,
+  verifyMpSignature,
+} from "@/supabase/functions/_shared/mpSignature";
+import {
+  MP_SIGNATURE_DEFAULT_MODE,
+  MP_SIGNATURE_TOLERANCE_SEC,
+  type MpSignatureMode,
+  decideMpSignature,
+  parseSignatureMode,
+} from "@/supabase/functions/_shared/mpWebhookSignature";
 import {
   decideModo,
   parseCreatedIntention,
@@ -810,6 +823,219 @@ describe("PAY-07 · firma V2-HMAC-SHA256 de dLocal Go", () => {
       JSON.stringify({ payment_id: "DP-99999" }),
     );
     expect(await verifyDlocalSignature(CREDS, raw, header(other))).toBe(false);
+  });
+});
+
+describe("PAY-09 · firma x-signature de Mercado Pago (opcional, report por defecto)", () => {
+  // Clave de prueba armada en el test: nunca la clave real de la app.
+  const SECRET = "pay09-test-webhook-secret";
+  // Reloj fijo: los ts de los fixtures son relativos a este instante.
+  const NOW = Date.parse("2026-11-17T13:00:30Z");
+  const signedMp = ALL.filter(
+    (f) => f.data.kind === "mp.notification" && f.data.mpSignature,
+  );
+
+  // Igual que mpWebhookHandlers: data.id de la query; si no vino, el del aviso.
+  const dataIdOf = (fx: PaymentFixture): string =>
+    new URLSearchParams(fx.query ?? "").get("data.id") ||
+    parseOrderNotification(
+      new URL(`https://hook.test/mp_webhook?${fx.query ?? ""}`),
+      fx.payload,
+    ).orderId ||
+    "";
+  const tsOf = (fx: PaymentFixture) => {
+    const s = fx.mpSignature!;
+    return s.tsUnit === "ms" ? `${s.ts}000` : s.ts;
+  };
+
+  /** Headers x-signature / x-request-id que manda el aviso del fixture. */
+  const headersFor = async (
+    fx: PaymentFixture,
+  ): Promise<{ signature: string | null; requestId: string }> => {
+    const s = fx.mpSignature!;
+    const id = dataIdOf(fx);
+    const ts = tsOf(fx);
+    switch (s.case) {
+      case "valid":
+        return {
+          signature: await signMpWebhook(SECRET, id, s.requestId, ts),
+          requestId: s.requestId,
+        };
+      case "wrong_key":
+        return {
+          signature: await signMpWebhook(
+            "otra-clave-de-prueba",
+            id,
+            s.requestId,
+            ts,
+          ),
+          requestId: s.requestId,
+        };
+      case "other_request_id":
+        return {
+          signature: await signMpWebhook(SECRET, id, `${s.requestId}-otro`, ts),
+          requestId: s.requestId,
+        };
+      case "other_data_id":
+        return {
+          signature: await signMpWebhook(SECRET, `${id}9`, s.requestId, ts),
+          requestId: s.requestId,
+        };
+      case "missing":
+        return { signature: null, requestId: s.requestId };
+      case "no_ts": {
+        const v1 = (await signMpWebhook(SECRET, id, s.requestId, ts)).split(
+          "v1=",
+        )[1];
+        return { signature: `v1=${v1}`, requestId: s.requestId };
+      }
+    }
+  };
+
+  const decide = async (
+    fx: PaymentFixture,
+    mode: MpSignatureMode,
+    secret: string | null = SECRET,
+  ) => {
+    const h = await headersFor(fx);
+    return decideMpSignature({
+      mode,
+      secret,
+      signature: h.signature,
+      requestId: h.requestId,
+      dataId: dataIdOf(fx),
+      nowMs: NOW,
+    });
+  };
+
+  it("cubre válida (s y ms), clave ajena, request-id y data.id ajenos, sin header, sin ts y fuera de ventana", () => {
+    const reasons = new Set(signedMp.map((f) => f.data.expect.signatureReason));
+    expect(reasons).toEqual(
+      new Set([
+        null,
+        "signature_invalid",
+        "signature_missing",
+        "signature_no_ts",
+        "signature_expired",
+      ]),
+    );
+    expect(signedMp.some((f) => f.data.mpSignature!.tsUnit === "ms")).toBe(
+      true,
+    );
+    expect(signedMp.some((f) => f.data.expect.type === "order")).toBe(true);
+  });
+
+  it("el modo por defecto es report: sin fila o con un valor desconocido nunca es enforce", () => {
+    expect(MP_SIGNATURE_DEFAULT_MODE).toBe("report");
+    for (const v of [
+      undefined,
+      null,
+      "",
+      "ENFORCE",
+      "on",
+      true,
+      1,
+      { mode: "enforce" },
+    ]) {
+      expect(parseSignatureMode(v)).toBe("report");
+    }
+    expect(parseSignatureMode("enforce")).toBe("enforce");
+    expect(parseSignatureMode("off")).toBe("off");
+  });
+
+  it.each(
+    signedMp
+      .filter((f) => f.data.expect.manifest)
+      .map((f) => [label(f), f] as const),
+  )(
+    "%s: manifest de la doc y HMAC-SHA256 hex (contra node:crypto)",
+    async (_l, f) => {
+      const s = f.data.mpSignature!;
+      const manifest = buildMpManifest(
+        dataIdOf(f.data),
+        s.requestId,
+        tsOf(f.data),
+      );
+      expect(manifest).toBe(f.data.expect.manifest);
+      const v1 = createHmac("sha256", SECRET).update(manifest).digest("hex");
+      expect(
+        await signMpWebhook(
+          SECRET,
+          dataIdOf(f.data),
+          s.requestId,
+          tsOf(f.data),
+        ),
+      ).toBe(`ts=${tsOf(f.data)},v1=${v1}`);
+    },
+  );
+
+  it("data.id alfanumérico (order, ts en ms) va en minúsculas: manifest y HMAC armados aparte", async () => {
+    const fx = signedMp.find((f) => f.data.expect.type === "order")!.data;
+    const id = dataIdOf(fx);
+    const rid = fx.mpSignature!.requestId;
+    const ts = tsOf(fx);
+    expect(id).not.toBe(id.toLowerCase());
+    expect(ts).toHaveLength(13);
+    const manifest = `id:${id.toLowerCase()};request-id:${rid};ts:${ts};`;
+    expect(buildMpManifest(id, rid, ts)).toBe(manifest);
+    const v1 = createHmac("sha256", SECRET).update(manifest).digest("hex");
+    expect(await signMpWebhook(SECRET, id, rid, ts)).toBe(`ts=${ts},v1=${v1}`);
+  });
+
+  it.each(signedMp.map((f) => [label(f), f] as const))(
+    "%s: report anota el motivo y sigue; enforce sólo corta si la firma no valida; off no mira",
+    async (_l, f) => {
+      const reason = f.data.expect.signatureReason ?? null;
+      expect(await decide(f.data, "report")).toEqual({
+        action: "continue",
+        reason,
+      });
+      expect(await decide(f.data, "enforce")).toEqual(
+        reason
+          ? { action: "reject", reason }
+          : { action: "continue", reason: null },
+      );
+      expect(await decide(f.data, "off")).toEqual({
+        action: "continue",
+        reason: null,
+      });
+    },
+  );
+
+  it.each(signedMp.map((f) => [label(f), f] as const))(
+    "%s sin secreto cargado: signature_missing_secret y nunca corta",
+    async (_l, f) => {
+      for (const mode of ["report", "enforce"] as const) {
+        expect(await decide(f.data, mode, null)).toEqual({
+          action: "continue",
+          reason: "signature_missing_secret",
+        });
+      }
+    },
+  );
+
+  it("ventana anti-replay: la misma firma válida vence pasados 10 min (en s y en ms)", async () => {
+    expect(MP_SIGNATURE_TOLERANCE_SEC).toBe(600);
+    for (const f of signedMp.filter(
+      (x) =>
+        x.data.mpSignature!.case === "valid" &&
+        x.data.expect.signatureReason === null,
+    )) {
+      const h = await headersFor(f.data);
+      const tsMs = Number(f.data.mpSignature!.ts) * 1000;
+      const at = (nowMs: number) =>
+        verifyMpSignature({
+          secret: SECRET,
+          signature: h.signature,
+          requestId: h.requestId,
+          dataId: dataIdOf(f.data),
+          nowMs,
+          toleranceSec: MP_SIGNATURE_TOLERANCE_SEC,
+        });
+      expect(await at(tsMs + 599_000), label(f)).toBe("valid");
+      expect(await at(tsMs + 601_000), label(f)).toBe("expired");
+      expect(await at(tsMs - 601_000), label(f)).toBe("expired");
+    }
   });
 });
 

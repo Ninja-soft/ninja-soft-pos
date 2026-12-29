@@ -54,6 +54,23 @@ export interface PaymentFixture {
    * clave de prueba (la firma nunca vive en el fixture).
    */
   signature?: "valid" | "wrong_key" | "tampered_body" | "malformed";
+  /**
+   * PAY-09 · Mercado Pago: cómo arma el test `x-signature` / `x-request-id`
+   * con la clave de prueba (la firma nunca vive en el fixture). `ts` en
+   * segundos; con `tsUnit: "ms"` el header lo manda en milisegundos.
+   */
+  mpSignature?: {
+    case:
+      | "valid"
+      | "wrong_key"
+      | "other_request_id"
+      | "other_data_id"
+      | "missing"
+      | "no_ts";
+    ts: string;
+    tsUnit?: "s" | "ms";
+    requestId: string;
+  };
   payload: unknown;
   expect: {
     status?: ContractStatus;
@@ -74,6 +91,10 @@ export interface PaymentFixture {
     code?: string | null;
     /** PAY-07 · dLocal Go: ¿la firma V2-HMAC-SHA256 es válida? */
     signatureValid?: boolean;
+    /** PAY-09 · MP: manifest exacto que se firma (doc "Validar origen"). */
+    manifest?: string;
+    /** PAY-09 · MP: motivo de decideMpSignature con secreto (null = firma válida). */
+    signatureReason?: string | null;
   };
 }
 

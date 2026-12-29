@@ -3,6 +3,8 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import type { SampleBrand } from "@/lib/tickets/sample";
 import {
   normalizePrintProfiles,
@@ -33,10 +35,12 @@ export function usePrintProfiles(enabled = true) {
     queryKey: ["print-profiles"],
     enabled,
     queryFn: async (): Promise<unknown> => {
-      const { data } = await supabase
-        .from("pos_settings")
-        .select("print_profiles")
-        .maybeSingle();
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) return null;
+      const { data } = await tenantScoped(
+        supabase.from("pos_settings").select("print_profiles"),
+        tenantId,
+      ).maybeSingle();
       return (data as { print_profiles?: unknown } | null)?.print_profiles ?? null;
     },
   });
@@ -92,13 +96,18 @@ export function useTenantTicketBranding(enabled = true) {
     queryFn: async (): Promise<SampleBrand | null> => {
       // ADR-124: el nombre de fantasía y el de la cuenta van aparte (tolerante a
       // la migración sin aplicar) para el encabezado comercial del comprobante.
+      const tenantId = await getCurrentTenantId();
       const [{ data }, names] = await Promise.all([
-        supabase
-          .from("tenant_branding")
-          .select(
-            "logo_url, legal_name, accent, cuit, phone, address, ticket_footer, ticket_width, ticket_title, ticket_legend, ticket_show_qr, ticket_show_logo, iva_condition",
-          )
-          .maybeSingle(),
+        tenantId
+          ? tenantScoped(
+              supabase
+                .from("tenant_branding")
+                .select(
+                  "logo_url, legal_name, accent, cuit, phone, address, ticket_footer, ticket_width, ticket_title, ticket_legend, ticket_show_qr, ticket_show_logo, iva_condition",
+                ),
+              tenantId,
+            ).maybeSingle()
+          : Promise.resolve({ data: null }),
         fetchBusinessName().catch(() => null),
       ]);
       const brand = (data as SampleBrand | null) ?? null;

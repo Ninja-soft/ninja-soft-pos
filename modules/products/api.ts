@@ -1,3 +1,5 @@
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { createClient } from "@/lib/supabase/client";
 import type { Tables } from "@/types/database";
 import type { Paged } from "@/lib/utils/pagination";
@@ -714,7 +716,10 @@ export const pluSettingsApi = {
   get: async (): Promise<PluSettings> => {
     const supabase = createClient();
     // plu_* y plu_prompted aún no están en los tipos generados: select("*") + cast.
-    const { data } = await supabase.from("pos_settings").select("*").maybeSingle();
+    const tenantId = await getCurrentTenantId();
+    const { data } = tenantId
+      ? await tenantScoped(supabase.from("pos_settings").select("*"), tenantId).maybeSingle()
+      : { data: null };
     const row =
       (data as unknown as {
         plu_enabled?: boolean;

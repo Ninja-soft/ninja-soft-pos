@@ -9,6 +9,8 @@ import { Switch } from "@/components/ui/Switch";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
 import { createClient } from "@/lib/supabase/client";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { cn } from "@/lib/utils/cn";
 import { useProviderPlans, usePaymentPlanMutations } from "@/modules/pos/hooks";
 import { WEEKDAY_SHORT, planCode, type PaymentPlan } from "@/modules/pos/api";
@@ -107,9 +109,12 @@ export function PaymentPlansGridModal({
     queryKey: ["method-config", providerKey],
     enabled: open,
     queryFn: async (): Promise<{ config: MethodConfig; surcharge: number }> => {
-      const { data } = await supabase
-        .from("tenant_payment_methods")
-        .select("config, surcharge_pct")
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) return { config: {}, surcharge: 0 };
+      const { data } = await tenantScoped(
+        supabase.from("tenant_payment_methods").select("config, surcharge_pct"),
+        tenantId,
+      )
         .eq("provider_key", providerKey)
         .maybeSingle();
       return {
@@ -145,15 +150,20 @@ export function PaymentPlansGridModal({
 
   const saveConfig = useMutation({
     mutationFn: async (patch: MethodConfig) => {
-      const { data: row } = await supabase
-        .from("tenant_payment_methods")
-        .select("config")
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) throw new Error("no_tenant");
+      const { data: row } = await tenantScoped(
+        supabase.from("tenant_payment_methods").select("config"),
+        tenantId,
+      )
         .eq("provider_key", providerKey)
         .maybeSingle();
       const cur = (row?.config as Record<string, unknown>) ?? {};
+      // Misma fila que se leyó: también filtrada por el negocio activo.
       const { error } = await supabase
         .from("tenant_payment_methods")
         .update({ config: { ...cur, ...patch } })
+        .eq("tenant_id", tenantId)
         .eq("provider_key", providerKey);
       if (error) throw error;
     },
@@ -175,18 +185,23 @@ export function PaymentPlansGridModal({
         });
         return;
       }
-      const { data: row } = await supabase
-        .from("tenant_payment_methods")
-        .select("config")
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) throw new Error("no_tenant");
+      const { data: row } = await tenantScoped(
+        supabase.from("tenant_payment_methods").select("config"),
+        tenantId,
+      )
         .eq("provider_key", providerKey)
         .maybeSingle();
       const cur = (row?.config as Record<string, unknown>) ?? {};
+      // Misma fila que se leyó: también filtrada por el negocio activo.
       const { error } = await supabase
         .from("tenant_payment_methods")
         .update({
           surcharge_pct: Number(globalPct) || 0,
           config: { ...cur, plan_mode: globalMode ? "global" : "plans", merchant_numbers: cleanMerchants(merchants) },
         })
+        .eq("tenant_id", tenantId)
         .eq("provider_key", providerKey);
       if (error) throw error;
       // Modo global → planes inactivos (no se ofrecen). Modo planes → activos.

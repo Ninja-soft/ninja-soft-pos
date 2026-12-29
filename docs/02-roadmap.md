@@ -1267,12 +1267,13 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] Cabeza de la cadena anclada fuera de la base: ancla diaria (03:00 ART) con el sha256 del JSON canónico de `audit_chain_heads` por email a operaciones y en el bucket privado `audit-anchors` (`AAAA/MM/DD.json`, sin sobrescribir), fila en `audit_anchors` y `audit_chain_verify_anchor(fecha)` (ADR-207). *(SEC-40, 2026-12-27)*
   - [ ] Pendiente: alertas (muchos PIN fallidos, anulaciones fuera de horario) y botón de verificación (cadena y ancla) en el panel interno.
 
-- [~] **H118: Panel del dueño operativo y por sucursal.** *(2026-10-12, ADR-051: tarjetas, gráficos y selector hechos; 2026-10-13, ADR-083: `current_tenant_id()` con membresía hecho; `tenantScoped()` y lint pendientes)* · *BASE `panel_dueno` (existe) + OPTIONAL `metricas_avanzadas` (existe) para comparativos largos.*
+- [~] **H118: Panel del dueño operativo y por sucursal.** *(2026-10-12, ADR-051: tarjetas, gráficos y selector hechos; 2026-10-13, ADR-083: `current_tenant_id()` con membresía hecho; 2026-12-29, PLT-37: `tenantScoped()` y lint hechos; `EXPLAIN` pendiente)* · *BASE `panel_dueno` (existe) + OPTIONAL `metricas_avanzadas` (existe) para comparativos largos.*
   - [x] Tarjetas Negocio, Plan y Uso rehechas (uso con barras y límites, incluye cajas por sucursal y usuarios en baja).
   - [x] Gráficos con ECharts: ventas de hoy vs ayer por sucursal y por hora, cajas abiertas, personal activo por estado; selector Todas / sucursal.
   - [x] `current_tenant_id()` valida la membresía activa (o staff en `internal_scope()`) y todas las policies la llaman como initplan `(select current_tenant_id())`; `ensure_current_tenant()` corrige un negocio activo inválido (ADR-083, raíz de S-07).
   - [x] Membresía también en las Edge Functions que leen el claim: helper `requireTenantMember` (`supabase/functions/_shared/tenantAuth.ts` + lógica pura `tenantMember.ts`: miembro activo de `tenant_users` y usuario sin ban de Auth ni `suspended_at`, mismas respuestas 401 / 400 / 403) en `tiendita_copy_image` (copiaba con service_role sin chequear) y en `talo`, `ualabis`, `viumi`, `dlocalgo`, `getnet`, `gocuotas`, `mobbex_create_qr`, `mp_create_qr`, `mp_point` y `mp_cupon`; `tests/unit/edgeMembership.test.ts` falla si una Edge lee el claim sin helper, RPC guard o consulta a `tenant_users` (allowlist con motivo). *(SEC-27, 2026-11-17; el resto del chequeo inline pasó al helper en SEC-27b, 2026-12-26.)*
-  - [ ] Pendiente: medir con `EXPLAIN` en producción, helper `tenantScoped()` y regla de lint para lecturas del panel del negocio sin filtro por negocio (lista en la auditoría §9).
+  - [x] Helper `tenantScoped()` (`lib/supabase/tenantScoped.ts`) y regla de lint `no-unscoped-tenant-read` (`eslint-rules/`, warning en `app/(app)` y `modules/`, tablas desde `types/database.ts`); migradas las lecturas de la auditoría §9 (`pos_settings`, `tenant_payment_methods`, `tenant_branding`); el resto queda como aviso. `tests/unit/noUnscopedTenantRead.test.ts`. *(PLT-37, 2026-12-29)*
+  - [ ] Pendiente: medir con `EXPLAIN` en producción.
 
 - [~] **H119: Más acciones bajo PIN (parcial: cambio de precio y cajón hechos, ADR-056 y ADR-063).** · *BASE `pin_supervisor`. Requiere H116.*
   - [x] Cambio de precio en la línea con precio resuelto en el servidor: `create_sale` valida el precio y el cambio manual pide PIN de `cambio_precio` (`20261019100000_precio_servidor`, ADR-056). *(Auditoría 2026-11-05.)*
@@ -1916,7 +1917,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
-| **F17** | 102/133 | 18 | 13 | 77% | 83% |
+| **F17** | 103/134 | 18 | 13 | 77% | 84% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 38/81 | 0 | 43 | 47% | 47% |
@@ -1925,7 +1926,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 37/135 | 11 | 87 | 27% | 31% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 733/1349 | 320 | 296 | 54% | 66% |
+| **Total** | 734/1350 | 320 | 296 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

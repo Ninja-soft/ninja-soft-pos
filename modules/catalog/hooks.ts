@@ -2,6 +2,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { catalogPriceApi, type MarketOffer, type PriceReference } from "./priceReference";
 
 // ¿El tenant compró/recibió algún catálogo? Determina si mostramos el control de
@@ -21,10 +23,9 @@ export function useCatalogHintSetting() {
     queryKey: ["catalog", "hint-setting"],
     queryFn: async (): Promise<boolean> => {
       const supabase = createClient();
-      const { data } = await supabase
-        .from("pos_settings")
-        .select("*")
-        .maybeSingle();
+      const tenantId = await getCurrentTenantId();
+      if (!tenantId) return true;
+      const { data } = await tenantScoped(supabase.from("pos_settings").select("*"), tenantId).maybeSingle();
       const row =
         (data as unknown as { show_catalog_price_hints?: boolean } | null) ??
         null;

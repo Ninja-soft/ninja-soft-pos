@@ -1,3 +1,4 @@
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
 import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { createClient } from "@/lib/supabase/client";
 import type { Json, Tables } from "@/types/database";
@@ -358,10 +359,12 @@ export const salesApi = {
 
   numberFormat: async (): Promise<{ prefix: string; pad: number }> => {
     const supabase = createClient();
-    const { data } = await supabase
-      .from("pos_settings")
-      .select("sale_prefix, sale_pad")
-      .maybeSingle();
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return { prefix: "", pad: 0 };
+    const { data } = await tenantScoped(
+      supabase.from("pos_settings").select("sale_prefix, sale_pad"),
+      tenantId,
+    ).maybeSingle();
     return {
       prefix: (data?.sale_prefix as string) ?? "",
       pad: Number(data?.sale_pad) || 0,
@@ -517,10 +520,13 @@ export interface ReturnSettings {
 export const returnSettingsApi = {
   get: async (): Promise<ReturnSettings> => {
     const supabase = createClient();
-    const { data } = await supabase
-      .from("pos_settings")
-      .select("return_policy, voucher_validity_months")
-      .maybeSingle();
+    const tenantId = await getCurrentTenantId();
+    const { data } = tenantId
+      ? await tenantScoped(
+        supabase.from("pos_settings").select("return_policy, voucher_validity_months"),
+        tenantId,
+      ).maybeSingle()
+      : { data: null };
     const d = data as { return_policy?: string; voucher_validity_months?: number | null } | null;
     return {
       return_policy: (d?.return_policy as ReturnPolicy) ?? "cashier_choice",

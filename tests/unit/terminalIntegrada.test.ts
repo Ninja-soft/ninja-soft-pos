@@ -41,7 +41,15 @@ import {
   normalizeResult,
   toCardVoucher,
 } from "@/lib/payments/terminal/normalize";
-import { integrationProblem, parseIntegration, withIntegration, bridgeUrlOk } from "@/lib/payments/terminal/config";
+import {
+  ADAPTER_SPEC_STATUS,
+  adapterCanCharge,
+  chargeableIntegratedTerminal,
+  integrationProblem,
+  parseIntegration,
+  withIntegration,
+  bridgeUrlOk,
+} from "@/lib/payments/terminal/config";
 import { BridgeTransport, b64decode, b64encode } from "@/lib/payments/terminal/transports";
 import { pickIntegratedTerminal, type PaymentTerminal } from "@/lib/payments/terminals";
 import { INTEGRATED_CARD_TENDER_ID, integratedCardTender, type TenderDef } from "@/lib/pos/tenders";
@@ -286,6 +294,17 @@ describe("Payway VPI (fuente pública no oficial)", () => {
       expect(a.specStatus).toBe("pending_kit");
       await expect(a.sale({ amount: 1, installments: 1, reference: "r" })).rejects.toMatchObject({ code: "spec_pending" });
     }
+  });
+
+  it("HW-10: el espejo estático del estado del protocolo coincide con los adaptadores", () => {
+    const [pc] = memoryPair();
+    for (const a of [new GetnetAdapter(pc), new FiservPosnetAdapter(pc), new PaywayAdapter(pc), new SimulatorAdapter()]) {
+      expect(ADAPTER_SPEC_STATUS[a.key]).toBe(a.specStatus);
+    }
+    expect(adapterCanCharge("getnet")).toBe(false);
+    expect(adapterCanCharge("fiserv_posnet")).toBe(false);
+    expect(adapterCanCharge("payway_lapos")).toBe(true);
+    expect(adapterCanCharge("simulator")).toBe(true);
   });
 });
 
@@ -577,6 +596,37 @@ describe("configuración", () => {
     expect(pickIntegratedTerminal({ terminals: ts, storeId: "s1", registerId: "r1" }).terminal?.id).toBe("b");
     expect(pickIntegratedTerminal({ terminals: ts, storeId: "s1", registerId: "r3" }).terminal?.id).toBe("a");
     expect(pickIntegratedTerminal({ terminals: ts, storeId: "s2", registerId: null }).reason).toBe("none");
+  });
+
+  it("HW-10: una caja con Getnet o Fiserv configurado no ve Tarjeta en terminal", () => {
+    const base: PaymentTerminal = {
+      id: "g",
+      store_id: "s1",
+      cash_register_id: "r1",
+      provider_key: "getnet",
+      kind: "posnet_integrado",
+      external_id: "T1",
+      environment: null,
+      label: "Getnet Caja 1",
+      merchant_number: null,
+      acquirer: null,
+      is_default: false,
+      active: true,
+      last_seen_at: null,
+    };
+    const getnet = { ...base, external_meta: withIntegration(null, { ...parseIntegration(null), adapter: "getnet", transport: "webserial" }) };
+    const fiserv = { ...base, provider_key: "fiserv", external_meta: withIntegration(null, { ...parseIntegration(null), adapter: "fiserv_posnet", transport: "webserial" }) };
+    const payway = { ...base, provider_key: "payway", external_meta: withIntegration(null, { ...parseIntegration(null), adapter: "payway_lapos", transport: "webserial" }) };
+    const sim = { ...base, external_meta: withIntegration(null, parseIntegration(null)) };
+    const pick = (t: PaymentTerminal) =>
+      chargeableIntegratedTerminal(pickIntegratedTerminal({ terminals: [t], storeId: "s1", registerId: "r1" }).terminal);
+    // La caja la tiene elegida, pero no se ofrece para cobrar.
+    expect(pickIntegratedTerminal({ terminals: [getnet], storeId: "s1", registerId: "r1" }).terminal?.id).toBe("g");
+    expect(pick(getnet)).toBeNull();
+    expect(pick(fiserv)).toBeNull();
+    expect(pick(payway)?.id).toBe("g");
+    expect(pick(sim)?.id).toBe("g");
+    expect(chargeableIntegratedTerminal(null)).toBeNull();
   });
 });
 

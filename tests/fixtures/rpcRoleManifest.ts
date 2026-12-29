@@ -326,6 +326,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "mark_pending_charge_shared(p_id uuid, p_via text, p_to text)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta invalid_channel antes del guard de rol; falta probarla con una entidad real." },
   "mark_waitlist_notice_sent(p_notice_id uuid)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta notice_not_found antes del guard de rol; falta probarla con una entidad real." },
   "ml_account_disconnect(p_account uuid, p_reason text)": { min: "cashier" },
+  "ml_account_set_writes(p_account uuid, p_enabled boolean)": { min: "owner", note: "PLT-55: sólo el dueño habilita la escritura en ML (rls-mercadolibre.test.ts)." },
   "ml_account_settings_save(p_account uuid, p jsonb)": { min: "cashier" },
   "ml_billing_settings_save(p_account uuid, p jsonb)": { min: "cashier" },
   "ml_board_card_set(p_board text, p_account uuid, p_ref_key text, p jsonb)": { min: "cashier" },

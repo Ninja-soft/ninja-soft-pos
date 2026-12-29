@@ -85,10 +85,12 @@ export interface SetupInput {
   invoiceConfirmed: boolean;
   /** Llegó al menos una notificación por webhook (los tópicos están tildados). */
   webhookSeen: boolean;
+  /** PLT-55: la cuenta escribe en ML (false = sólo lectura). Sin dato = habilitada (cuentas anteriores). */
+  writesEnabled?: boolean;
 }
 
 export interface SetupStep {
-  key: "account" | "stock" | "prices" | "invoice" | "topics";
+  key: "account" | "stock" | "prices" | "invoice" | "topics" | "writes";
   label: string;
   hint: string;
   done: boolean;
@@ -127,11 +129,30 @@ export function setupSteps(i: SetupInput): SetupStep[] {
       hint: "Llega la primera notificación cuando NinjaSoft tiene los tópicos activos. Mientras tanto, todo se revisa cada 10 minutos.",
       done: i.webhookSeen,
     },
+    {
+      key: "writes",
+      label: "Escritura en Mercado Libre",
+      hint:
+        i.writesEnabled === false
+          ? "La cuenta está en sólo lectura: todavía no se manda stock ni precio. Revisá los vínculos y habilitá la escritura."
+          : "El stock y el precio de lo vinculado se mandan solos.",
+      done: i.writesEnabled !== false,
+    },
   ];
 }
 
-/** Se muestra mientras falte algo y la cuenta tenga menos de 30 días. */
+/** Se muestra mientras falte algo y la cuenta tenga menos de 30 días (o mientras esté en sólo lectura). */
 export function showSetup(steps: SetupStep[], connectedAt: string, now = Date.now()): boolean {
+  // PLT-55: mientras la cuenta esté en sólo lectura se muestra siempre.
+  if (steps.some((s) => s.key === "writes" && !s.done)) return true;
   const days = (now - Date.parse(connectedAt)) / 86_400_000;
   return steps.some((s) => !s.done) && Number.isFinite(days) && days < 30;
+}
+
+/** PLT-55: aviso del botón "Habilitar escritura" con las publicaciones que quedarían con 0. */
+export function zeroWarning(zero: number): string {
+  if (zero <= 0) return "Ninguna publicación vinculada queda con stock 0.";
+  return zero === 1
+    ? "1 publicación vinculada va a quedar con stock 0 en Mercado Libre."
+    : `${zero} publicaciones vinculadas van a quedar con stock 0 en Mercado Libre.`;
 }

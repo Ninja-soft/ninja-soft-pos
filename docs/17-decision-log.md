@@ -9244,3 +9244,33 @@ FIS-048 dejó el modelo y las RPC del worker (`platform_doc_claim` / `mark_sendi
 `select cron.unschedule('platform-invoicing');`, `drop function` de las cinco funciones nuevas y, si hace falta, `alter table platform_auto_documents drop column fiscal_link_error;` (vacía hasta que haya CUIT). La Edge se puede dejar desplegada: sin el cron no corre.
 
 ---
+
+## ADR-253: Cuenta de Mercado Libre nueva en sólo lectura hasta que el dueño habilita la escritura (PLT-55)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207260000_plt55_ml_writes_enabled.sql` · **Edge:** `ml_worker` · **Base:** ADR-104 (integración ML), ADR-132 (Gestor y checklist de puesta en marcha), roadmap H170 P1
+
+### Contexto
+
+Al conectar una cuenta, el worker empuja stock y precio de todo lo vinculado. Si los vínculos o la sucursal del stock están mal, `stock_push` deja publicaciones de ML en 0. `ml_accounts` no tenía un modo de sólo lectura.
+
+### Decisión
+
+1. **`ml_accounts.writes_enabled`**: `add column ... not null default true` (las cuentas existentes quedan en `true` y no cambian) y después `set default false` (una cuenta que se conecta por primera vez arranca en sólo lectura). Una reconexión reutiliza la fila y conserva el valor.
+2. **Corte en el worker**: antes de `stock_push`, `price_push` e `item_status`, `processJob` consulta `ml_account_writes_enabled(p_account)` (service_role; cuenta inexistente o dada de baja = `false`). Sólo `true` habilita; si no, el trabajo termina `done` con la nota `writes_disabled` sin llamar a ML. Lecturas, respuestas a preguntas, subida de facturas y refrescos no cambian.
+3. **`ml_account_set_writes(p_account, p_enabled)`**: sólo el dueño (`stock_my_role() = 'owner'`, además de `ml_assert`); habilitar exige la feature `mercadolibre`, volver a sólo lectura no. Audita `ml_writes_enabled` / `ml_writes_disabled` con lo vinculado y las publicaciones en 0. Al habilitar reencola `stock_push` y `price_push` de lo vinculado (con coalescing), porque lo descartado mientras estaba apagado no se reintenta.
+4. **`ml_writes_preview(p_account)`** (dueño o encargado, STABLE): publicaciones vinculadas, cuántas publicarían 0 (suma del stock publicable de sus vínculos = 0; sin Full ni multiorigen) y cuántas no tienen vínculo.
+5. **UI**: paso "Escritura en Mercado Libre" en la puesta en marcha del Gestor (`setupSteps`), que se muestra siempre mientras la cuenta esté en sólo lectura (aunque tenga más de 30 días o se haya cerrado), con "Habilitar escritura" → confirmación con la vista previa. Badge "Sólo lectura" junto al estado de la cuenta.
+
+**Alternativas descartadas.** (a) Meter `writes_enabled` en `push_enabled` de los snapshots: no cubre `item_status` y obliga a recrear dos funciones. (b) Bloquear el encolado: el reencolado al habilitar ya resuelve el atraso y la cola queda como historial.
+
+### Riesgos y seguimiento
+
+- Las escrituras que no pasan por la cola (publicar desde el POS con `ml_api`, acciones de posventa del Gestor) son explícitas del usuario y no se cortan.
+- Un `item_status` (pausar o activar) pedido en sólo lectura se descarta; no se reencola al habilitar.
+- PLT-56 replica `writes_enabled` (default false) en `channel_accounts`.
+
+### Rollback
+
+Redeploy de `ml_worker` anterior; `drop function ml_account_set_writes(uuid, boolean), ml_writes_preview(uuid), ml_account_writes_enabled(uuid);` y `alter table ml_accounts drop column writes_enabled;`.
+
+---

@@ -7915,6 +7915,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "ml_account_set_writes(p_account uuid, p_enabled boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "ml_account_settings_save(p_account uuid, p jsonb)"
     },
     {
@@ -7923,6 +7930,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "ml_account_upsert(p_tenant uuid, p_user uuid, p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "ml_account_writes_enabled(p_account uuid)"
     },
     {
       "anon": false,
@@ -8567,6 +8581,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "ml_token_save(p_account uuid, p_lock uuid, p_access text, p_refresh text, p_expires_at timestamp with time zone, p_scope text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "ml_writes_preview(p_account uuid)"
     },
     {
       "anon": false,

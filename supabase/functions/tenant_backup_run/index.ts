@@ -1,5 +1,5 @@
 // =============================================================================
-// Edge Function: tenant_backup_run (SEC-48 · ADR-247): backup diario de los
+// Edge Function: tenant_backup_run (SEC-48 · ADR-249): backup diario de los
 // datos de cada negocio con la feature `backup`.
 //
 // Cron (pg_cron + pg_net, job `tenant-backup`, cada 10 min de 04:09 a 05:59

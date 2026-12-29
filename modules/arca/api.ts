@@ -79,6 +79,8 @@ export interface ArcaSettings {
   contingency_since: string | null;
   /** ADR-155: qué propone la hoja de cobro (sin la migración no viene). */
   ticket_mode?: TicketMode;
+  /** FIS-003 (ADR-244): reenviar el comprobante con CAE por email (sin la migración no viene). */
+  email_on_cae?: boolean;
 }
 
 export interface ArcaCertificate {
@@ -144,6 +146,14 @@ export interface ArcaConfig {
   counts: Partial<Record<FiscalStatus, number>>;
   caea: CaeaRow[];
   dead_letter: number;
+}
+
+/** FIS-002: estado mínimo del comprobante de una venta (para listas). */
+export interface SaleCaeStatus {
+  sale_id: string;
+  status: string;
+  cae: string | null;
+  cbte_nro: number | null;
 }
 
 export interface FiscalDocument {
@@ -265,7 +275,7 @@ const DOC_COLS =
 export const arcaApi = {
   config: () => rpc<ArcaConfig>("arca_config_get"),
   status: () => rpc<ArcaStatus>("arca_status"),
-  saveSettings: (p: Partial<Pick<ArcaSettings, "enabled" | "auth_mode" | "max_attempts" | "homo_min_approved" | "caea_enabled" | "caea_pto_vta" | "caea_timeout_seconds">>) =>
+  saveSettings: (p: Partial<Pick<ArcaSettings, "enabled" | "auth_mode" | "max_attempts" | "homo_min_approved" | "caea_enabled" | "caea_pto_vta" | "caea_timeout_seconds" | "email_on_cae">>) =>
     rpc<ArcaSettings>("arca_settings_save", { p }),
   setEnvironment: (env: ArcaEnv, reason?: string) =>
     rpc<{ ok: boolean }>("arca_set_environment", { p_environment: env, p_reason: reason ?? null }),
@@ -298,6 +308,26 @@ export const arcaApi = {
         .neq("status", "cancelado")
         .order("created_at", { ascending: false }),
     ) ?? [],
+  /**
+   * FIS-002: ¿qué ventas de la lista ya tienen CAE? Sólo el comprobante de la
+   * venta (origin sale), columnas mínimas, en lotes de 100 ventas (RLS).
+   */
+  salesCaeStatus: async (saleIds: string[]): Promise<SaleCaeStatus[]> => {
+    const ids = [...new Set(saleIds)];
+    const out: SaleCaeStatus[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const rows = check(
+        await loose()
+          .from<SaleCaeStatus[]>("fiscal_documents")
+          .select("sale_id, status, cae, cbte_nro")
+          .in("sale_id", ids.slice(i, i + 100))
+          .eq("origin", "sale")
+          .neq("status", "cancelado"),
+      );
+      out.push(...(rows ?? []));
+    }
+    return out;
+  },
   events: async (limit = 30): Promise<FiscalEvent[]> =>
     check(
       await loose()

@@ -1,6 +1,6 @@
 // @vitest-environment node
 // =============================================================================
-// SEC-48 · ADR-247: backup diario y soporte prioritario
+// SEC-48 · ADR-249: backup diario y soporte prioritario
 // (migración 20270206113000_sec48_backup_soporte).
 //   · tenant_backups no se lee directo: todo por RPC.
 //   · tenant_backups_list / tenant_backup_authorize_download: sólo dueño o

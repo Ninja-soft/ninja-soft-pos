@@ -1,4 +1,4 @@
-// Soporte prioritario (SEC-48 · ADR-247): soporte por WhatsApp con respuesta en
+// Soporte prioritario (SEC-48 · ADR-249): soporte por WhatsApp con respuesta en
 // menos de 4 h hábiles para los negocios con la feature `soporte_prioritario`.
 // El número es un setting de plataforma (system_settings 'support_whatsapp')
 // que carga el staff desde el panel interno; la base sólo lo devuelve a los

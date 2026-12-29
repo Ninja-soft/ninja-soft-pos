@@ -1,5 +1,34 @@
 [
   {
+    "version": "0.2.10",
+    "date": "2026-12-29",
+    "time": "10:36",
+    "title": "Acerca de, logos de apps de MFA e ingreso del staff",
+    "changes": [
+      "Nueva página Acerca de con la versión siempre a la vista y el historial de novedades.",
+      "Al activar la verificación en dos pasos se ven las apps autenticadoras para elegir, con su logo.",
+      "Link sutil \"Ingreso staff\" en el login para entrar directo al panel interno.",
+      "Panel de marca del login con puntos más suaves y destellos de degradado.",
+      "Monitoreo: el chequeo de salud responde igual por GET y HEAD y espera hasta 10 s."
+    ]
+  },
+  {
+    "version": "0.2.9",
+    "date": "2026-12-29",
+    "time": "09:43",
+    "title": "Facturación automática, botón de arrepentimiento y controles fiscales",
+    "changes": [
+      "Facturación automática de NinjaPos: el comprobante de tu pago llega por email con el PDF adjunto.",
+      "Botón de arrepentimiento para revocar la contratación, con código de identificación y reintegro.",
+      "El comprobante con CAE se reenvía solo por email cuando ARCA lo aprueba, y el ticket se actualiza con el CAE.",
+      "Conciliación periódica de la numeración de comprobantes contra ARCA por punto de venta.",
+      "Las devoluciones revierten en proporción las percepciones cobradas.",
+      "Los emails del sistema pueden llevar archivos adjuntos.",
+      "Seguridad: el acceso anónimo sólo puede leer planes y funciones.",
+      "Operación: control de corridas de los procesos automáticos de la plataforma y crons que leen su dirección de la configuración."
+    ]
+  },
+  {
     "version": "0.2.8",
     "date": "2026-12-28",
     "time": "09:07",

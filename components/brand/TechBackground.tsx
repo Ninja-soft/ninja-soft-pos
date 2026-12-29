@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils/cn";
 // movimiento" queda la grilla quieta.
 
 const GAP = 40;
-const DOT = 3; // radio de los puntos
+const DOT = 3; // radio de los puntos (por defecto; prop `dotRadius`)
 const WAVE_EVERY = 6500;
 const WAVE_SPEED = 0.42; // px por ms
 const BAND = 80; // ancho de la onda
@@ -29,10 +29,16 @@ type Spark = { c: number; r: number; born: number };
 
 export function TechBackground({
   dotColor = "rgba(17,12,34,0.09)",
+  dotRadius = DOT,
+  intensity = 1,
   className,
 }: {
   /** Color de la grilla base (en oscuro, un blanco muy tenue). */
   dotColor?: string;
+  /** Radio de los puntos en px (3 por defecto). */
+  dotRadius?: number;
+  /** Multiplicador de la opacidad de la onda y los destellos (1 por defecto). */
+  intensity?: number;
   /** Clases extra del canvas (p. ej. la máscara que lo aleja del texto). */
   className?: string;
 }) {
@@ -85,8 +91,8 @@ export function TechBackground({
         for (let c = 0; c < cols; c++) {
           const x = c * GAP + GAP / 2;
           const y = r * GAP + GAP / 2;
-          bctx.moveTo(x + DOT, y);
-          bctx.arc(x, y, DOT, 0, Math.PI * 2);
+          bctx.moveTo(x + dotRadius, y);
+          bctx.arc(x, y, dotRadius, 0, Math.PI * 2);
         }
       bctx.fill();
     };
@@ -117,9 +123,9 @@ export function TechBackground({
             const d = Math.abs(Math.hypot(x - cx, y) - radius);
             if (d > BAND) continue;
             const glow = (1 - d / BAND) * fade;
-            ctx.fillStyle = `rgba(${colTint[c]},${(glow * 0.55).toFixed(3)})`;
+            ctx.fillStyle = `rgba(${colTint[c]},${(glow * 0.55 * intensity).toFixed(3)})`;
             ctx.beginPath();
-            ctx.arc(x, y, DOT + glow * 2.2, 0, Math.PI * 2);
+            ctx.arc(x, y, dotRadius + glow * 2.2, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -136,13 +142,13 @@ export function TechBackground({
         const k = Math.sin(((now - s.born) / SPARK_MS) * Math.PI); // 0 → 1 → 0
         const x = s.c * GAP + GAP / 2;
         // halo suave + núcleo
-        ctx.fillStyle = `rgba(${colTint[s.c]},${(k * 0.18).toFixed(3)})`;
+        ctx.fillStyle = `rgba(${colTint[s.c]},${(k * 0.18 * intensity).toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(x, y, DOT + k * 9, 0, Math.PI * 2);
+        ctx.arc(x, y, dotRadius + k * 9, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = `rgba(${colTint[s.c]},${(k * 0.75).toFixed(3)})`;
+        ctx.fillStyle = `rgba(${colTint[s.c]},${(k * 0.75 * intensity).toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(x, y, DOT + k * 1.6, 0, Math.PI * 2);
+        ctx.arc(x, y, dotRadius + k * 1.6, 0, Math.PI * 2);
         ctx.fill();
       }
     };
@@ -181,7 +187,7 @@ export function TechBackground({
       io.disconnect();
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [dotColor]);
+  }, [dotColor, dotRadius, intensity]);
 
   return (
     <canvas

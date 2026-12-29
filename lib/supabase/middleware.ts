@@ -26,6 +26,9 @@ const PUBLIC_PATHS = [
   // Shell estático del POS sin conexión (H65, ADR-087): anónimo, sin datos.
   // El service worker lo baja sin cookies; no puede redirigir a /login.
   "/pos-offline",
+  // Botón de arrepentimiento (FIS-055 · ADR-237): sin registro previo
+  // (Res. 424/2020 SCI, art. 2).
+  "/arrepentimiento",
 ];
 
 // Refresca la sesión y aplica redirecciones de auth. Ver docs/05-security.md §3.

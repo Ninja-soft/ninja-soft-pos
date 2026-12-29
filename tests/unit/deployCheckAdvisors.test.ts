@@ -100,7 +100,7 @@ describe("deploy-check · advisors", () => {
 
   it("el baseline versionado tiene los umbrales de prod y la allowlist coincide", () => {
     const baseline = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "security-baseline.json"), "utf8")) as Baseline;
-    expect(baseline.advisors.anon_security_definer_function_executable).toMatchObject({ max: 19, severity: "error" });
+    expect(baseline.advisors.anon_security_definer_function_executable).toMatchObject({ max: 20, severity: "error" });
     expect(baseline.advisors.function_search_path_mutable).toMatchObject({ max: 0, severity: "error" });
     const allow = mod.allowlistNames(
       JSON.parse(fs.readFileSync(path.join(ROOT, "supabase", "security", "anon-allowlist.json"), "utf8")),

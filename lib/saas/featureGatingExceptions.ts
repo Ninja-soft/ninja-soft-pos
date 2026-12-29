@@ -37,7 +37,7 @@ export interface FeatureGatingException {
 
 export const FEATURE_GATING_EXCEPTIONS: Readonly<Record<string, FeatureGatingException>> = {
   // backup y soporte_prioritario dejaron de ser "marketing-futuro" (SEC-48 ·
-  // ADR-247): se gatean en tenant_backup_due_tenants / tenant_backups_list /
+  // ADR-249): se gatean en tenant_backup_due_tenants / tenant_backups_list /
   // tenant_backup_authorize_download y en tenant_priority_support.
   email_comprobantes: {
     kind: "deuda",

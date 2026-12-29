@@ -8,6 +8,8 @@ import { TicketModal } from "@/components/sales/TicketModal";
 import { formatCurrency } from "@/lib/utils/format";
 import { mergePages } from "@/lib/customers/c360";
 import { useCustomer360Timeline, type TimelineFilters } from "@/modules/customers/c360";
+import { useProvisionalMarks, useSalesCaeStatus } from "@/modules/arca/hooks";
+import { needsCaeReprint } from "@/lib/tickets/caeReprint";
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -24,6 +26,11 @@ export function C360Receipts({ customerId, storeId, email }: { customerId: strin
   const [action, setAction] = useState<Action | null>(null);
   const [limit, setLimit] = useState(8);
   const shown = items.slice(0, limit);
+  // FIS-002: ventas cuyo último ticket impreso en este equipo no tenía CAE
+  // (provisorio u OFF-…). Sólo esas se consultan.
+  const marks = useProvisionalMarks();
+  const markedIds = shown.map((it) => it.sale_id ?? it.id).filter((id) => Boolean(marks[id]));
+  const caeStatus = useSalesCaeStatus(markedIds);
 
   return (
     <section className="rounded-xl border border-border bg-card p-4">
@@ -45,6 +52,8 @@ export function C360Receipts({ customerId, storeId, email }: { customerId: strin
           <ul className="divide-y divide-border">
             {shown.map((it) => {
               const voided = it.status === "voided";
+              const sid = it.sale_id ?? it.id;
+              const withCae = !voided && needsCaeReprint({ mark: marks[sid], hasCae: Boolean(caeStatus.data?.[sid]) });
               return (
                 <li key={it.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
                   <span className="min-w-0 flex-1">
@@ -63,11 +72,12 @@ export function C360Receipts({ customerId, storeId, email }: { customerId: strin
                       <Eye size={15} /> Ver
                     </Button>
                     <Button
-                      variant="secondary"
+                      variant={withCae ? "primary" : "secondary"}
                       className="h-9 flex-1 px-2.5 sm:flex-none"
-                      onClick={() => setAction({ saleId: it.sale_id ?? it.id, startWith: "print" })}
+                      title={withCae ? "El ticket impreso no tenía CAE: la factura ya está autorizada" : undefined}
+                      onClick={() => setAction({ saleId: sid, startWith: "print" })}
                     >
-                      <Printer size={15} /> Reimprimir
+                      <Printer size={15} /> {withCae ? "Reimprimir con CAE" : "Reimprimir"}
                     </Button>
                     <Button
                       variant="secondary"

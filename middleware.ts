@@ -4,6 +4,7 @@ import { legacyHostRedirect } from "@/lib/site";
 import { webhookTarget } from "@/lib/hooks";
 import { isPublicApiPath } from "@/lib/api-publica/paths";
 import { isPublicCatalogPath, limitPublicCatalog } from "@/lib/catalog/edgeLimit";
+import { limitWithdrawalPage } from "@/lib/legal/edgeLimit";
 
 const OPEN_ROUTES = new Set(["/api/health", "/api/client-error"]);
 
@@ -32,6 +33,10 @@ export async function middleware(request: NextRequest) {
   // renderizar, porque public_catalog / public_product_sheet no lo tienen en SQL.
   const limited = limitPublicCatalog(request.nextUrl.pathname, request.headers);
   if (limited) return limited;
+  // Botón de arrepentimiento público (FIS-055): tope por IP de la página; la
+  // RPC tiene además su rate limit en SQL.
+  const withdrawalLimited = limitWithdrawalPage(request.nextUrl.pathname, request.headers);
+  if (withdrawalLimited) return withdrawalLimited;
   // Los prefetch de /c y /p entran sólo para contar en el tope (si no, con la
   // cabecera de prefetch se esquivaba el límite); no necesitan sesión.
   if (isPrefetch(request) && isPublicCatalogPath(request.nextUrl.pathname)) return NextResponse.next();

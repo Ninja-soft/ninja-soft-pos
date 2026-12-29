@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   CANONICAL_APP_URL,
   canonicalAppUrl,
+  enteredViaHost,
   legacyHostRedirect,
+  officialHost,
   resolveAppOrigin,
 } from "@/lib/site";
 
@@ -63,5 +65,25 @@ describe("legacyHostRedirect", () => {
     expect(legacyHostRedirect("pos.soft.ninja", "/")).toBeNull();
     expect(legacyHostRedirect("localhost:3000", "/")).toBeNull();
     expect(legacyHostRedirect(null, "/")).toBeNull();
+  });
+});
+
+describe("enteredViaHost (Acerca de, PRD-71)", () => {
+  it("null en el dominio oficial o sin host", () => {
+    expect(officialHost()).toBe("pos.soft.ninja");
+    expect(enteredViaHost("pos.soft.ninja")).toBeNull();
+    expect(enteredViaHost("POS.Soft.Ninja.")).toBeNull();
+    expect(enteredViaHost(null)).toBeNull();
+    expect(enteredViaHost("  ")).toBeNull();
+  });
+
+  it("el host real si se entró por otro (alias, preview, localhost)", () => {
+    expect(enteredViaHost("ninja-soft-pos.vercel.app")).toBe("ninja-soft-pos.vercel.app");
+    expect(enteredViaHost("localhost:3000")).toBe("localhost:3000");
+  });
+
+  it("respeta un dominio propio en NEXT_PUBLIC_APP_URL", () => {
+    expect(enteredViaHost("app.ejemplo.com", "https://app.ejemplo.com")).toBeNull();
+    expect(enteredViaHost("pos.soft.ninja", "https://app.ejemplo.com")).toBe("pos.soft.ninja");
   });
 });

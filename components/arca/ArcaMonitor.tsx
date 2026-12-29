@@ -73,7 +73,10 @@ export function ArcaMonitor({ config, canWrite }: { config: ArcaConfig; canWrite
     }
   };
 
-  const recentErrors = (events.data ?? []).filter((e) => !["ok", "aprobado", "informado", "contingencia"].includes(e.outcome)).slice(0, 8);
+  // Los eventos del reenvío por email (FIS-003, action email_cae) no son errores de ARCA.
+  const recentErrors = (events.data ?? [])
+    .filter((e) => !e.action.startsWith("email_") && !["ok", "aprobado", "informado", "contingencia"].includes(e.outcome))
+    .slice(0, 8);
 
   return (
     <div className="space-y-5">

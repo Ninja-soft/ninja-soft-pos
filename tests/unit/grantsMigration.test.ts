@@ -27,7 +27,8 @@ const POST_SEC07_TABLE_GRANTS: Record<
     migration: "20270122100000_sec23_internal_mfa.sql",
     sql: "revoke insert, update, delete on table public.system_settings from authenticated;",
     sec07: { anon: "s", authenticated: "siud" },
-    now: { anon: "s", authenticated: "s" },
+    // anon pierde además el SELECT en SEC-67 (ADR-238).
+    now: { anon: "", authenticated: "s" },
   },
   // SEC-49c (ADR-211): catálogos sin lector anon; authenticated no cambia.
   feature_flags: {
@@ -55,6 +56,21 @@ const POST_SEC07_TABLE_GRANTS: Record<
     now: { anon: "", authenticated: "s" },
   },
 };
+
+/**
+ * SEC-67 (ADR-238): anon sólo conserva el SELECT de las tablas de
+ * anon-public-tables.json. La migración revoca tabla por tabla; acá se lee esa
+ * lista para deshacerla al comparar contra el objetivo de SEC-07.
+ */
+const SEC67_MIGRATION = "20270204170000_sec67_anon_select_allowlist.sql";
+const sec67Revoked = (): Set<string> =>
+  new Set(
+    [
+      ...fs
+        .readFileSync(path.join(ROOT, "supabase", "migrations", SEC67_MIGRATION), "utf8")
+        .matchAll(/^revoke select on table public\.([a-z_][a-z0-9_]*) from anon;$/gm),
+    ].map((m) => m[1]!),
+  );
 
 /**
  * Tablas creadas DESPUÉS de SEC-07, con la migración que las crea y deja sus
@@ -93,6 +109,26 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270203180000_ops35_ops_incidents.sql",
     sql: "revoke all on table public.ops_collector_state from public, anon, authenticated;",
   },
+  // FIS-014 (ADR-234): reversa de percepciones por devolución; lectura por RLS, la escribe un trigger.
+  sale_return_tax_lines: {
+    migration: "20270204130000_fis014_reversa_percepciones_devolucion.sql",
+    sql: "grant select on table public.sale_return_tax_lines to authenticated;",
+  },
+  // FIS-055 (ADR-237): pedidos del botón de arrepentimiento; staff lee por RLS (internal_scope), escribe sólo por RPC.
+  platform_withdrawal_requests: {
+    migration: "20270204160000_fis055_boton_arrepentimiento.sql",
+    sql: "grant select on table public.platform_withdrawal_requests to authenticated;",
+  },
+  // FIS-009 (ADR-243): conciliación de numeración por serie; dueño/encargado lee por RLS, escribe service_role.
+  arca_series_checks: {
+    migration: "20270205130000_fis009_arca_series_checks.sql",
+    sql: "grant select on table public.arca_series_checks to authenticated;",
+  },
+  // FIS-053 (ADR-245): documentos programados de la facturación automática; staff lee por RLS (internal_scope), escribe service_role.
+  platform_auto_documents: {
+    migration: "20270205150000_fis053_platform_auto_invoice.sql",
+    sql: "grant select on table public.platform_auto_documents to authenticated;",
+  },
   // OPS-36 (ADR-230): destinatarios y registro de alertas; sólo por RPC / service_role.
   ops_alert_settings: {
     migration: "20270203210000_ops36_incident_alerts.sql",
@@ -102,7 +138,7 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270203210000_ops36_incident_alerts.sql",
     sql: "revoke all on table public.ops_incident_alerts from public, anon, authenticated;",
   },
-  // SEC-48 (ADR-247): registro de backups diarios por negocio; sólo por RPC / service_role.
+  // SEC-48 (ADR-249): registro de backups diarios por negocio; sólo por RPC / service_role.
   tenant_backups: {
     migration: "20270206113000_sec48_backup_soporte.sql",
     sql: "revoke all on table public.tenant_backups from public, anon, authenticated;",
@@ -151,11 +187,17 @@ describe("grants-migration", () => {
       expect(current.tables.some((t) => t.name === name), name).toBe(true);
       expect(fs.readFileSync(path.join(ROOT, "supabase", "migrations", created.migration), "utf8")).toContain(created.sql);
     }
+    const revoked67 = sec67Revoked();
+    expect(revoked67.size).toBeGreaterThan(200);
     const expected: Snap = {
       ...current,
       tables: current.tables.filter((t) => !POST_SEC07_NEW_TABLES[t.name]).map((t) => {
         const later = POST_SEC07_TABLE_GRANTS[t.name];
-        if (!later) return t;
+        if (!later) {
+          if (!revoked67.has(t.name)) return t;
+          expect(t.anon, `${t.name} (${SEC67_MIGRATION})`).toBe("");
+          return { ...t, anon: "s" };
+        }
         expect({ anon: t.anon, authenticated: t.authenticated }, `${t.name} (${later.migration})`).toEqual(later.now);
         expect(fs.readFileSync(path.join(ROOT, "supabase", "migrations", later.migration), "utf8")).toContain(later.sql);
         return { ...t, ...later.sec07 };

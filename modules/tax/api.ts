@@ -161,9 +161,22 @@ export interface IvaReport {
   net_untaxed: number;
   iva_total: number;
   internal_total: number;
+  /** Neto: percibido en las ventas del período menos la reversa de sus devoluciones (FIS-014). */
   perception_total: number;
+  /** Reversa de percepciones de las devoluciones del período (negativo). FIS-014 · ADR-234. */
+  perception_returned?: number;
   by_rate: { code: IvaCode; label: string; arca_id: number; base: number; amount: number; sales: number }[];
-  perceptions: { tax: string; jurisdiction: string | null; name: string | null; base: number; amount: number; sales: number }[];
+  /** amount y base netos de devoluciones; returned = parte revertida (≤ 0), returns = devoluciones. */
+  perceptions: {
+    tax: string;
+    jurisdiction: string | null;
+    name: string | null;
+    base: number;
+    amount: number;
+    sales: number;
+    returned?: number;
+    returns?: number;
+  }[];
   by_letter: { letter: string; sales: number; total: number }[];
   by_store: { store_id: string; name: string | null; net_taxed: number; iva: number; perceptions: number; total: number }[];
 }

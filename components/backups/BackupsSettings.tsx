@@ -23,7 +23,7 @@ import {
   type TenantBackupList,
 } from "@/lib/backups/backups";
 
-// Configuración › Backups (SEC-48 · ADR-247). Lista los últimos 7 backups
+// Configuración › Backups (SEC-48 · ADR-249). Lista los últimos 7 backups
 // diarios del negocio y los baja con una URL firmada corta. Sólo dueño o
 // encargado y con la feature `backup`: la base lo vuelve a validar en
 // tenant_backups_list / tenant_backup_authorize_download (la UI no es la

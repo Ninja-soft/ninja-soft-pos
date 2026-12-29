@@ -1,5 +1,5 @@
 // =============================================================================
-// Backup diario de los datos del negocio (SEC-48 · ADR-247). Lógica pura.
+// Backup diario de los datos del negocio (SEC-48 · ADR-249). Lógica pura.
 //
 // La Edge tenant_backup_run arma, por cada negocio con la feature `backup`, un
 // ZIP con un CSV por tabla (productos, stock, sucursales, clientes,

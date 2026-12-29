@@ -1,7 +1,7 @@
 import type { Request } from "@playwright/test";
 import { test, expect, requireSession, settle } from "./support/fixtures";
 import { AUTH_STATE_PATH, BASE_URL, RUN_PREFIX } from "./support/env";
-import { addToCart, clearCart, closeTicket, createSimpleProduct, deleteProduct, dialog, ensureShiftOpen, escapeRe, gotoClean, openCheckout } from "./support/app";
+import { addToCart, appears, clearCart, closeTicket, createSimpleProduct, deleteProduct, dialog, ensureShiftOpen, escapeRe, gotoClean, openCheckout } from "./support/app";
 import { guardEdgeFunctions } from "./support/mocks";
 
 // LOG-09 · H144 (ADR-157): cobro con envío a domicilio en un celular (390 px).
@@ -144,7 +144,14 @@ test.describe("Cobro con envío a 390 px (LOG-09)", () => {
     expect(envio!.save_to_customer).toBe(true);
     const res = await req.response();
     expect(res?.ok(), "pos_sale_create_delivery respondió bien").toBe(true);
-    await closeTicket(page);
+    // Venta con entrega: resumen "Venta #N: 1 entrega" con la de envío.
+    const done = dialog(page, /^Venta #\d+: 1 entrega/);
+    await expect(done).toBeVisible({ timeout: 30_000 });
+    await expect(done.getByText(/Entrega N° 1: envío/)).toBeVisible();
+    await done.getByRole("button", { name: "Listo", exact: true }).click();
+    await expect(done).toBeHidden();
+    // Si después aparece el ticket, se cierra como en el resto del suite.
+    if (await appears(dialog(page, /^(Ticket|Venta\b)/), 3_000)) await closeTicket(page);
     await settle(page);
     expect(geoCalls).not.toContain("reverse");
   });

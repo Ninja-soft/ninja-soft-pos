@@ -26,7 +26,20 @@ export interface PaymentFixture {
   _source: string;
   description: string;
   kind: string;
-  intent?: { id: string; amount: number; siteTransactionId?: string };
+  intent?: {
+    id: string;
+    amount: number;
+    siteTransactionId?: string;
+    /** Nave: payment_request que creamos para el intent. */
+    paymentRequestId?: string;
+    /** Directo: merchantOrderId que devolvió create_order. */
+    merchantOrderId?: string;
+  };
+  /** PAY-06: qué caso de contrato cubre (además de aprobado / rechazado). */
+  case?: "amount_mismatch" | "foreign_reference";
+  /** Nave: ambiente y canal con que se resuelve la URL / la payment_request. */
+  env?: "sandbox" | "prod";
+  channel?: "qr" | "point";
   webhookType?: string;
   httpStatus?: number;
   query?: string;
@@ -37,6 +50,10 @@ export interface PaymentFixture {
     reason?: string;
     type?: string;
     ref?: string | null;
+    /** Nave: URL que se consulta para un aviso (null = no se consulta nada). */
+    url?: string | null;
+    /** Pistas extra del aviso (referencia, comercio, código). */
+    hint?: Record<string, string | null>;
   };
 }
 

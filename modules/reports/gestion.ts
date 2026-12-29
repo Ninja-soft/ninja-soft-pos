@@ -107,6 +107,39 @@ export interface ProfitabilityReport {
   previous: ProfitRow | null;
 }
 
+export type PendingKind = "charge" | "interest" | "adjust_debit" | "payment" | "adjust_credit";
+
+/** PLT-50 (H161): comprobantes de cuenta corriente con saldo a una fecha de corte. */
+export interface PendingAtReport {
+  as_of: string;
+  truncated: boolean;
+  totals: { pending: number; debit: number; credit: number; overdue: number; customers: number; documents: number };
+  by_customer: {
+    customer_id: string;
+    name: string | null;
+    pending: number;
+    debit: number;
+    credit: number;
+    overdue: number;
+    max_days_overdue: number;
+    oldest_due: string | null;
+    documents: number;
+  }[];
+  rows: {
+    id: string;
+    customer_id: string;
+    customer_name: string | null;
+    kind: PendingKind;
+    date: string;
+    due_date: string | null;
+    receipt_no: number | null;
+    sale_id: string | null;
+    amount: number;
+    pending: number;
+    days_overdue: number;
+  }[];
+}
+
 export const gestionApi = {
   collections: (from: string, to: string, storeId: string | null) =>
     call<CollectionsReport>("report_collections", { p_from: from, p_to: to, p_store_id: storeId }),
@@ -132,6 +165,8 @@ export const gestionApi = {
     call<DeadStockReport>("report_dead_stock", { p_days: days, p_store_id: storeId }),
   profitability: (from: string, to: string, storeId: string | null) =>
     call<ProfitabilityReport>("report_profitability", { p_from: from, p_to: to, p_store_id: storeId }),
+  pendingAt: (asOf: string, storeId: string | null, customerId: string | null = null) =>
+    call<PendingAtReport>("account_pending_at", { p_as_of: asOf, p_customer: customerId, p_store: storeId }),
 };
 
 const on = (b: boolean) => ({ enabled: b, staleTime: 60_000, retry: false as const });
@@ -177,5 +212,13 @@ export function useProfitabilityReport(from: string | null, to: string | null, s
     queryKey: ["reports", "gestion", "profit", from, to, storeId],
     queryFn: () => gestionApi.profitability(from!, to!, storeId),
     ...on(enabled && Boolean(from && to)),
+  });
+}
+
+export function usePendingAtReport(asOf: string | null, storeId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ["reports", "gestion", "pending-at", asOf, storeId],
+    queryFn: () => gestionApi.pendingAt(asOf!, storeId),
+    ...on(enabled && Boolean(asOf)),
   });
 }

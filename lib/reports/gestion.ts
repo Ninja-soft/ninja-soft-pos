@@ -66,3 +66,31 @@ export function rangeToInstants(from: Date | undefined, to: Date | undefined): {
   const b = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
   return { from: a.toISOString(), to: b.toISOString() };
 }
+
+/** PLT-50: tipo de comprobante de cuenta corriente, en castellano. */
+export const PENDING_KIND_LABEL: Record<string, string> = {
+  charge: "Cargo",
+  interest: "Interés",
+  adjust_debit: "Ajuste débito",
+  payment: "Cobro sin imputar",
+  adjust_credit: "Ajuste crédito",
+};
+
+export function pendingKindLabel(k: string | null | undefined): string {
+  if (!k) return "Otro";
+  return PENDING_KIND_LABEL[k] ?? k.replace(/_/g, " ");
+}
+
+/** "2026-10-01" → "01/10/2026" (fecha de negocio, sin zona horaria). */
+export function dmy(isoDate: string | null | undefined): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return "";
+  const [y, m, d] = isoDate.slice(0, 10).split("-");
+  return `${d}/${m}/${y}`;
+}
+
+/** Fecha de negocio "yyyy-mm-dd" a Date local (para el XLSX), sin correr el día por la zona. */
+export function localDate(isoDate: string | null | undefined): Date | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.slice(0, 10).split("-").map(Number) as [number, number, number];
+  return new Date(y, m - 1, d);
+}

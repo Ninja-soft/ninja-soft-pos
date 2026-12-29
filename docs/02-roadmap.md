@@ -1267,13 +1267,12 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] Cabeza de la cadena anclada fuera de la base: ancla diaria (03:00 ART) con el sha256 del JSON canónico de `audit_chain_heads` por email a operaciones y en el bucket privado `audit-anchors` (`AAAA/MM/DD.json`, sin sobrescribir), fila en `audit_anchors` y `audit_chain_verify_anchor(fecha)` (ADR-207). *(SEC-40, 2026-12-27)*
   - [ ] Pendiente: alertas (muchos PIN fallidos, anulaciones fuera de horario) y botón de verificación (cadena y ancla) en el panel interno.
 
-- [~] **H118: Panel del dueño operativo y por sucursal.** *(2026-10-12, ADR-051: tarjetas, gráficos y selector hechos; 2026-10-13, ADR-083: `current_tenant_id()` con membresía hecho; 2026-12-29, PLT-37: `tenantScoped()` y lint hechos; `EXPLAIN` pendiente)* · *BASE `panel_dueno` (existe) + OPTIONAL `metricas_avanzadas` (existe) para comparativos largos.*
+- [~] **H118: Panel del dueño operativo y por sucursal.** *(2026-10-12, ADR-051: tarjetas, gráficos y selector hechos; 2026-10-13, ADR-083: `current_tenant_id()` con membresía hecho; `tenantScoped()` y lint pendientes)* · *BASE `panel_dueno` (existe) + OPTIONAL `metricas_avanzadas` (existe) para comparativos largos.*
   - [x] Tarjetas Negocio, Plan y Uso rehechas (uso con barras y límites, incluye cajas por sucursal y usuarios en baja).
   - [x] Gráficos con ECharts: ventas de hoy vs ayer por sucursal y por hora, cajas abiertas, personal activo por estado; selector Todas / sucursal.
   - [x] `current_tenant_id()` valida la membresía activa (o staff en `internal_scope()`) y todas las policies la llaman como initplan `(select current_tenant_id())`; `ensure_current_tenant()` corrige un negocio activo inválido (ADR-083, raíz de S-07).
   - [x] Membresía también en las Edge Functions que leen el claim: helper `requireTenantMember` (`supabase/functions/_shared/tenantAuth.ts` + lógica pura `tenantMember.ts`: miembro activo de `tenant_users` y usuario sin ban de Auth ni `suspended_at`, mismas respuestas 401 / 400 / 403) en `tiendita_copy_image` (copiaba con service_role sin chequear) y en `talo`, `ualabis`, `viumi`, `dlocalgo`, `getnet`, `gocuotas`, `mobbex_create_qr`, `mp_create_qr`, `mp_point` y `mp_cupon`; `tests/unit/edgeMembership.test.ts` falla si una Edge lee el claim sin helper, RPC guard o consulta a `tenant_users` (allowlist con motivo). *(SEC-27, 2026-11-17; el resto del chequeo inline pasó al helper en SEC-27b, 2026-12-26.)*
-  - [x] Helper `tenantScoped()` (`lib/supabase/tenantScoped.ts`) y regla de lint `no-unscoped-tenant-read` (`eslint-rules/`, warning en `app/(app)` y `modules/`, tablas desde `types/database.ts`); migradas las lecturas de la auditoría §9 (`pos_settings`, `tenant_payment_methods`, `tenant_branding`); el resto queda como aviso. `tests/unit/noUnscopedTenantRead.test.ts`. *(PLT-37, 2026-12-29)*
-  - [ ] Pendiente: medir con `EXPLAIN` en producción.
+  - [ ] Pendiente: medir con `EXPLAIN` en producción, helper `tenantScoped()` y regla de lint para lecturas del panel del negocio sin filtro por negocio (lista en la auditoría §9).
 
 - [~] **H119: Más acciones bajo PIN (parcial: cambio de precio y cajón hechos, ADR-056 y ADR-063).** · *BASE `pin_supervisor`. Requiere H116.*
   - [x] Cambio de precio en la línea con precio resuelto en el servidor: `create_sale` valida el precio y el cambio manual pide PIN de `cambio_precio` (`20261019100000_precio_servidor`, ADR-056). *(Auditoría 2026-11-05.)*
@@ -1623,13 +1622,13 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 M** Reglas de medios según el comprobante (factura o sólo ticket) y por usuario; monto máximo por medio por comprobante.
   - [ ] **P2 M** Botonera de cobro configurable: botones que combinan medio y comprobante, cobran de un toque, con atajo F y orden por uso.
   - [x] *Criterio:* un cliente paga $100.000 con $60.000 en efectivo, un e-cheq de $38.000 y una retención de IIBB de $2.000; la deuda queda en cero y el e-cheq aparece en la cartera. *Cubierto en `tests/unit/h160Cobros.test.ts` (sin dry-run en base).*
-- [~] **H161 · Costo en la venta y reportes de gestión.** · *BASE (costo guardado, cobranzas, movimientos) + OPTIONAL `metricas_avanzadas` (rotación, GMROI, rentabilidad).* Enriquece TX-5, H67 y H97. *Parcial en ADR-174 (migración `20270112100000_h161_costo_gestion`, Reportes › Gestión): faltan los pendientes a fecha de corte y los P2; la búsqueda sin acentos quedó en PLT-49.*
+- [~] **H161 · Costo en la venta y reportes de gestión.** · *BASE (costo guardado, cobranzas, movimientos) + OPTIONAL `metricas_avanzadas` (rotación, GMROI, rentabilidad).* Enriquece TX-5, H67 y H97. *Parcial en ADR-174 (migración `20270112100000_h161_costo_gestion`, Reportes › Gestión): faltan los P2; la búsqueda sin acentos quedó en PLT-49 y los pendientes a fecha de corte en PLT-50 (migración `20270207230000_plt50_pendientes_fecha_corte`).*
   - [x] **P1 M** Guardar en `sale_items` el costo al vender (y el de última compra); todos los márgenes, la rentabilidad y el CMV lo leen de ahí y no de `products.cost` de hoy. *Hecho (ADR-174): `sale_items.unit_cost` por trigger; CMV de la venta y de la devolución y comparativo de sucursales lo usan; las ventas anteriores quedaron con el costo del día marcado como aproximado.*
   - [x] **P1 S** Reporte de cobranzas del período por medio, cuenta, usuario y caja (sin contar anticipos cancelados ni redondeos). *Hecho (ADR-174): Reportes › Gestión › Cobranzas (cuenta corriente).*
   - [x] **P1 M** Movimientos de stock de todos los artículos con rango, tipo, origen y usuario, y kardex con saldo acumulado. *Hecho (ADR-174): Reportes › Gestión › Movimientos de stock, con kardex por producto y costo del movimiento.*
   - [x] **P1 S** Mercadería parada: stock sin ventas en el período, valorizado, con días sin salida y "nunca vendidos". *Hecho (ADR-174, `metricas_avanzadas`).*
   - [x] **P1 M** Rentabilidad sin contabilidad: ingresos menos CMV menos gastos, mes a mes, con comparación contra un período parejo. *Hecho (ADR-174, `metricas_avanzadas` + `reports.costs`): gastos de Tesorería con cuenta de gasto.*
-  - [ ] **P1 S** Comprobantes pendientes por cliente a una fecha de corte (la RPC ya acepta la fecha; falta la UI).
+  - [x] **P1 S** Comprobantes pendientes por cliente a una fecha de corte (la RPC ya acepta la fecha; falta la UI). *(PLT-50, 2026-12-29: RPC propia `account_pending_at(p_as_of, p_customer, p_store)` con el saldo histórico de cada comprobante (fecha del comprobante y del cobro que imputa), `reports.view` + `cuenta_corriente` + `report_store_filter`; Reportes › Gestión › Pendientes a fecha con totales por cliente y XLSX. Migración `20270207230000_plt50_pendientes_fecha_corte`; tests `plt50PendientesFecha`, `rls-plt50-pendientes-fecha`.)*
   - [x] **P1 S** Búsqueda por palabras en cualquier orden y sin acentos (`unaccent`) en POS y listados. *Hecho (PLT-49, migración `20270207220000_plt49_busqueda_sin_acentos`): RPC `product_search` y `customer_search` con índices trigram de expresión; POS, Productos, pickers, clientes y la búsqueda offline. Test `tests/integration/rls-plt49-busqueda.test.ts`.*
   - [ ] **P2 M** Existencias a una fecha (anterior, entradas y salidas por origen) y foto mensual del inventario valorizado para rotación, DSI y GMROI.
   - [ ] **P2 S** Ranking de clientes con concentración (top 5, 6-10, cuántos hacen el 80 %), "menos vendidos" con N configurable, KPIs de cobranza del negocio (DSO, antigüedad promedio).
@@ -1917,16 +1916,16 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
-| **F17** | 103/134 | 18 | 13 | 77% | 84% |
+| **F17** | 102/133 | 18 | 13 | 77% | 83% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 38/81 | 0 | 43 | 47% | 47% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
-| **F24** | 37/135 | 11 | 87 | 27% | 31% |
+| **F24** | 38/135 | 11 | 86 | 28% | 32% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 734/1350 | 320 | 296 | 54% | 66% |
+| **Total** | 734/1349 | 320 | 295 | 54% | 66% |
 <!-- roadmap-progress:end -->
 
 ---

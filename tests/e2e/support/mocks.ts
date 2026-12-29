@@ -12,6 +12,35 @@ const CORS = {
 
 export type EdgeHandler = (body: Record<string, unknown>, req: Request) => unknown;
 
+const REPLY = Symbol("edgeReply");
+
+/** Respuesta especial de un handler: otro status HTTP o la red cortada. */
+export interface EdgeReply {
+  [REPLY]: true;
+  status?: number;
+  json?: unknown;
+  abort?: string;
+}
+
+export const edgeReply = {
+  /** La Edge responde con este status (p. ej. 500: el proveedor caído). */
+  status: (status: number, json: unknown): EdgeReply => ({ [REPLY]: true, status, json }),
+  /** La Edge no responde (`timedout`, `failed`…): el fetch del cliente falla. */
+  abort: (code = "timedout"): EdgeReply => ({ [REPLY]: true, abort: code }),
+};
+
+function isReply(v: unknown): v is EdgeReply {
+  return typeof v === "object" && v !== null && REPLY in v;
+}
+
+/** Llamada a una Edge que cortó `guardEdgeFunctions` (nunca salió del navegador). */
+export interface EdgeCall {
+  name: string;
+  action: string | null;
+  /** true = la respondió un handler del test; false = cortada con 503. */
+  handled: boolean;
+}
+
 /** Responde JSON con CORS abierto (Supabase está en otro origen). */
 export function fulfillJson(route: Route, json: unknown, status = 200) {
   return route.fulfill({
@@ -34,21 +63,33 @@ function bodyOf(req: Request): Record<string, unknown> {
  * función) se responden con lo que devuelva el handler. Los preflight y los
  * "warm-up" (OPTIONS) se contestan 200 para no ensuciar la consola.
  */
-export async function guardEdgeFunctions(page: Page, handlers: Record<string, EdgeHandler> = {}) {
+export async function guardEdgeFunctions(
+  page: Page,
+  handlers: Record<string, EdgeHandler> = {},
+): Promise<EdgeCall[]> {
+  const calls: EdgeCall[] = [];
   await page.route("**/functions/v1/**", async (route) => {
     const req = route.request();
     if (req.method() === "OPTIONS") {
       return route.fulfill({ status: 200, headers: CORS, body: "ok" });
     }
     const name = new URL(req.url()).pathname.split("/functions/v1/")[1]?.split("/")[0] ?? "";
+    const body = bodyOf(req);
     const h = handlers[name];
+    calls.push({ name, action: typeof body.action === "string" ? body.action : null, handled: Boolean(h) });
     if (!h) {
       // Sin handler: no sale nada. 503 (no abort) para que la app lo trate
       // como un error de red normal.
       return fulfillJson(route, { error: "e2e_blocked" }, 503);
     }
-    return fulfillJson(route, h(bodyOf(req), req));
+    const out = h(body, req);
+    if (isReply(out)) {
+      if (out.abort) return route.abort(out.abort);
+      return fulfillJson(route, out.json ?? {}, out.status ?? 200);
+    }
+    return fulfillJson(route, out);
   });
+  return calls;
 }
 
 /** PostgREST devuelve objeto si el cliente pidió `.single()` / `.maybeSingle()`. */

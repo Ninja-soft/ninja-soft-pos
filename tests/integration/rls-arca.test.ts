@@ -237,6 +237,44 @@ describe.skipIf(!enabled)("facturación ARCA · RLS, gating, cola y contingencia
     const { data: doc } = await ctx.cashier.client.from("fiscal_documents" as never).select("status, cae, cbte_nro").eq("id", ctx.docId).single();
     expect(doc).toMatchObject({ status: "aprobado", cae: "76412345678901", cbte_nro: 12 });
 
+    // FIS-003 (ADR-244): reenvío con CAE. Producción, flag, envío provisorio previo e idempotencia cae:{doc}.
+    const enq = () => rpc(ctx.admin, "arca_cae_email_enqueue", { p_doc: ctx.docId });
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "homologacion" });
+    await ctx.admin.from("fiscal_documents" as never).update({ environment: "produccion" } as never).eq("id", ctx.docId);
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "flag_apagado" });
+    expect((await rpc(ctx.cashier.client, "arca_settings_save", { p: { email_on_cae: true } })).error).not.toBeNull();
+    const flagOn = await rpc(ctx.owner.client, "arca_settings_save", { p: { email_on_cae: true } });
+    expect(flagOn.error).toBeNull();
+    expect(flagOn.data).toMatchObject({ email_on_cae: true });
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "sin_envio_previo" });
+    await ctx.admin
+      .from("sales")
+      .update({ receipt_email_to: "Cliente@Test.local", receipt_emailed_at: "2020-01-01T00:00:00Z" } as never)
+      .eq("id", ctx.saleId);
+    expect((await enq()).data).toMatchObject({
+      queued: true,
+      to: "cliente@test.local",
+      idempotency_key: `cae:${ctx.docId}`,
+      cae: "76412345678901",
+      cbte_nro: 12,
+    });
+    expect((await enq()).data).toMatchObject({ queued: false, reason: "duplicado" });
+    expect((await rpc(ctx.owner.client, "arca_cae_email_enqueue", { p_doc: ctx.docId })).error).not.toBeNull();
+    const { data: queued } = await ctx.admin
+      .from("system_emails")
+      .select("recipient, kind, status")
+      .eq("tenant_id", ctx.tenant)
+      .eq("kind", "receipt");
+    expect(queued).toEqual([{ recipient: "cliente@test.local", kind: "receipt", status: "pending" }]);
+    const { data: caeEv } = await ctx.admin
+      .from("fiscal_document_events" as never)
+      .select("outcome, error_code")
+      .eq("document_id", ctx.docId)
+      .eq("action", "email_cae");
+    expect(caeEv).toEqual([{ outcome: "encolado", error_code: `cae:${ctx.docId}` }]);
+    await ctx.admin.from("fiscal_documents" as never).update({ environment: "homologacion" } as never).eq("id", ctx.docId);
+    await rpc(ctx.owner.client, "arca_settings_save", { p: { email_on_cae: false } });
+
     // Devolución → NC pendiente; se agotan los reintentos → dead-letter.
     const { data: ret } = await ctx.admin
       .from("sale_returns")
@@ -284,6 +322,38 @@ describe.skipIf(!enabled)("facturación ARCA · RLS, gating, cola y contingencia
     await ctx.admin.from("fiscal_documents").update({ status: "cancelado" } as never).eq("id", a);
     expect(await lastFch(b)).toBe("2026-10-13");
     await ctx.admin.from("fiscal_documents").update({ status: "cancelado" } as never).eq("id", b);
+  });
+
+  it("FIS-008: nro_taken cuando el número incierto ya lo aprobó otro de la serie", async () => {
+    const sale = async () => {
+      const r = await rpc(ctx.cashier.client, "create_sale", {
+        p_items: [{ product_id: ctx.productId, quantity: 1, unit_price: 121, discount: 0 }],
+        p_payments: [{ method: "cash", amount: 121 }],
+      });
+      expect(r.error).toBeNull();
+      const { data } = await ctx.admin.from("fiscal_documents").select("id").eq("sale_id", (r.data as { sale_id: string }).sale_id).single();
+      return (data as { id: string }).id;
+    };
+    const taken = async (id: string) => ((await rpc(ctx.admin, "arca_snapshot", { p_doc: id })).data as { nro_taken: boolean }).nro_taken;
+    const a = await sale();
+    const b = await sale();
+    expect(await taken(a)).toBe(false);
+    // A pide el 60 y queda incierta (timeout sin CAE).
+    await rpc(ctx.admin, "arca_claim", { p_tenant: ctx.tenant, p_ids: [a] });
+    await rpc(ctx.admin, "arca_mark_sending", { p_doc: a, p: { cbte_nro: 60, cbte_fch: "2026-10-13", concepto: 1, doc_tipo: 99, doc_nro: "0" } });
+    await rpc(ctx.admin, "arca_apply_result", { p_doc: a, p: { outcome: "reintentar", error_code: "sin_respuesta", error_msg: "timeout", keep_number: true } });
+    expect(await taken(a)).toBe(false);
+    // B sale antes del reintento de A con el mismo 60 y queda aprobada.
+    await rpc(ctx.admin, "arca_claim", { p_tenant: ctx.tenant, p_ids: [b] });
+    await rpc(ctx.admin, "arca_mark_sending", { p_doc: b, p: { cbte_nro: 60, cbte_fch: "2026-10-13", concepto: 1, doc_tipo: 99, doc_nro: "0" } });
+    const ok = await rpc(ctx.admin, "arca_apply_result", {
+      p_doc: b,
+      p: { outcome: "aprobado", cbte_nro: 60, cbte_fch: "2026-10-13", cae: "76412345670060", cae_vto: "2026-10-23", qr_url: "https://www.afip.gob.ar/fe/qr/?p=e30=" },
+    });
+    expect(ok.data).toMatchObject({ status: "aprobado" });
+    expect(await taken(a)).toBe(true);
+    expect(await taken(b)).toBe(false);
+    await ctx.admin.from("fiscal_documents").update({ status: "cancelado" } as never).in("id", [a, b]);
   });
 
   it("producción bloqueada sin checklist; contingencia CAEA con punto de venta exclusivo", async () => {

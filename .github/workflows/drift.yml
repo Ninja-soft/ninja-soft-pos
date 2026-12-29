@@ -20,9 +20,17 @@ name: Drift prod/repo
 #   SUPABASE_ACCESS_TOKEN  token personal de supabase.com/dashboard/account/tokens
 #   SUPABASE_PROJECT_REF   ref del proyecto de producción
 # Sin secrets el job termina en verde con un ::warning:: (ver docs/13-deployment.md §6.1).
+#
+# Desde OPS-19 (ADR-231) la corrida nocturna la dispara nightly.yml (job
+# `prod-drift`, workflow_call con `secrets: inherit`); acá queda sólo el
+# disparo a mano.
 on:
-  schedule:
-    - cron: "0 9 * * *" # todos los días 06:00 ART
+  workflow_call:
+    secrets:
+      SUPABASE_ACCESS_TOKEN:
+        required: false
+      SUPABASE_PROJECT_REF:
+        required: false
   workflow_dispatch:
 
 permissions:

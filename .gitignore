@@ -59,3 +59,7 @@ supabase/.env
 # Brainstorming visual companion
 .superpowers/
 deno.lock
+
+# Certificados y tickets de WSAA de ARCA (grabador FIS-004): nunca al repo
+*.key
+ta-*.json

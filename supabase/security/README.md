@@ -8,7 +8,7 @@ Codificación de privilegios de tablas: `s` SELECT, `i` INSERT, `u` UPDATE, `d` 
 
 # Tablas públicas por diseño
 
-- `anon-public-tables.json` (SEC-49c · ADR-211): tablas que anon lee a propósito por el Data API (hoy `plans` y `features`, para el alta sin sesión), con `ops` (sólo `select`), grupo y motivo. El barrido de superficie (`pnpm security:sweep`) reporta esas lecturas como `allowlisted` en vez de `medium`; `tests/unit/anonAllowlist.test.ts` exige RLS y SELECT de anon en `grants.expected.json` para cada una. Una tabla que anon no necesita no va acá: se le revoca el SELECT en una migración.
+- `anon-public-tables.json` (SEC-49c · ADR-211): tablas que anon lee a propósito por el Data API (hoy `plans` y `features`, para el alta sin sesión), con `ops` (sólo `select`), grupo y motivo. El barrido de superficie (`pnpm security:sweep`) reporta esas lecturas como `allowlisted` en vez de `medium`; `tests/unit/anonAllowlist.test.ts` exige RLS y SELECT de anon en `grants.expected.json` para cada una. Una tabla que anon no necesita no va acá: se le revoca el SELECT en una migración. Desde SEC-67 (ADR-238) anon no tiene SELECT en ninguna otra tabla de `public`: el mismo test exige que el SELECT de anon en `grants.expected.json` sea exactamente esta lista, y `tests/integration/rls-sec67-anon-select.test.ts` lo prueba con la anon key en el job `rls`.
 
 # Auditoría de RPC internas
 

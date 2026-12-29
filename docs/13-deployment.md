@@ -76,6 +76,9 @@ Post-deploy (§11.2): healthcheck profundo + smoke de piloto en el tenant QA
 | `SUPABASE_SERVICE_ROLE_KEY` | prod (server only) | prod (server only) |
 | `APP_ENV` | `production` | `preview` |
 | `RESEND_API_KEY` | prod | prod |
+| `HEALTH_OPS_TOKEN` | al azar, 32+ caracteres (server only) | — |
+
+`HEALTH_OPS_TOKEN` (OPS-32 · ADR-220) activa el bloque `ops` de `/api/health?deep=1&ops=1` (header `x-health-token`); sin ella el bloque no existe. Usa `SUPABASE_SERVICE_ROLE_KEY` del server para llamar a `ops_health_summary()`.
 
 `VERCEL_ENV` y `VERCEL_GIT_COMMIT_SHA` los pone Vercel: `/api/health` los informa (env y commit corto) para saber qué versión está viva.
 
@@ -163,7 +166,8 @@ No hay deploy automático de base ni de Edge Functions: se hace a mano (§4) con
 `.github/workflows/drift.yml` corre todos los días a las 09:00 UTC como job `prod-drift` de `nightly.yml` (§6.2; desde OPS-19 no tiene `schedule` propio) y a mano con *Run workflow*, `node scripts/deploy-check.mjs --remote --advisors` contra producción, sólo lectura:
 
 - **Falla** ante errores: `M3` (migración del repo sin aplicar y más vieja que la última aplicada), `R1`/`R2` (Edge desplegada con un `verify_jwt` distinto de la lista pública), `A1` (un advisor de seguridad supera su umbral de `scripts/security-baseline.json`) o `A2` (SECURITY DEFINER ejecutable por anon fuera de `supabase/security/anon-allowlist.json`). Los avisos (`M4`, `W1`, `R3`, `A3`) quedan en el resumen sin cortar.
-- Si falla, abre un issue con label `drift` o, si ya hay uno abierto, le agrega un comentario con el resumen (sin secretos; el ref del proyecto se reemplaza por `<ref>`). Cerrar el issue al corregir.
+- Si falla, abre un issue con label `drift` o, si ya hay uno abierto, le agrega un comentario con el resumen. Cerrar el issue al corregir.
+- **Salida pública mínima (SEC-68 · ADR-239).** El repo es público: el job corre con `--summary` y el log, el resumen y el issue llevan sólo una línea como `deploy-check: FAIL · errores: 2 · avisos: 1 · A1: 1, M3: 1, R3: 1, ADV-security: 40` (códigos y conteos, sin nombres de migraciones, Edge Functions, lints ni objetos). No se sube el detalle como artefacto (en un repo público los baja cualquiera con cuenta). **Para ver el detalle, el maintainer lo corre localmente**, con `SUPABASE_ACCESS_TOKEN` y `SUPABASE_PROJECT_REF` en `.env.local`: `node --env-file=.env.local scripts/deploy-check.mjs --remote --advisors` (o `pnpm deploy:check --remote --advisors` con esas env cargadas en la shell). No pegar esa salida en issues, PRs ni comentarios del repo.
 - `--advisors` lee `GET /v1/projects/{ref}/advisors/security` (lints de Splinter: `name`, `title`, `level`, `metadata`) y cuenta por `name`. Umbrales hoy: `anon_security_definer_function_executable` ≤ 19 (la allowlist) y `function_search_path_mutable` = 0 como error; `rls_disabled_in_public`, `policy_exists_rls_disabled` y `security_definer_view` = 0 como aviso hasta confirmar el valor de prod. Bajar un umbral al corregir; subirlo se justifica en el PR.
 
 **Secrets (los carga un admin del repo, SEC-05):** GitHub → *Settings → Secrets and variables → Actions → New repository secret*:

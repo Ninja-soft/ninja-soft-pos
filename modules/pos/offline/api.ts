@@ -105,6 +105,22 @@ export const offlineApi = {
     return filter === "problems" ? rows.filter(offlineRowNeedsAttention) : rows;
   },
 
+  /**
+   * PRD-69: ventas offline del turno que quedaron en revisión (needs_review).
+   * Lee la bandeja con RLS: el cajero cuenta las suyas; dueño y encargado,
+   * todas las del turno (en su alcance de sucursal). No toca el Z.
+   */
+  shiftReviewCount: async (shiftId: string): Promise<number> => {
+    const supabase = createClient();
+    const { count, error } = await supabase
+      .from("offline_sales" as never)
+      .select("id", { count: "exact", head: true })
+      .eq("cash_shift_id", shiftId)
+      .eq("status", "needs_review");
+    if (error) throw error;
+    return count ?? 0;
+  },
+
   resolve: async (id: string, action: OfflineResolveAction, note: string | null, shiftId: string | null) => {
     const supabase = createClient();
     const { data, error } = await supabase.rpc(

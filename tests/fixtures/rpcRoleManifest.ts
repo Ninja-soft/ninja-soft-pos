@@ -375,6 +375,8 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "offline_sale_resolve(p_id uuid, p_action text, p_note text, p_cash_shift_id uuid)": { min: "manager" },
   "open_cash_shift(p_register_id uuid, p_opening_amount numeric)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta register_not_found antes del guard de rol; falta probarla con una entidad real." },
   "open_dining_table(p_table_id uuid, p_waiter_user_id uuid)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta table_not_found antes del guard de rol; falta probarla con una entidad real." },
+  "ops_alert_settings_save(p_user_ids uuid[])": { min: "internal" },
+  "ops_incident_ack(p_id uuid)": { min: "internal" },
   "owner_cancel_transfer_report(p_id uuid)": { min: "owner" },
   "owner_email_addon_activate(p_tier uuid, p_expected_price numeric)": { min: "owner" },
   "owner_email_addon_use(p_on boolean)": { min: "manager" },

@@ -204,6 +204,18 @@ export class OfflineQueue {
     };
   }
 
+  /**
+   * PRD-69: las del turno que siguen en este dispositivo, por estado. 'hold'
+   * son las que el servidor rechazó de forma dura y no se envían solas.
+   */
+  async shiftCounts(scope: OfflineScope, shiftId: string): Promise<{ pending: number; hold: number }> {
+    const mine = (await this.list(scope)).filter((e) => e.shift_id === shiftId);
+    return {
+      pending: mine.filter((e) => e.status === "pending").length,
+      hold: mine.filter((e) => e.status === "hold").length,
+    };
+  }
+
   /** Ventas offline de este usuario en el turno que siguen en la cola. */
   async countInShift(scope: OfflineScope, shiftId: string): Promise<number> {
     return (await this.list(scope)).filter((e) => e.shift_id === shiftId).length;

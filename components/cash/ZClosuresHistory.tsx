@@ -22,6 +22,8 @@ import { Select } from "@/components/ui/Select";
 import { showRegisterFilter, zFileName, zSeriesLabel } from "@/lib/cash/zNumbers";
 import { parseZItems, zItemsTotals } from "@/lib/cash/zItems";
 import { formatQty } from "@/lib/utils/format";
+import { useShiftOfflineReview } from "@/modules/pos/offline/hooks";
+import { OfflineShiftReviewNotice } from "@/components/pos/OfflineShiftReviewNotice";
 
 function fdate(s: string | null): string {
   if (!s) return "Sin datos";
@@ -85,6 +87,7 @@ export function ZClosuresHistory() {
   const [reviewing, setReviewing] = useState<ZClosure | null>(null);
   const { data: me } = useMyTenant();
   const canReview = Boolean(me?.canManage);
+  const canReviewOffline = me?.role === "owner" || me?.role === "manager";
   const confirmZ = useConfirmZ();
   const { toast } = useToast();
   async function confirm(z: ZClosure) {
@@ -373,6 +376,7 @@ export function ZClosuresHistory() {
               )}
               <ZItemsBlock z={sel} />
             </div>
+            {canReviewOffline && <ZOfflineReview shiftId={sel.cash_shift_id} />}
 
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => window.print()}>
@@ -388,6 +392,15 @@ export function ZClosuresHistory() {
       <ZReviewModal z={reviewing} onClose={() => setReviewing(null)} />
     </section>
   );
+}
+
+// PRD-69: ventas offline del turno que quedaron en revisión. Sólo lectura,
+// sale de offline_sales; el Z (foto del cierre) no cambia. Sólo dueño y
+// encargado: la RLS le muestra al cajero únicamente las suyas y la cuenta
+// del turno quedaría corta.
+function ZOfflineReview({ shiftId }: { shiftId: string | null }) {
+  const { data } = useShiftOfflineReview(shiftId);
+  return <OfflineShiftReviewNotice context="z" server={data ?? 0} />;
 }
 
 // Conciliación del Z (H156): el encargado deja por qué hubo diferencia.

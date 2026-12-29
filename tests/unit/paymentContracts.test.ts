@@ -57,6 +57,10 @@ import {
   parseCloverWebhook,
 } from "@/supabase/functions/_shared/clover";
 import {
+  type Pagos360PaymentRequest,
+  decidePagos360,
+} from "@/supabase/functions/_shared/pagos360";
+import {
   type ContractStatus,
   type LoadedFixture,
   type PaymentFixture,
@@ -285,6 +289,24 @@ const DECIDE: Record<string, (fx: PaymentFixture) => Outcome> = {
       reason: d.reason,
     };
   },
+  // PAY-04: Pagos360 no tiene webhook (ADR-028); se decide sobre la solicitud
+  // re-consultada (GET /payment-request/{id}).
+  "pagos360.payment_request": (fx) => {
+    const intent = intentOf(fx);
+    const pr = fx.payload as Pagos360PaymentRequest;
+    const d = decidePagos360({
+      state: pr.state,
+      amount: pr.first_total,
+      expected: intent.amount,
+      external_reference: pr.external_reference,
+      intentId: intent.id,
+    });
+    return {
+      status: d.status,
+      amountCents: pesosToCents(pr.first_total),
+      reason: d.reason,
+    };
+  },
 };
 
 // Avisos de webhook: sólo dan la pista (id a re-consultar), nunca el estado.
@@ -348,10 +370,10 @@ const PAY05_PROVIDERS = ["mp", "mobbex", "payway", "getnet"];
 const PAY06_PROVIDERS = ["nave", "gocuotas", "directo", "clover"];
 
 describe("PAY-05 · fixtures de pagos", () => {
-  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet, Nave, GO Cuotas, Directo y Clover", () => {
+  it("hay al menos 20 casos y cubren MP, Mobbex, Payway, Getnet, Pagos360, Nave, GO Cuotas, Directo y Clover", () => {
     expect(ALL.length).toBeGreaterThanOrEqual(20);
     expect(new Set(ALL.map((f) => f.provider))).toEqual(
-      new Set([...PAY05_PROVIDERS, ...PAY06_PROVIDERS]),
+      new Set([...PAY05_PROVIDERS, "pagos360", ...PAY06_PROVIDERS]),
     );
   });
 
@@ -367,7 +389,7 @@ describe("PAY-05 · fixtures de pagos", () => {
   );
 
   it("por proveedor hay al menos un aprobado y un no aprobado", () => {
-    for (const p of [...PAY05_PROVIDERS, ...PAY06_PROVIDERS]) {
+    for (const p of [...PAY05_PROVIDERS, "pagos360", ...PAY06_PROVIDERS]) {
       const statuses = decisions
         .filter((f) => f.provider === p)
         .map((f) => f.data.expect.status);

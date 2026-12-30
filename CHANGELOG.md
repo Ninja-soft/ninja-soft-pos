@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Tope de emails de confirmación de pedidos del catálogo (SEC-52 · ADR-256).** `public_catalog_order_create` limita en el servidor las confirmaciones que encola: por destinatario y negocio en 24 h y por negocio por hora. Pasado el tope el pedido se crea igual, el email no sale y el motivo queda en la columna nueva `sale_orders.confirmation_email` (no expuesta al Data API). Migración `20270208100000_sec52_tope_email_pedidos.sql`. Sin Edges para redeployar.
+
 ---
 
 ## [0.2.12] - 2026-12-29

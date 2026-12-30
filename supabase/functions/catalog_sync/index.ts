@@ -105,6 +105,7 @@ import {
   writtenRows,
   type ThrottleConfig,
 } from "../_shared/catalogSyncThrottle.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -486,7 +487,7 @@ function background(p: Promise<unknown>) {
   if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) EdgeRuntime.waitUntil(guarded);
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("catalog-sync-continue", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -548,4 +549,4 @@ Deno.serve(async (req: Request) => {
 
   background(claimAndProcess(admin, feed, String(runId)));
   return json({ ok: true, run_id: runId }, 202);
-});
+}));

@@ -9,7 +9,7 @@ import { appOrigin } from "@/lib/site";
 import type { MemberRole, MemberRow } from "@/supabase/functions/_shared/tenantMembers";
 import { parseTenant360, type Tenant360 } from "@/lib/internal/tenant360";
 import { parseAuditChainResult, type AuditChainResult } from "@/lib/internal/auditChain";
-import { parseCronStatus, type CronJobStatus } from "@/lib/internal/cronStatus";
+import { parseCronStatus, parseJobRuns, type CronJobStatus, type JobRunLast } from "@/lib/internal/cronStatus";
 import type { NotificationSeverity, NotificationType } from "@/modules/notifications/api";
 
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -201,6 +201,13 @@ export const opsApi = {
     const { data, error } = await rpc("internal_cron_status");
     if (error) throw new Error(error.message);
     return parseCronStatus(data);
+  },
+
+  // OPS-38: lo que contestó la Edge en la última corrida de cada job http.
+  jobRuns: async (): Promise<Map<string, JobRunLast>> => {
+    const { data, error } = await rpc("internal_job_runs_last");
+    if (error) throw new Error(error.message);
+    return parseJobRuns(data);
   },
 
   // ── Anuncios por segmento ─────────────────────────────────────────────────

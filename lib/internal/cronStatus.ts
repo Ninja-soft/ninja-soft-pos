@@ -179,3 +179,51 @@ export function formatInterval(ms: number | null): string | null {
   const d = ms / (24 * 60 * MINUTE);
   return `${Number.isInteger(d) ? d : d.toFixed(1).replace(".", ",")} d`;
 }
+
+// ── Resultado de la Edge (OPS-38 · ADR-268) ─────────────────────────────────
+// internal_job_runs_last(): lo que contestó la Edge en la última corrida del
+// cron (withJobLog). El jobname de pg_cron es la clave.
+
+export type JobRunStatus = "ok" | "failed" | "error";
+
+export interface JobRunLast {
+  jobName: string;
+  startedAt: string | null;
+  durationMs: number;
+  status: JobRunStatus;
+  httpStatus: number | null;
+  processed: number | null;
+  failed: number | null;
+  error: string | null;
+  errors24h: number;
+  runs24h: number;
+}
+
+const numOrNull = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === "") return null;
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+};
+
+export function parseJobRuns(data: unknown): Map<string, JobRunLast> {
+  const out = new Map<string, JobRunLast>();
+  if (!Array.isArray(data)) return out;
+  for (const raw of data) {
+    const r = (raw ?? {}) as Record<string, unknown>;
+    const jobName = str(r.job_name);
+    if (!jobName) continue;
+    out.set(jobName, {
+      jobName,
+      startedAt: str(r.started_at),
+      durationMs: num(r.duration_ms),
+      status: r.status === "error" ? "error" : r.status === "failed" ? "failed" : "ok",
+      httpStatus: numOrNull(r.http_status),
+      processed: numOrNull(r.processed),
+      failed: numOrNull(r.failed),
+      error: str(r.error),
+      errors24h: num(r.errors_24h),
+      runs24h: num(r.runs_24h),
+    });
+  }
+  return out;
+}

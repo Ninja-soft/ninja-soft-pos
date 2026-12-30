@@ -7288,6 +7288,13 @@
       "sig": "internal_invite_code_set_active(p_id uuid, p_active boolean)"
     },
     {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=\"\",statement_timeout=10s",
+      "secdef": true,
+      "sig": "internal_job_runs_last()"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -9386,6 +9393,13 @@
       "config": "search_path=\"\"",
       "secdef": true,
       "sig": "ops_incident_upsert(p_source text, p_key text, p_severity text, p_sample text, p_tenant uuid, p_count integer, p_seen_at timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=5s",
+      "secdef": true,
+      "sig": "ops_job_run_record(p_job_name text, p_started_at timestamp with time zone, p_duration_ms integer, p_status text, p_http_status integer, p_processed integer, p_failed integer, p_error text)"
     },
     {
       "anon": false,
@@ -17037,6 +17051,15 @@
       "kind": "r",
       "name": "ops_incidents",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_job_runs",
+      "policies": 0,
       "rls": true
     },
     {

@@ -41,10 +41,21 @@ import {
   tokenDeps,
 } from "../_shared/mercadolibre/runtime.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { cronMode, withJobLog } from "../_shared/jobLog.ts";
 
 const BUDGET_MS = 45_000;
 
-Deno.serve(async (req: Request) => {
+// OPS-38: un mismo Edge atiende cuatro jobs de pg_cron; el nombre sale del
+// `mode` del body (leído de un clon, ADR-268).
+const ML_JOBS: Record<string, string> = {
+  cron: "ml-worker",
+  reconcile: "ml-reconcile",
+  tokens: "ml-tokens",
+  reputation: "ml-reputation",
+};
+const ML_JOB = async (req: Request) => ML_JOBS[(await cronMode(req)) ?? "cron"] ?? "ml-worker";
+
+Deno.serve(withJobLog(ML_JOB, async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const admin = adminClient();
@@ -133,7 +144,7 @@ Deno.serve(async (req: Request) => {
   out.ms = Date.now() - t0;
   console.log(JSON.stringify({ fn: "ml_worker", ...out }));
   return json({ ok: true, ...out });
-});
+}));
 
 // deno-lint-ignore no-explicit-any
 type Admin = any;

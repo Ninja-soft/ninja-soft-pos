@@ -28,6 +28,7 @@ import { sendViaNinja } from "../_shared/ninjaEmail.ts";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
 import { openSecrets } from "../_shared/secretBox.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -470,7 +471,7 @@ async function runManual(admin: SupabaseClient, req: Request, url: string, anonK
   return json({ ok: true, to });
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("account-reminders", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   try {
@@ -489,4 +490,4 @@ Deno.serve(async (req: Request) => {
   } catch (e) {
     return json({ error: "internal", detail: String(e) }, 500);
   }
-});
+}));

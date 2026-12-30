@@ -16,10 +16,17 @@
 --     sólo local; el suite entra por magic link, ver scripts/e2e-session.mjs).
 --   * 1 sucursal "Casa central" y la "Caja QA" (el suite abre el turno si
 --     está cerrado y lo deja abierto).
---   * 1 categoría y 3 productos con stock.
+--   * Desde OPS-28, un encargado (qa-manager@e2e.ninjasoft.local) y un solo
+--     lectura (qa-viewer@e2e.ninjasoft.local) del mismo negocio, para
+--     tests/e2e/permisos-roles.spec.ts (misma password local, entran por magic link).
+--   * 1 categoría y 4 productos con stock (el 4º, "QA Venta de días anteriores",
+--     sólo lo usa la venta de un día anterior de abajo).
 --   * El cliente "E2E Cliente QA" con cuenta corriente (límite $100.000) y
 --     saldo: una venta a cuenta corriente con create_sale en un turno que se
 --     cierra contando lo esperado (todo por RPC, como el owner).
+--   * OPS-28: una venta en efectivo a "E2E Cliente QA" de "QA Venta de días
+--     anteriores", en ese mismo turno, con la fecha movida 2 días atrás: el
+--     encargado la anula en permisos-roles.spec.ts (sales.void.past_days).
 --   * Un catálogo de Tiendita de regalo ("Catálogo QA local", tienda E2EQA,
 --     6 productos con EAN válido cargados con catalog_sync_upsert_products).
 --
@@ -54,6 +61,32 @@ select u.id, u.id::text, u.id,
        'email', now(), now(), now()
   from auth.users u
  where u.id = 'e2e00000-0000-4000-8000-0000000000a1'
+   and not exists (select 1 from auth.identities i where i.user_id = u.id and i.provider = 'email');
+
+-- OPS-28: encargado y solo lectura del negocio QA (mismo patrón que el owner).
+insert into auth.users (
+  instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+  raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+  confirmation_token, recovery_token, email_change_token_new, email_change
+)
+select '00000000-0000-0000-0000-000000000000'::uuid, m.id, 'authenticated', 'authenticated', m.email,
+       extensions.crypt('E2e-ninja-1234!', extensions.gen_salt('bf')), now(),
+       jsonb_build_object('provider', 'email', 'providers', jsonb_build_array('email'),
+                          'current_tenant_id', 'e2e00000-0000-4000-8000-000000000001'),
+       jsonb_build_object('full_name', m.full_name), now(), now(),
+       '', '', '', ''
+  from (values
+    ('e2e00000-0000-4000-8000-0000000000a2'::uuid, 'qa-manager@e2e.ninjasoft.local', 'Encargado QA (e2e)'),
+    ('e2e00000-0000-4000-8000-0000000000a3'::uuid, 'qa-viewer@e2e.ninjasoft.local',  'Solo lectura QA (e2e)')
+  ) as m(id, email, full_name)
+ where not exists (select 1 from auth.users x where x.id = m.id);
+
+insert into auth.identities (id, provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+select u.id, u.id::text, u.id,
+       jsonb_build_object('sub', u.id::text, 'email', u.email, 'email_verified', true),
+       'email', now(), now(), now()
+  from auth.users u
+ where u.id in ('e2e00000-0000-4000-8000-0000000000a2', 'e2e00000-0000-4000-8000-0000000000a3')
    and not exists (select 1 from auth.identities i where i.user_id = u.id and i.provider = 'email');
 
 -- -----------------------------------------------------------------------------
@@ -109,6 +142,18 @@ select 'e2e00000-0000-4000-8000-000000000001', 'e2e00000-0000-4000-8000-00000000
                     where tenant_id = 'e2e00000-0000-4000-8000-000000000001'
                       and user_id = 'e2e00000-0000-4000-8000-0000000000a1');
 
+-- OPS-28: encargado y solo lectura (rol de sistema de su nivel, sin sucursal
+-- asignada: con una sola sucursal ven todo el negocio).
+insert into public.tenant_users (tenant_id, user_id, role, status)
+select 'e2e00000-0000-4000-8000-000000000001', m.user_id, m.role, 'active'
+  from (values
+    ('e2e00000-0000-4000-8000-0000000000a2'::uuid, 'manager'),
+    ('e2e00000-0000-4000-8000-0000000000a3'::uuid, 'viewer')
+  ) as m(user_id, role)
+ where not exists (select 1 from public.tenant_users
+                    where tenant_id = 'e2e00000-0000-4000-8000-000000000001'
+                      and user_id = m.user_id);
+
 -- Venta sin bloqueo por stock: los specs venden productos que crean ellos.
 insert into public.pos_settings (tenant_id, allow_negative_stock)
 select 'e2e00000-0000-4000-8000-000000000001', true
@@ -134,7 +179,8 @@ select ('e2e00000-0000-4000-8001-' || lpad(p.n::text, 12, '0'))::uuid,
   from (values
     (1, 'QA Agua 500 ml',      1000, 100),
     (2, 'QA Alfajor',           800, 100),
-    (3, 'QA Yerba 1 kg',       4500,  50)
+    (3, 'QA Yerba 1 kg',       4500,  50),
+    (4, 'QA Venta de días anteriores', 700, 100)
   ) as p(n, name, price, stock)
  where not exists (select 1 from public.products x
                     where x.id = ('e2e00000-0000-4000-8001-' || lpad(p.n::text, 12, '0'))::uuid);
@@ -239,6 +285,55 @@ begin
 end
 $e2e$;
 
+-- 2b2) OPS-28: venta en efectivo a "E2E Cliente QA" de "QA Venta de días
+--      anteriores" en el mismo turno, sólo si el turno abierto ya tiene la
+--      venta de 2b y esta venta no existe. Después se le mueve la fecha 2 días
+--      atrás (como service_role): void_sale mira el día de created_at.
+do $e2e$
+declare
+  v_shift uuid;
+begin
+  select id into v_shift from public.cash_shifts
+   where cash_register_id = 'e2e00000-0000-4000-8000-0000000000c1' and status = 'open'
+   order by opened_at limit 1;
+  if v_shift is null
+     or not exists (select 1 from public.sales where cash_shift_id = v_shift)
+     or exists (select 1 from public.sale_items
+                 where tenant_id = 'e2e00000-0000-4000-8000-000000000001'
+                   and product_id = 'e2e00000-0000-4000-8001-000000000004') then
+    return;
+  end if;
+  perform set_config('request.jwt.claims', json_build_object(
+    'sub', 'e2e00000-0000-4000-8000-0000000000a1', 'role', 'authenticated', 'aud', 'authenticated',
+    'email', 'qa-owner@e2e.ninjasoft.local',
+    'app_metadata', json_build_object('provider', 'email',
+                                      'current_tenant_id', 'e2e00000-0000-4000-8000-000000000001'))::text, true);
+  execute 'set local role authenticated';
+  perform public.create_sale(
+    p_items => jsonb_build_array(jsonb_build_object(
+      'product_id', 'e2e00000-0000-4000-8001-000000000004', 'quantity', 1,
+      'unit_price', 700, 'discount', 0)),
+    p_payments => jsonb_build_array(jsonb_build_object('method', 'cash', 'amount', 700)),
+    p_customer_id => 'e2e00000-0000-4000-8002-000000000001',
+    p_cash_shift_id => v_shift
+  );
+  execute 'reset role';
+end
+$e2e$;
+
+begin;
+set local role service_role;
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+update public.sales s
+   set created_at = now() - interval '2 days'
+ where s.tenant_id = 'e2e00000-0000-4000-8000-000000000001'
+   and s.status = 'completed'
+   and s.created_at > now() - interval '1 day'
+   and exists (select 1 from public.sale_items i
+                where i.sale_id = s.id
+                  and i.product_id = 'e2e00000-0000-4000-8001-000000000004');
+commit;
+
 -- 2c) Cierre contando el efectivo esperado (apertura + movimientos en efectivo).
 do $e2e$
 declare
@@ -278,6 +373,7 @@ $e2e$;
 select 'seed_e2e ' || json_build_object(
   'tenant_id',  'e2e00000-0000-4000-8000-000000000001',
   'owner',      'qa-owner@e2e.ninjasoft.local',
+  'members',    (select count(*) from public.tenant_users where tenant_id = 'e2e00000-0000-4000-8000-000000000001'),
   'registers',  (select count(*) from public.cash_registers where tenant_id = 'e2e00000-0000-4000-8000-000000000001'),
   'products',   (select count(*) from public.products where tenant_id = 'e2e00000-0000-4000-8000-000000000001'),
   'customers',  (select count(*) from public.customers where tenant_id = 'e2e00000-0000-4000-8000-000000000001'),

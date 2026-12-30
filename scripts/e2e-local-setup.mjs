@@ -6,7 +6,9 @@
 //   1. lee las claves del stack local (`supabase status -o env`, o API_URL /
 //      ANON_KEY / SERVICE_ROLE_KEY / DB_URL si ya están en el ambiente);
 //   2. aplica supabase/seed-e2e.sql (tenant "NinjaSoft QA local");
-//   3. corre scripts/e2e-session.mjs (magic link admin + verify) con el owner QA;
+//   3. corre scripts/e2e-session.mjs (magic link admin + verify) con el owner QA
+//      y, desde OPS-28, con el encargado y el solo lectura del mismo negocio
+//      (E2E_MANAGER_* / E2E_VIEWER_*, tests/e2e/permisos-roles.spec.ts);
 //   4. exporta E2E_* (+ NEXT_PUBLIC_SUPABASE_* locales para el build) a
 //      $GITHUB_ENV en CI o a un .env/.ps1 temporal en la máquina.
 //
@@ -27,6 +29,11 @@ export const SEED_E2E_FILE = path.join(ROOT, "supabase", "seed-e2e.sql");
 
 export const QA_TENANT_ID = "e2e00000-0000-4000-8000-000000000001";
 export const QA_OWNER_EMAIL = "qa-owner@e2e.ninjasoft.local";
+// OPS-28: personal del mismo negocio para el spec de permisos por rol.
+export const QA_ROLE_EMAILS = {
+  MANAGER: "qa-manager@e2e.ninjasoft.local",
+  VIEWER: "qa-viewer@e2e.ninjasoft.local",
+};
 export const QA_CUSTOMER_NAME = "E2E Cliente QA";
 
 /**
@@ -110,7 +117,7 @@ function readStatus(env) {
   throw new Error("e2e-local: `supabase status -o env` falló (¿está levantado el stack local?)");
 }
 
-function runSession(stack) {
+function runSession(stack, email = QA_OWNER_EMAIL) {
   const env = { ...process.env };
   // Una sesión vieja (por ejemplo la de prod) no tiene que pisar la local.
   for (const k of ["E2E_SUPABASE_REF", "E2E_ACCESS_TOKEN", "E2E_REFRESH_TOKEN"]) delete env[k];
@@ -120,7 +127,7 @@ function runSession(stack) {
     SUPABASE_SERVICE_ROLE_KEY: stack.serviceKey,
     SUPABASE_ANON_KEY: stack.anonKey,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: stack.anonKey,
-    E2E_EMAIL: QA_OWNER_EMAIL,
+    E2E_EMAIL: email,
     E2E_QA_TENANT_ID: QA_TENANT_ID,
   });
   const r = spawnSync(process.execPath, [path.join(ROOT, "scripts", "e2e-session.mjs")], {
@@ -129,7 +136,7 @@ function runSession(stack) {
     encoding: "utf8",
   });
   if (r.status !== 0) {
-    throw new Error(`e2e-local: e2e-session.mjs falló\n${r.stderr ?? ""}`);
+    throw new Error(`e2e-local: e2e-session.mjs falló (${email})\n${r.stderr ?? ""}`);
   }
   const file = path.join(tmpdir(), "ninjapos-e2e-session.env");
   /** @type {Record<string, string>} */
@@ -143,6 +150,13 @@ function runSession(stack) {
   return vars;
 }
 
+function assertQaTenant(accessToken) {
+  const tenant = jwtClaims(accessToken ?? "").app_metadata?.current_tenant_id;
+  if (tenant !== QA_TENANT_ID) {
+    throw new Error("e2e-local: la sesión no pertenece al tenant QA local: abortado");
+  }
+}
+
 export function main(env = process.env) {
   const stack = resolveLocalStack(readStatus(env));
   // runSeed revalida que la base sea local (DB_URL) o usa docker exec.
@@ -153,9 +167,15 @@ export function main(env = process.env) {
   console.log("[e2e-local] seed:", JSON.stringify(summary));
 
   const session = runSession(stack);
-  const tenant = jwtClaims(session.E2E_ACCESS_TOKEN ?? "").app_metadata?.current_tenant_id;
-  if (tenant !== QA_TENANT_ID) {
-    throw new Error("e2e-local: la sesión no pertenece al tenant QA local: abortado");
+  assertQaTenant(session.E2E_ACCESS_TOKEN);
+  // OPS-28: una sesión por rol (encargado y solo lectura), mismo guardarraíl.
+  /** @type {Record<string, string>} */
+  const roleVars = {};
+  for (const [prefix, email] of Object.entries(QA_ROLE_EMAILS)) {
+    const s = runSession(stack, email);
+    assertQaTenant(s.E2E_ACCESS_TOKEN);
+    roleVars[`E2E_${prefix}_ACCESS_TOKEN`] = s.E2E_ACCESS_TOKEN;
+    roleVars[`E2E_${prefix}_REFRESH_TOKEN`] = s.E2E_REFRESH_TOKEN;
   }
 
   const vars = {
@@ -164,14 +184,16 @@ export function main(env = process.env) {
     E2E_SUPABASE_REF: session.E2E_SUPABASE_REF,
     E2E_QA_TENANT_ID: QA_TENANT_ID,
     E2E_CUSTOMER_NAME: QA_CUSTOMER_NAME,
+    ...roleVars,
     NEXT_PUBLIC_SUPABASE_URL: stack.apiUrl,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: stack.anonKey,
   };
 
   if (env.GITHUB_ENV) {
     // Enmascara los tokens en el log de Actions antes de exportarlos.
-    console.log(`::add-mask::${vars.E2E_ACCESS_TOKEN}`);
-    console.log(`::add-mask::${vars.E2E_REFRESH_TOKEN}`);
+    for (const [k, v] of Object.entries(vars)) {
+      if (/_(ACCESS|REFRESH)_TOKEN$/.test(k)) console.log(`::add-mask::${v}`);
+    }
     fs.appendFileSync(env.GITHUB_ENV, formatEnv(vars, "github"));
     console.log(`[e2e-local] sesión del tenant QA exportada a $GITHUB_ENV (${Object.keys(vars).join(", ")})`);
     return;

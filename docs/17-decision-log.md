@@ -9520,3 +9520,31 @@ El front no relee el token: "Copiar link", WhatsApp y el email (`quote_email_pre
 ### Rollback
 
 Re-aplicar `quote_share` de `20261120100100_presupuestos.sql`, `quote_email_prepare` de `20261121100000_presupuestos_v2.sql` y `quote_public_get` / `quote_public_respond` de `20270208130000_sec54_presupuesto_publico_estado.sql`. Los links emitidos después de SEC-53 dejan de abrir (sólo existen como hash); los anteriores siguen en `quotes.public_token`. Después: `drop function _quote_link_issue(uuid, uuid, text); drop function quote_public_links_backfill(); drop table quote_public_links;`.
+
+---
+
+## ADR-262: "Verificar cadena" en el panel interno con una RPC envoltorio que audita (SEC-41)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208170000_sec41_audit_chain_verified.sql` · **Edge:** ninguna · **Base:** ADR-083 (cadena), ADR-207 (ancla, SEC-40), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+`audit_chain_verify(tenant)` y `audit_chain_verify_anchor(fecha)` existían sólo para SQL: no había botón en `/internal` y ninguna dejaba rastro, así que el staff podía revisar la cadena de un negocio sin que quedara en `audit_logs` (principio 3). Además `audit_chain_verify_anchor` pide una fecha y la tabla `audit_anchors` no tiene acceso para `authenticated`, así que el front no podía saber cuál es la última ancla.
+
+### Decisión
+
+1. **RPC nueva `internal_audit_chain_verify(p_tenant, p_from_seq default null)`**, SECURITY DEFINER, mismo guard que las otras dos (staff en `internal_scope()` o `service_role`; todos los niveles internos leen auditoría cross-tenant, docs/06 §3). No se redefine `audit_chain_verify` (no hay cuerpos copiados): llamarla desde SQL o desde la Edge del ancla sigue sin escribir nada.
+2. Devuelve `{ ok, chain, anchor, verified_at }`: `chain` es el resultado de `audit_chain_verify` con cada problema enriquecido con su fila (`row`: id, seq, created_at, action, entity_type; `null` si no existe, p. ej. `tail_missing`); `anchor` es la última fila de `audit_anchors` verificada con `audit_chain_verify_anchor`, con la cabeza anclada del negocio, `tenant_ok` (sin problemas de ese negocio ni `digest_mismatch`) y el total de problemas del ancla. `ok` = cadena ok y ancla del negocio ok; un negocio sin cabeza anclada (sin filas selladas ese día) no es un problema.
+3. **Auditoría:** inserta `audit_chain_verified` (`entity_type = 'audit_chain'`, `entity_id` = negocio, actor = el staff, `after_data` con el resumen: ok, checked, seqs, tipos de problema, fecha del ancla) en la cadena del propio negocio, después de verificar y antes de responder. Queda visible en el visor del dueño como acción del staff, igual que los accesos como el negocio.
+4. **UI:** tarjeta "Integridad de la cadena" arriba del timeline de la pestaña Auditoría (`components/internal/AuditChainVerifyCard.tsx`, mutación de TanStack Query que refresca el timeline). Con 20.000 filas o más la verificación es parcial y ofrece "Seguir desde #N" (`p_from_seq`).
+
+### Riesgos y seguimiento
+
+- Verificar el ancla recorre todas las cabezas del día (un index lookup por negocio): barato hoy; si crece mucho, filtrar por negocio en una variante de `audit_chain_verify_anchor`.
+- Cada clic suma una fila a la cadena del negocio. Sin tope: es una acción manual del staff.
+- Sin screenshots: el repo no tiene un harness visual local sin credenciales de producción (la receta `/verify` usa prod).
+
+### Rollback
+
+`drop function public.internal_audit_chain_verify(uuid, bigint);` y sacar la tarjeta de la pestaña. Las filas `audit_chain_verified` quedan (la auditoría es inmutable).
+

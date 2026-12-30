@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Panel interno · "Verificar cadena" en la ficha del negocio (SEC-41 · ADR-262).** La pestaña Auditoría de `/internal/tenants/[id]` suma la tarjeta "Integridad de la cadena": recalcula la cadena de hashes del negocio y muestra cada problema (`gap`, `link_broken`, `altered`, `hash_mismatch`, `tail_missing`, `altered_unsealed`) con la fila afectada (id, seq, fecha y acción), y la compara con la última ancla diaria (SEC-40): seq anclado contra el actual, digest para cruzar con el email o el bucket y si coincide. Si el negocio tiene más de 20.000 filas ofrece seguir desde el siguiente seq. RPC nueva `internal_audit_chain_verify` (staff en `internal_scope()`), que deja cada verificación en `audit_logs` como `audit_chain_verified`. Migración `20270208170000_sec41_audit_chain_verified.sql`.
+
 ### Changed
 
 - **Interno · Postgres 17 en local y CI (OPS-52).** `supabase/config.toml` pasa `[db] major_version` de 15 a 17, igual que producción (PostgreSQL 17.6): `supabase start` en local y en los jobs `rls`, `e2e-*` y el simulacro de restore levantan la misma versión mayor que prod (privilegio `MAINTAIN`, cambios de comportamiento de 16/17). El simulacro corre `pg_dump`/`pg_restore` dentro del contenedor de la base, así que el cliente queda alineado solo; con 17, `pg_dump` también emite el `setval` de las secuencias de pg_cron (`cron.jobid_seq`, `cron.runid_seq`), que no se pueden restaurar en otra base, y `scripts/restore-drill.mjs` lo suma a los errores esperados (test en `tests/unit/restoreDrill.test.ts`). Sin migraciones; sin impacto en producción.

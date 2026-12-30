@@ -202,6 +202,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "import_warehouses(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
   "import_warranty_plans(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
   "internal_arca_padron_save(p jsonb, p_reason text)": { min: "internal" },
+  "internal_audit_chain_verify(p_tenant uuid, p_from_seq bigint)": { min: "internal" },
   "internal_billing_add_charge(p_tenant uuid, p_amount_cents bigint, p_description text, p_due_date date, p_reason text, p_request_id uuid)": { min: "internal" },
   "internal_billing_assign(p_tenants uuid[], p_user uuid, p_reason text)": { min: "internal" },
   "internal_billing_bonus(p_tenant uuid, p_amount_cents bigint, p_reason text, p_request_id uuid)": { min: "internal" },

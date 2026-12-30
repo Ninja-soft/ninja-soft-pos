@@ -6809,6 +6809,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "internal_audit_chain_verify(p_tenant uuid, p_from_seq bigint)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "internal_billing_add_charge(p_tenant uuid, p_amount_cents bigint, p_description text, p_due_date date, p_reason text, p_request_id uuid)"
     },
     {

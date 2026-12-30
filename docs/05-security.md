@@ -257,8 +257,8 @@ Las únicas funciones SECURITY DEFINER que `anon` puede ejecutar son las de `sup
 | `public_plans()` | nada | — | planes activos con precio y límites | no | — |
 | `public_product_sheet(slug, product)` | negocio activo, features `etiquetas_pro` y `catalogo_publico`, producto del negocio que no sea insumo (`usage <> 'purchase'`) | uuid del producto | ficha con precio, medios y cuotas | no (SEC-34) | — (SEC-57, ADR-259) |
 | `public_withdrawal_request(email, doc, name, reason, website)` | honeypot, email, documento de 7 a 11 dígitos, largos; vincula el negocio sólo si el email es del dueño de uno solo (no lo revela) | — (la Res. 424/2020 prohíbe pedir registro) | `{ok, code}`: el código del pedido; **manda email** a la dirección cargada; audita | 5 por IP (`cf-connecting-ip`), 3 por email y 300 global cada 10 min; dedupe 24 h por email + documento (FIS-055, ADR-237) | relay de emails acotado por el tope por email y global |
-| `quote_public_get(token)` | token 32–80 chars, negocio activo o en prueba, feature `presupuestos`, link vigente (validez + 30 días; 180 días sin cambios si no vence) (SEC-54, ADR-258) | **texto plano**, igualdad | cliente con **documento y dirección**, ítems, totales, datos del emisor | no (SEC-34) | token sin hash (SEC-53) |
-| `quote_public_respond` | mismo token, `FOR UPDATE`, mismos chequeos que la lectura, sólo enviado (SEC-55), no vencido | texto plano | `{status}`; audita | no (SEC-34) | token sin hash (SEC-53) |
+| `quote_public_get(token)` | token 32–80 chars, negocio activo o en prueba, feature `presupuestos`, link vigente (validez + 30 días; 180 días sin cambios si no vence) (SEC-54, ADR-258) | `sha256` en `quote_public_links` (SEC-53, ADR-260) | cliente con **documento y dirección**, ítems, totales, datos del emisor | no (SEC-34) | `quotes.public_token` en claro de links viejos hasta la contracción (ADR-260) |
+| `quote_public_respond` | mismo token, `FOR UPDATE`, mismos chequeos que la lectura, sólo enviado (SEC-55), no vencido | hash (SEC-53) | `{status}`; audita | no (SEC-34) | — |
 
 ## IP del cliente para límites (SEC-51 · ADR-216)
 

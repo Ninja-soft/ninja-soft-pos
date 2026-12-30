@@ -18,6 +18,7 @@
 //     sin escritura del cliente.
 // audit_logs es inmutable (ADR-083): el cleanup no la toca.
 // =============================================================================
+import { createHash, randomBytes } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
@@ -316,6 +317,91 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
     const acc = await respond(ok.token);
     expect(acc.error).toBeNull();
     expect((acc.data as { status: string }).status).toBe("accepted");
+  }, 90_000);
+
+  // SEC-53 (ADR-260): la base guarda sólo sha256(token) en quote_public_links;
+  // el token en claro existe sólo en la respuesta de quote_share. Cada envío
+  // emite un link nuevo y los anteriores siguen andando. Los tokens viejos en
+  // claro (anteriores a SEC-53) abren después del backfill.
+  it("SEC-53: token del link guardado como hash, links múltiples y tokens viejos", async () => {
+    const sha = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
+    const get = (token: string) => rpc(ctx.anon, "quote_public_get", { p_token: token });
+    const mk = async () => {
+      const r = await rpc(ctx.cashierA, "quote_save", {
+        p_quote: { validity_days: 10, customer_name: "Cliente SEC-53" },
+        p_items: [{ name: "Servicio", quantity: 1, unit_price: 1000 }],
+      });
+      expect(r.error).toBeNull();
+      return (r.data as { id: string }).id;
+    };
+    const share = async (id: string) => {
+      const sh = await rpc(ctx.ownerA, "quote_share", { p_id: id });
+      expect(sh.error).toBeNull();
+      return (sh.data as { token: string }).token;
+    };
+    const links = async (id: string) => {
+      const { data, error } = await ctx.admin
+        .from("quote_public_links" as never)
+        .select("public_token_hash, revoked_at")
+        .eq("quote_id", id);
+      expect(error).toBeNull();
+      return data as unknown as { public_token_hash: string; revoked_at: string | null }[];
+    };
+
+    // Presupuesto nuevo: el token abre y no queda guardado en claro.
+    const id = await mk();
+    const t1 = await share(id);
+    expect(t1).toMatch(/^[0-9a-f]{64}$/);
+    const row = await ctx.admin.from("quotes" as never).select("public_token").eq("id", id).single();
+    expect((row.data as unknown as { public_token: string | null }).public_token).toBeNull();
+    const l1 = await links(id);
+    expect(l1.map((l) => l.public_token_hash)).toEqual([sha(t1)]);
+    expect(JSON.stringify(l1)).not.toContain(t1);
+    expect((await get(t1)).data).toMatchObject({ status: "sent" });
+
+    // Volver a compartir: token nuevo y el anterior sigue abriendo.
+    const t2 = await share(id);
+    expect(t2).not.toBe(t1);
+    expect((await get(t1)).data).not.toBeNull();
+    expect((await get(t2)).data).not.toBeNull();
+    expect((await links(id)).filter((l) => !l.revoked_at)).toHaveLength(2);
+
+    // Token equivocado: igual que inexistente.
+    const wrong = randomBytes(32).toString("hex");
+    const g = await get(wrong);
+    expect(g.error).toBeNull();
+    expect(g.data).toBeNull();
+    const resp = await rpc(ctx.anon, "quote_public_respond", { p_token: wrong, p_accept: true, p_name: "María Pérez" });
+    expect(resp.error?.message).toMatch(/^quote_not_found$/);
+
+    // La tabla de hashes no se ve por el Data API (ni el negocio ni anon).
+    for (const c of [ctx.ownerA, ctx.anon]) {
+      const seen = await c.from("quote_public_links" as never).select("public_token_hash");
+      expect(seen.error).not.toBeNull();
+    }
+    // Ni el backfill ni el helper se ejecutan desde el cliente.
+    expect((await rpc(ctx.ownerA, "quote_public_links_backfill")).error).not.toBeNull();
+    expect((await rpc(ctx.ownerA, "_quote_link_issue", { p_tenant: ctx.tenantA, p_quote: id, p_legacy: null })).error).not.toBeNull();
+
+    // Token viejo en claro (anterior a SEC-53): sin hash no abre; con el
+    // backfill abre, y quote_share devuelve ese mismo link.
+    const legacyId = await mk();
+    await share(legacyId);
+    const legacy = randomBytes(32).toString("hex");
+    const upd = await ctx.admin.from("quotes" as never).update({ public_token: legacy } as never).eq("id", legacyId);
+    expect(upd.error).toBeNull();
+    expect((await get(legacy)).data).toBeNull();
+    const bf = await rpc(ctx.admin, "quote_public_links_backfill");
+    expect(bf.error).toBeNull();
+    expect(bf.data as number).toBeGreaterThanOrEqual(1);
+    expect((await get(legacy)).data).toMatchObject({ status: "sent" });
+    expect(await share(legacyId)).toBe(legacy);
+    // Idempotente.
+    expect((await rpc(ctx.admin, "quote_public_links_backfill")).error).toBeNull();
+    expect((await links(legacyId)).filter((l) => l.public_token_hash === sha(legacy))).toHaveLength(1);
+    // Responder con el token viejo también anda.
+    const acc = await rpc(ctx.anon, "quote_public_respond", { p_token: legacy, p_accept: true, p_name: "María Pérez" });
+    expect(acc.error).toBeNull();
   }, 90_000);
 
   it("conversión: la venta normal + quote_link_sale; el tipo llega al renglón vendido", async () => {

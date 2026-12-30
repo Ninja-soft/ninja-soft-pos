@@ -35,6 +35,14 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      # OPS-50: vulnerabilidades críticas en dependencias de producción. Tiene
+      # que bloquear, pero hoy next@14.2.35 trae 3 críticas (arreglo en >=15.5.28,
+      # upgrade mayor): hasta que se resuelva queda informativo. Al quedar en 0,
+      # sacar el continue-on-error (docs/13-deployment.md §6.3).
+      - name: Audit (prod, critical)
+        continue-on-error: true
+        run: pnpm audit --prod --audit-level=critical
+
       # La tabla de avance de docs/02-roadmap.md tiene que estar recalculada (OPS-13).
       - name: Roadmap progress
         run: node scripts/roadmap-progress.mjs --check
@@ -67,6 +75,29 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm build
+
+  # OPS-50: auditoría completa (también devDependencies) desde high y versiones
+  # fijadas en las Edge Functions (no pasan por package.json). Informativo:
+  # nunca bloquea; el reporte de Edge va al resumen del job.
+  deps-report:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # pnpm audit lee el lockfile: no hace falta instalar.
+      - name: Audit (todo, high)
+        continue-on-error: true
+        run: pnpm audit --audit-level=high
+
+      - name: Dependencias de Edge Functions
+        run: node scripts/edge-deps-report.mjs | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Suite de aislamiento multi-tenant + RLS (F1.5) contra un Supabase local
   # real con todas las migraciones aplicadas. Si esto falla, hay fuga entre

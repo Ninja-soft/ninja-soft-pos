@@ -28,6 +28,7 @@ import {
 import { formatCurrency } from "@/lib/utils/format";
 import { FULFILLMENT_MODE_LABEL, fulfillmentModeOf } from "@/lib/orders/logic";
 import { cn } from "@/lib/utils/cn";
+import { OfflineSaleDateMark } from "@/components/sales/OfflineDateNotice";
 
 type Branch = Parameters<typeof BranchDot>[0]["branch"];
 
@@ -132,6 +133,11 @@ export function SaleCard(p: SaleCardProps) {
             <span className="font-medium text-foreground">{relativeTime(sale.created_at, p.now)}</span>
             <span className="text-muted-foreground"> · {absoluteDateTime(sale.created_at)}</span>
           </p>
+          {/* PRD-70 (ADR-261): offline, la hora de arriba es la de registro; ésta es la real. */}
+          <OfflineSaleDateMark
+            sale={{ created_at: sale.created_at, offline_sold_at: (sale as { offline_sold_at?: string | null }).offline_sold_at ?? null }}
+            className="mt-0.5"
+          />
           <p className="mt-1 line-clamp-2 text-sm text-muted-foreground sm:truncate">
             <span className={cn(customer ? "text-foreground" : "")}>{customer ?? "Consumidor final"}</span>
             {meta.length > 0 && (

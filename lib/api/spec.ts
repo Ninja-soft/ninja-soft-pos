@@ -196,7 +196,7 @@ export const ERRORS: ErrorSpec[] = [
   { code: "idempotency_in_progress", status: 409, description: "Hay un pedido con esa Idempotency-Key todavía en curso." },
   { code: "payload_too_large", status: 413, description: `El cuerpo supera ${MAX_BODY_BYTES.toLocaleString("es-AR")} bytes.` },
   { code: "unsupported_media_type", status: 415, description: "Content-Type tiene que ser application/json." },
-  { code: "validation_error", status: 422, description: "Datos inválidos. details trae el campo (path) y el motivo." },
+  { code: "validation_error", status: 422, description: "Datos inválidos. details trae el campo (path) y el motivo; si lo rechaza la base, details.reason (required | reference | format | constraint) y details.sqlstate." },
   { code: "rate_limited", status: 429, description: "Pasaste el límite de pedidos por minuto de la credencial. Esperá lo que indica Retry-After." },
   { code: "internal_error", status: 500, description: "Error interno. Reintentá más tarde." },
   { code: "unavailable", status: 503, description: "Servicio no disponible momentáneamente. Reintentá con espera." },

@@ -8562,6 +8562,18 @@ La NC de una devolución ya escalaba los `Tributos` al total devuelto (`scaleBre
 
 `drop trigger sale_return_tax_lines_sync on public.sale_returns;` y restaurar `report_iva_ventas` (20261028100200) y `acc_sync_sale_return` (20270112100000). La tabla puede quedar.
 
+### Adenda FIS-070 (2026-12-29)
+
+**Migración:** `20270208110000_fis070_nc_parciales_centavos.sql` · **Edge:** `arca_wsfe` (redeploy: `_shared/arca/comprobante.ts` y `worker.ts`).
+
+Resuelve los tres seguimientos de arriba:
+
+1. **NC parciales sobre lo que queda.** `scaleBreakdown(full, total, prior)` repite las NC anteriores de la misma factura (los totales de las devoluciones previas, orden `created_at, id`) sobre lo que quedaba y reparte la NC actual sobre lo que queda. Como el resto mayor con total ≤ Σ restos nunca da más que el resto de un componente, la suma de las NC no pasa la factura en ningún componente y la que la completa lleva justo el resto. La NC de anulación usa todas las devoluciones. Sin anteriores, o si no cierran con esta NC (suman más que la factura), el cálculo es el de siempre. La lista sale de `_sale_return_prior_totals` / `_arca_prior_credits` (sólo `service_role`) y viaja en `arca_snapshot.prior_credits` y en cada comprobante de `libro_iva_data` (el Libro recalcula la NC como el worker). `_sale_return_perception_split` hace el mismo recorrido en SQL, así la reversa registrada coincide al centavo con el `Tributos` de cada NC. Descartado: escalar por el acumulado (`alloc(prev + esta) − alloc(prev)`), porque el resto mayor no es monótono (paradoja de Alabama) y podía dar un componente negativo.
+2. **`allocate` en BigInt** (comprobante y NC financiera, que ahora usa el de `lib/tax/engine`), igual que `_tax_allocate`.
+3. **`by_store[].perceptions` neto** de las reversas de devoluciones del período (una sucursal con sólo devoluciones en el período aparece con ventas en cero).
+
+Sin backfill: las reversas ya registradas coinciden con las NC ya emitidas. Queda afuera: las NC financieras (PLT-53) no entran en el recorrido (traen su propio desglose prorrateado); una devolución posterior a una NC financiera sigue escalando sin contarla.
+
 ---
 
 ## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)

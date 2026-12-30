@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 const DIR = join(__dirname, "..", "..", "supabase", "migrations");
 const MIG = "20270207270000_plt53_nc_financiera.sql";
+const FIS070 = "20270208110000_fis070_nc_parciales_centavos.sql";
 const read = (f: string) => readFileSync(join(DIR, f), "utf8").replace(/\r\n/g, "\n");
 const sql = read(MIG);
 
@@ -52,7 +53,9 @@ describe("migración PLT-53 · copias de definiciones vivas", () => {
     });
 
     it(`${fn}: ${from} es la última definición antes de PLT-53`, () => {
-      const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > from && f !== MIG);
+      // FIS-070 recrea arca_snapshot y libro_iva_data (copia + lo marcado);
+      // tests/unit/fis070Migration.test.ts compara esa copia contra ésta.
+      const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > from && f !== MIG && f !== FIS070);
       for (const f of later) expect(read(f), f).not.toMatch(new RegExp(`create or replace function (public\\.)?${fn}\\(`));
     });
   }

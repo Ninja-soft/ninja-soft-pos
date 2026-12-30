@@ -362,6 +362,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_arca_prior_credits(p_doc uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_arca_tenant_due(p_tenant uuid)"
     },
     {
@@ -2519,6 +2526,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_sale_return_perception_split(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_sale_return_prior_totals(p_sale uuid, p_return uuid)"
     },
     {
       "anon": false,

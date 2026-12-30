@@ -13,6 +13,7 @@
 //     (siempre cierra en el importe). Sin factura, o factura sin desglose,
 //     usa la alícuota general del negocio (letra C: sin IVA discriminado).
 // =============================================================================
+import { allocate as allocateCents } from "@/lib/tax/engine";
 
 export interface CreditTaxLine {
   kind: string; // iva | internos | perception
@@ -60,22 +61,12 @@ export function resolveCreditAmount(input: {
   return { ok: true, amount: pesos(c) };
 }
 
-/** Reparte target (centavos) según pesos (centavos) por resto mayor. */
-function allocate(target: number, weights: number[]): number[] {
-  const ws = weights.map((w) => Math.max(w, 0));
-  const sum = ws.reduce((a, w) => a + w, 0);
-  if (sum <= 0 || target <= 0) return ws.map(() => 0);
-  const floors = ws.map((w) => Math.floor((target * w) / sum));
-  const fracs = ws.map((w, i) => ({ i, r: (target * w) / sum - (floors[i] as number) }));
-  let left = target - floors.reduce((a, x) => a + x, 0);
-  fracs.sort((a, b) => b.r - a.r || a.i - b.i);
-  for (const f of fracs) {
-    if (left <= 0) break;
-    floors[f.i] = (floors[f.i] as number) + 1;
-    left--;
-  }
-  return floors;
-}
+/**
+ * Reparte target (centavos) según pesos (centavos) por resto mayor.
+ * FIS-070: el de lib/tax/engine (BigInt, igual que _tax_allocate); el de
+ * `number` podía mover un centavo desde unos $2M.
+ */
+const allocate = allocateCents;
 
 /**
  * Desglose de la NC con las alícuotas de la factura (espejo de _fcn_tax_lines

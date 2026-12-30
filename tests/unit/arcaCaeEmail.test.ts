@@ -1,7 +1,7 @@
 // @vitest-environment node
 // FIS-003 (ADR-244): reenvío del comprobante con CAE. El worker con una base
 // falsa, un ARCA falso (fixtures) y un mailer falso: se manda una sola vez y
-// nunca con el flag apagado. La cola falsa reproduce las reglas de
+// nunca con el flag apagado. FIS-071: el worker encola y el barrido manda. La cola falsa reproduce las reglas de
 // arca_cae_email_enqueue (la real la prueba tests/integration/rls-arca.test.ts).
 import { describe, expect, it } from "vitest";
 import { createWsfeClient, type FetchLike } from "@/supabase/functions/_shared/arca/client";
@@ -9,10 +9,11 @@ import { processDocument, type Snapshot, type WorkerDeps } from "@/supabase/func
 import {
   buildCaeEmail,
   cbteLabel,
-  resendOnCae,
+  enqueueOnCae,
   safeArcaUrl,
-  type CaeEmailDeps,
+  sweepCaeEmails,
   type CaeEmailPayload,
+  type CaeSweepDeps,
   type EnqueueResult,
 } from "@/supabase/functions/_shared/arca/caeEmail";
 import * as F from "../fixtures/arcaSoap";
@@ -78,7 +79,7 @@ function world(opts: { flag: boolean; emailedAt: string | null; to?: string | nu
     qr_url: null,
   };
   const events: { action: string; outcome: string; key?: string }[] = [];
-  const queue: { id: string; to: string; status: string }[] = [];
+  const queue: { id: string; to: string; status: string; p?: CaeEmailPayload }[] = [];
   const sent: CaeEmailPayload[] = [];
 
   // Espejo de arca_cae_email_enqueue.
@@ -95,8 +96,9 @@ function world(opts: { flag: boolean; emailedAt: string | null; to?: string | nu
     }
     events.push({ action: "email_cae", outcome: "encolado", key });
     const emailId = `mail-${queue.length + 1}`;
-    queue.push({ id: emailId, to, status: "pending" });
-    return {
+    const row: (typeof queue)[number] = { id: emailId, to, status: "pending" };
+    queue.push(row);
+    const r: EnqueueResult = {
       queued: true,
       email_id: emailId,
       idempotency_key: key,
@@ -115,6 +117,9 @@ function world(opts: { flag: boolean; emailedAt: string | null; to?: string | nu
       cae_vto: "2026-10-23",
       qr_url: doc.qr_url,
     };
+    const { queued: _q, ...p } = r;
+    row.p = p;
+    return r;
   };
 
   // Un solo ARCA falso por mundo: la segunda pasada (recuperación) ve el 12 ya autorizado.
@@ -124,8 +129,13 @@ function world(opts: { flag: boolean; emailedAt: string | null; to?: string | nu
     FECompConsultar: F.CONSULTA(12, "76412345678901", "121"),
   });
 
-  const mail: CaeEmailDeps = {
-    enqueue,
+  // Barrido: toma los 'pending' (espejo simple de arca_cae_email_claim).
+  const mail: CaeSweepDeps = {
+    claim: async (limit) => {
+      const due = queue.filter((q) => q.status === "pending" && q.p).slice(0, limit);
+      for (const q of due) q.status = "leased";
+      return due.map((q) => ({ ...q.p!, attempt: 1 }));
+    },
     send: async (p) => {
       if (opts.sendFails) throw new Error("smtp_send_timeout");
       sent.push(p);
@@ -163,9 +173,10 @@ function world(opts: { flag: boolean; emailedAt: string | null; to?: string | nu
       informResult: async () => undefined,
       logEvent: async () => undefined,
     },
-    afterApproved: (id) => resendOnCae(mail, id),
+    afterApproved: (id) => enqueueOnCae({ enqueue }, id),
   };
-  return { deps, doc, events, queue, sent };
+  const sweep = () => sweepCaeEmails(mail, { deadline: Date.now() + 60_000 });
+  return { deps, doc, events, queue, sent, sweep };
 }
 
 const BEFORE = "2026-10-13T12:31:00Z"; // email provisorio, antes del CAE
@@ -174,11 +185,15 @@ describe("FIS-003 · reenvío con CAE desde el worker", () => {
   it("aprobar deja 1 email en la cola y lo manda; aprobarlo otra vez no deja otro", async () => {
     const w = world({ flag: true, emailedAt: BEFORE });
     expect((await processDocument(w.deps, "doc-1")).outcome).toBe("aprobado");
-    expect(w.queue).toEqual([{ id: "mail-1", to: "cliente@example.com", status: "sent" }]);
+    expect(w.queue).toMatchObject([{ id: "mail-1", status: "pending" }]);
+    expect(w.sent).toHaveLength(0);
+    await w.sweep();
+    expect(w.queue).toMatchObject([{ id: "mail-1", to: "cliente@example.com", status: "sent" }]);
     expect(w.sent).toHaveLength(1);
     expect(w.sent[0]).toMatchObject({ idempotency_key: "cae:doc-1", cae: "76412345678901", cbte_nro: 12 });
     // Recuperación del mismo documento (vuelve a pasar por arca_apply_result).
     expect((await processDocument(w.deps, "doc-1", true)).outcome).toBe("recuperado");
+    await w.sweep();
     expect(w.queue).toHaveLength(1);
     expect(w.sent).toHaveLength(1);
     expect(w.events.map((e) => e.outcome)).toEqual(["encolado", "enviado"]);
@@ -187,6 +202,7 @@ describe("FIS-003 · reenvío con CAE desde el worker", () => {
   it("con el flag apagado no se encola ni se manda", async () => {
     const w = world({ flag: false, emailedAt: BEFORE });
     expect((await processDocument(w.deps, "doc-1")).outcome).toBe("aprobado");
+    await w.sweep();
     expect(w.queue).toHaveLength(0);
     expect(w.sent).toHaveLength(0);
   });
@@ -194,21 +210,25 @@ describe("FIS-003 · reenvío con CAE desde el worker", () => {
   it("sin email previo, o con el comprobante ya enviado con CAE, no reenvía", async () => {
     const none = world({ flag: true, emailedAt: null });
     await processDocument(none.deps, "doc-1");
+    await none.sweep();
     expect(none.sent).toHaveLength(0);
     const after = world({ flag: true, emailedAt: "2026-10-13T13:05:00Z" });
     await processDocument(after.deps, "doc-1");
+    await after.sweep();
     expect(after.sent).toHaveLength(0);
   });
 
   it("homologación: un CAE de prueba nunca va al cliente", async () => {
     const w = world({ flag: true, emailedAt: BEFORE, environment: "homologacion" });
     await processDocument(w.deps, "doc-1");
+    await w.sweep();
     expect(w.sent).toHaveLength(0);
   });
 
   it("si el envío falla queda 'failed' con su evento y la factura sale aprobada igual", async () => {
     const w = world({ flag: true, emailedAt: BEFORE, sendFails: true });
     expect((await processDocument(w.deps, "doc-1")).outcome).toBe("aprobado");
+    await w.sweep();
     expect(w.queue[0]?.status).toBe("failed");
     expect(w.events.map((e) => e.outcome)).toEqual(["encolado", "fallido"]);
   });
@@ -218,13 +238,11 @@ describe("FIS-003 · reenvío con CAE desde el worker", () => {
     const deps: WorkerDeps = {
       ...w.deps,
       afterApproved: (id) =>
-        resendOnCae(
+        enqueueOnCae(
           {
             enqueue: async () => {
               throw new Error("function arca_cae_email_enqueue does not exist");
             },
-            send: async () => undefined,
-            finish: async () => undefined,
           },
           id,
         ),

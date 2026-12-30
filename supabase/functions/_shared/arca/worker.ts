@@ -280,8 +280,8 @@ export interface WorkerDeps {
   cuitFor(env: ArcaEnv, snap: Snapshot): string | null;
   /**
    * FIS-003: después de que arca_apply_result aprueba con CAE (también una
-   * recuperación). El Edge reenvía el comprobante con CAE (caeEmail.ts). Un
-   * error acá nunca afecta la factura.
+   * recuperación) y, desde FIS-071, después de emitir con CAEA. El Edge encola
+   * el reenvío del comprobante (caeEmail.ts). Un error acá nunca afecta la factura.
    */
   afterApproved?(id: string, snap: Snapshot): Promise<unknown>;
 }
@@ -327,6 +327,18 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   if (!planned.ok) return await result("requiere_accion", planned.code, planned.code, { keep_number: uncertain });
   const plan = planned.plan;
 
+  // FIS-003: reenvío del comprobante con CAE (la base decide si corresponde).
+  // FIS-071: también con CAEA; el Edge sólo encola (el envío va en el barrido).
+  const notifyApproved = async () => {
+    if (deps.afterApproved && doc.origin === "sale") {
+      try {
+        await deps.afterApproved(id, snap);
+      } catch {
+        // informativo: se ignora
+      }
+    }
+  };
+
   const approve = async (
     a: { nro: number; fch: string; cae: string; caeVto: string; cuit: string },
     extra: Record<string, unknown>,
@@ -353,14 +365,7 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
       qr_url: url,
       ...extra,
     });
-    // FIS-003: reenvío del comprobante con CAE (la base decide si corresponde).
-    if (deps.afterApproved && doc.origin === "sale") {
-      try {
-        await deps.afterApproved(id, snap);
-      } catch {
-        // informativo: se ignora
-      }
-    }
+    await notifyApproved();
     return { outcome };
   };
 
@@ -394,6 +399,8 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
         }),
       );
     }
+    // FIS-071: el comprobante de contingencia también reenvía (después del QR).
+    await notifyApproved();
     return true;
   };
 

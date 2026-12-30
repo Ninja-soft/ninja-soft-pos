@@ -348,6 +348,20 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_arca_cae_email_due()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_arca_cae_email_missing(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_arca_prior_credits(p_doc uuid)"
     },
     {
@@ -4528,6 +4542,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "arca_cae_email_enqueue(p_doc uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_cae_email_finish(p_email uuid, p_attempt integer, p_ok boolean, p_error text, p_subject text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_cae_email_claim(p_limit integer, p_lease_seconds integer)"
     },
     {
       "anon": false,

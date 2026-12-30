@@ -17,6 +17,13 @@
 //      con trinquete: si pasan a negar, el test pide sacar la marca.
 //   3. Cada RPC `internal` se llama además como `owner` del negocio: el dueño
 //      de un negocio no es staff de NinjaSoft.
+//   3b. OPS-27b (ADR-267): cada RPC con rol mínimo manager / owner se llama
+//      también como `cashier`: tiene que contestar error de permiso. Marca
+//      `cashier: "datos" | "trigger"` con la misma semántica y trinquete.
+//      Antes se siembra una entidad real por módulo (caja, turno, producto,
+//      cliente, depósito, ajuste, traslado) y las RPC de REAL_ARGS reciben
+//      esos IDs (y valores válidos donde había una validación de argumentos),
+//      para que lleguen hasta el guard en vez de cortar por not_found.
 //   4. Lo mismo para `anon` con las VOLATILE que anon puede ejecutar: ninguna
 //      contesta 2xx salvo las públicas por diseño (anon-allowlist.json), que
 //      autentican con su token / slug.
@@ -65,6 +72,88 @@ const PASSWORD = "Rls-test-1234!";
 type Arg = { n: string | null; t: string; typtype: string; cat: string; enum1: string | null };
 type LiveFn = { sig: string; name: string; secdef: boolean; anon: boolean; args: Arg[] };
 type Outcome = { kind: "denied" | "ok" | "datos" | "timeout"; code?: string; msg?: string };
+
+// -----------------------------------------------------------------------------
+// OPS-27b: entidades reales por módulo y argumentos que las usan
+// -----------------------------------------------------------------------------
+
+type SeedKey = "store" | "store2" | "register" | "shift" | "product" | "customer" | "warehouse" | "adjustment" | "transfer";
+type Seeds = Partial<Record<SeedKey, string>>;
+type RealArgs = (s: Seeds) => Record<string, unknown> | undefined;
+
+/** Si falta alguna entidad (la siembra falló), la RPC queda con el relleno. */
+const need =
+  (keys: SeedKey[], f: (s: Required<Seeds>) => Record<string, unknown>): RealArgs =>
+  (s) =>
+    keys.every((k) => s[k]) ? f(s as Required<Seeds>) : undefined;
+
+/**
+ * proname → argumentos reales que pisan el relleno. Sólo RPC que con IDs de
+ * relleno cortaban por datos (not_found / argumento inválido) antes del guard.
+ */
+export const REAL_ARGS: Record<string, RealArgs> = {
+  // Caja y turno
+  register_heartbeat: need(["register"], (s) => ({ p_register_id: s.register })),
+  register_hardware_set: need(["register"], (s) => ({ p_register_id: s.register })),
+  cash_drawer_open: need(["register"], (s) => ({ p_register_id: s.register, p_kind: "no_sale", p_sale_id: null })),
+  log_cart_removal: need(["register"], (s) => ({ p_kind: "clear", p_items: [], p_register_id: s.register })),
+  cash_shift_confirm_zero_close: need(["shift"], (s) => ({ p_shift_id: s.shift })),
+  cash_shift_save_count: need(["shift"], (s) => ({ p_shift_id: s.shift, p_count: {} })),
+  cash_force_close: need(["shift"], (s) => ({ p_shift_id: s.shift, p_pending_action: "carry" })),
+  _pc_on_close: need(["shift"], (s) => ({ p_shift_id: s.shift, p_action: "carry" })),
+  close_cash_shift: need(["shift"], (s) => ({ p_shift_id: s.shift, p_pending_action: "carry" })),
+  open_cash_shift: need(["register"], (s) => ({ p_register_id: s.register })),
+  // Stock
+  adjust_product_stock: need(["product"], (s) => ({ p_product_id: s.product, p_reason: "adjustment" })),
+  register_stock_waste: need(["product"], (s) => ({ p_product_id: s.product, p_loss_reason: "otro", p_store_id: null })),
+  register_production: need(["product"], (s) => ({ p_product_id: s.product, p_store_id: null })),
+  stock_adjustment_cancel: need(["adjustment"], (s) => ({ p_id: s.adjustment })),
+  stock_adjustment_decide: need(["adjustment"], (s) => ({ p_id: s.adjustment })),
+  stock_adjustment_decide_many: need(["adjustment"], (s) => ({ p_ids: [s.adjustment] })),
+  warehouse_archive: need(["warehouse"], (s) => ({ p_id: s.warehouse })),
+  warehouse_config_save: need(["warehouse"], (s) => ({ p_id: s.warehouse, p_store_ids: [] })),
+  warehouse_save: need(["warehouse", "store"], (s) => ({ p_id: s.warehouse, p_store_id: s.store, p_kind: "reserva", p_code: null })),
+  warehouse_stock_set: need(["warehouse", "product"], (s) => ({ p_warehouse_id: s.warehouse, p_product_id: s.product, p_variant_id: null })),
+  transfer_approve: need(["transfer"], (s) => ({ p_id: s.transfer })),
+  transfer_reject: need(["transfer"], (s) => ({ p_id: s.transfer })),
+  // Clientes
+  customer_note_add: need(["customer"], (s) => ({ p_customer: s.customer })),
+  customer_attachment_add: need(["customer"], (s) => ({ p_customer: s.customer })),
+  sale_letter_override_set: need(["customer"], (s) => ({ p_customer: s.customer, p_letter: "B" })),
+};
+
+async function seedEntities(admin: SupabaseClient, tenant: string, ownerId: string): Promise<{ seeds: Seeds; errors: string[] }> {
+  const seeds: Seeds = {};
+  const errors: string[] = [];
+  const ins = async (key: SeedKey, table: string, row: Record<string, unknown>) => {
+    const { data, error } = await admin.from(table).insert(row).select("id").single();
+    if (error || !data) errors.push(`${key} (${table}): ${error?.message ?? "sin fila"}`);
+    else seeds[key] = (data as { id: string }).id;
+  };
+  const { data: st } = await admin.from("stores").select("id").eq("tenant_id", tenant).is("deleted_at", null).limit(1);
+  if (st?.[0]) seeds.store = (st[0] as { id: string }).id;
+  else await ins("store", "stores", { tenant_id: tenant, name: `Sucursal ${STAMP}`, is_default: true });
+  await ins("store2", "stores", { tenant_id: tenant, name: `Sucursal 2 ${STAMP}` });
+  await ins("product", "products", { tenant_id: tenant, name: `Producto ${STAMP}`, price: 100 });
+  await ins("customer", "customers", { tenant_id: tenant, name: `Cliente ${STAMP}` });
+  if (seeds.store) {
+    await ins("register", "cash_registers", { tenant_id: tenant, store_id: seeds.store, name: `Caja ${STAMP}` });
+    await ins("warehouse", "warehouses", { tenant_id: tenant, store_id: seeds.store, name: `Depósito ${STAMP}` });
+  }
+  if (seeds.register)
+    await ins("shift", "cash_shifts", { tenant_id: tenant, cash_register_id: seeds.register, opened_by: ownerId, opening_amount: 0 });
+  if (seeds.store && seeds.product)
+    await ins("adjustment", "stock_adjustments", {
+      tenant_id: tenant, store_id: seeds.store, product_id: seeds.product, mode: "add", qty: 1,
+      reason: "conteo", system_qty: 0, delta: 1, needs_approval: true, requested_by: ownerId,
+    });
+  if (seeds.store && seeds.store2)
+    await ins("transfer", "stock_transfers", {
+      tenant_id: tenant, number: 1, origin_store_id: seeds.store, dest_store_id: seeds.store2,
+      status: "pending_approval", needs_approval: true, created_by: ownerId,
+    });
+  return { seeds, errors };
+}
 
 // -----------------------------------------------------------------------------
 // Catálogo vivo
@@ -147,9 +236,11 @@ export function classify(res: { error: { code?: string; message?: string } | nul
   return { kind: "datos", code, msg };
 }
 
-async function call(c: SupabaseClient, fn: LiveFn, tenant: string): Promise<Outcome> {
+async function call(c: SupabaseClient, fn: LiveFn, tenant: string, seeds: Seeds = {}): Promise<Outcome> {
   const args: Record<string, unknown> = {};
   for (const a of fn.args) if (a.n) args[a.n] = dummyValue(a, tenant);
+  const real = REAL_ARGS[fn.name]?.(seeds);
+  if (real) for (const [k, v] of Object.entries(real)) if (k in args) args[k] = v;
   try {
     const res = await (c.rpc(fn.name as never, args as never) as unknown as {
       abortSignal: (s: AbortSignal) => Promise<{ error: { code?: string; message?: string } | null }>;
@@ -175,6 +266,7 @@ async function pool<T, R>(items: T[], n: number, f: (x: T) => Promise<R>): Promi
 }
 
 const GUARDED = new Set<RpcRoleEntry["min"]>(["cashier", "manager", "owner", "internal"]);
+const CASHIER_DENIED = new Set<RpcRoleEntry["min"]>(["manager", "owner"]);
 const fmt = (sig: string, o: Outcome) => `${sig} → ${o.kind}${o.code ? ` ${o.code}` : ""}${o.msg ? ` «${o.msg}»` : ""}`;
 
 // -----------------------------------------------------------------------------
@@ -187,8 +279,12 @@ type Ctx = {
   tenant: string;
   owner: { id: string; client: SupabaseClient };
   viewer: { id: string; client: SupabaseClient };
+  cashier: { id: string; client: SupabaseClient };
   live: LiveFn[];
+  seeds: Seeds;
+  seedErrors: string[];
   viewerRes: Map<string, Outcome>;
+  cashierRes: Map<string, Outcome>;
   ownerRes: Map<string, Outcome>;
   anonRes: Map<string, Outcome>;
 };
@@ -237,16 +333,23 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
 
     ctx.owner = await makeUser("owner");
     ctx.viewer = await makeUser("viewer");
+    ctx.cashier = await makeUser("cashier");
     ctx.live = liveFunctions();
+    ({ seeds: ctx.seeds, errors: ctx.seedErrors } = await seedEntities(ctx.admin, ctx.tenant, ctx.owner.id));
 
     const probe = ctx.live.filter((f) => !RPC_READ_ONLY[f.sig] && GUARDED.has(RPC_ROLE_MANIFEST[f.sig]?.min as never));
     const internal = probe.filter((f) => RPC_ROLE_MANIFEST[f.sig]!.min === "internal");
     const anonFns = ctx.live.filter((f) => f.anon);
     const [v, o, a] = await Promise.all([
-      pool(probe, 6, (f) => call(ctx.viewer.client, f, ctx.tenant)),
+      pool(probe, 6, (f) => call(ctx.viewer.client, f, ctx.tenant, ctx.seeds)),
       pool(internal, 3, (f) => call(ctx.owner.client, f, ctx.tenant)),
       pool(anonFns, 2, (f) => call(ctx.anon, f, ctx.tenant)),
     ]);
+    // Después del viewer (sobre las mismas entidades): si el cajero llegara a
+    // escribir, no cambia lo que vio el viewer.
+    const upper = probe.filter((f) => CASHIER_DENIED.has(RPC_ROLE_MANIFEST[f.sig]!.min));
+    const c = await pool(upper, 6, (f) => call(ctx.cashier.client, f, ctx.tenant, ctx.seeds));
+    ctx.cashierRes = new Map(upper.map((f, i) => [f.sig, c[i]!]));
     ctx.viewerRes = new Map(probe.map((f, i) => [f.sig, v[i]!]));
     ctx.ownerRes = new Map(internal.map((f, i) => [f.sig, o[i]!]));
     ctx.anonRes = new Map(anonFns.map((f, i) => [f.sig, a[i]!]));
@@ -257,6 +360,7 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
       secdef: f.secdef,
       min: RPC_READ_ONLY[f.sig] ? "read_only" : (RPC_ROLE_MANIFEST[f.sig]?.min ?? "UNCLASSIFIED"),
       viewer: ctx.viewerRes.get(f.sig) ?? null,
+      cashier: ctx.cashierRes.get(f.sig) ?? null,
       owner: ctx.ownerRes.get(f.sig) ?? null,
       anon: ctx.anonRes.get(f.sig) ?? null,
     }));
@@ -268,16 +372,19 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
       [
         `# Matriz RPC × rol (OPS-27) · ${rows.length} funciones`,
         "",
-        "| RPC | mínimo | viewer | owner | anon |",
-        "|---|---|---|---|---|",
-        ...rows.map((r) => `| \`${r.sig}\` | ${r.min} | ${cell(r.viewer)} | ${cell(r.owner)} | ${cell(r.anon)} |`),
+        `Entidades sembradas (OPS-27b): ${Object.keys(ctx.seeds).join(", ") || "ninguna"}`,
+        ...ctx.seedErrors.map((e) => `- siembra fallida: ${e}`),
+        "",
+        "| RPC | mínimo | viewer | cashier | owner | anon |",
+        "|---|---|---|---|---|---|",
+        ...rows.map((r) => `| \`${r.sig}\` | ${r.min} | ${cell(r.viewer)} | ${cell(r.cashier)} | ${cell(r.owner)} | ${cell(r.anon)} |`),
       ].join("\n"),
     );
   }, 600_000);
 
   afterAll(async () => {
     if (!ctx.admin) return;
-    for (const u of [ctx.owner, ctx.viewer]) if (u) await ctx.admin.auth.admin.deleteUser(u.id).catch(() => undefined);
+    for (const u of [ctx.owner, ctx.viewer, ctx.cashier]) if (u) await ctx.admin.auth.admin.deleteUser(u.id).catch(() => undefined);
   });
 
   it("encuentra las RPC de escritura de authenticated", () => {
@@ -320,6 +427,29 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
       'viewer recibió un error de datos, no de permiso: el guard de rol no corre primero (o no existe). Poné el guard al principio; si es deuda conocida, marcala viewer: "datos" con nota',
     ).toEqual([]);
     expect(ratchet, 'Ahora niegan por permiso: sacales la marca viewer ("datos" / "trigger") del manifiesto').toEqual([]);
+  });
+
+  it("las entidades de OPS-27b se sembraron (si no, las RPC de REAL_ARGS vuelven al relleno)", () => {
+    expect(ctx.seedErrors).toEqual([]);
+  });
+
+  it("cashier: ninguna RPC de manager u owner se ejecuta (y el guard corre antes que los datos) · OPS-27b", () => {
+    const ran: string[] = [];
+    const hidden: string[] = [];
+    const ratchet: string[] = [];
+    for (const [sig, o] of ctx.cashierRes) {
+      const mark = RPC_ROLE_MANIFEST[sig]!.cashier;
+      if (o.kind === "denied") {
+        if (mark) ratchet.push(sig);
+      } else if (o.kind === "ok" && mark !== "trigger") ran.push(fmt(sig, o));
+      else if (o.kind !== "ok" && !mark) hidden.push(fmt(sig, o));
+    }
+    expect(ran, "cashier ejecutó sin error una RPC de manager u owner: falta el guard de rol (o el mínimo del manifiesto está mal)").toEqual([]);
+    expect(
+      hidden,
+      'cashier recibió un error de datos, no de permiso, en una RPC de manager u owner. Poné el guard al principio; si es deuda conocida, marcala cashier: "datos" con nota',
+    ).toEqual([]);
+    expect(ratchet, 'Ahora niegan por permiso al cajero: sacales la marca cashier ("datos" / "trigger") del manifiesto').toEqual([]);
   });
 
   it("owner de un negocio: ninguna RPC internal se ejecuta", () => {
@@ -385,7 +515,7 @@ describe.skipIf(!enabled)("OPS-27 · matriz de RPC de escritura × rol", () => {
   });
 
   it("ninguna llamada colgó", () => {
-    const slow = [...ctx.viewerRes, ...ctx.ownerRes, ...ctx.anonRes].filter(([, o]) => o.kind === "timeout").map(([s, o]) => fmt(s, o));
+    const slow = [...ctx.viewerRes, ...ctx.cashierRes, ...ctx.ownerRes, ...ctx.anonRes].filter(([, o]) => o.kind === "timeout").map(([s, o]) => fmt(s, o));
     expect(slow).toEqual([]);
   });
 });
@@ -418,11 +548,22 @@ describe("OPS-27 · clasificador", () => {
     expect(dummyValue(a("sale_status", "p_x", { typtype: "e", enum1: "open" }), "T")).toBe("open");
   });
 
+  it("REAL_ARGS sólo nombra RPC del manifiesto", () => {
+    const names = new Set(Object.keys(RPC_ROLE_MANIFEST).map((s) => s.split("(")[0]));
+    for (const n of Object.keys(REAL_ARGS)) expect(names.has(n), n).toBe(true);
+    // Sin entidades, el relleno queda como estaba.
+    for (const f of Object.values(REAL_ARGS)) expect(f({})).toBeUndefined();
+  });
+
+  it("la marca cashier sólo va en RPC de manager u owner", () => {
+    for (const [sig, e] of Object.entries(RPC_ROLE_MANIFEST)) if (e.cashier) expect(CASHIER_DENIED.has(e.min), sig).toBe(true);
+  });
+
   it("el manifiesto usa sólo los roles conocidos", () => {
     const roles = new Set(["internal", "owner", "manager", "cashier", "member", "token"]);
     for (const [sig, e] of Object.entries(RPC_ROLE_MANIFEST)) {
       expect(roles.has(e.min), sig).toBe(true);
-      if (e.viewer || e.owner || e.min === "member") expect((e.note ?? "").length > 5, `${sig}: una marca o un member lleva nota`).toBe(true);
+      if (e.viewer || e.owner || e.cashier || e.min === "member") expect((e.note ?? "").length > 5, `${sig}: una marca o un member lleva nota`).toBe(true);
     }
   });
 });

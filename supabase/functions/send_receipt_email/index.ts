@@ -537,6 +537,11 @@ Deno.serve(async (req: Request) => {
     /* noop */
   }
 
+  // FIS-071: el envío se sella cuando EMPIEZA. Si ARCA aprueba mientras se
+  // manda el provisorio, receipt_emailed_at queda anterior a approved_at y el
+  // barrido del reenvío con CAE (arca_cae_email_claim) lo detecta; con la hora
+  // del final quedaba "enviado con CAE" y el cliente nunca recibía el CAE.
+  const sendStartedAt = new Date().toISOString();
   try {
     if (provider === "ninjasoft") {
       // Email de NinjaSoft: remitente @dominio de la plataforma, respuesta al
@@ -652,7 +657,7 @@ Deno.serve(async (req: Request) => {
   }
   await admin
     .from("sales")
-    .update({ receipt_email_to: to, receipt_emailed_at: new Date().toISOString() })
+    .update({ receipt_email_to: to, receipt_emailed_at: sendStartedAt })
     .eq("id", saleId);
   await admin.from("audit_logs").insert({
     tenant_id: sale.tenant_id,

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Fixed
+
+- **Reenvío del comprobante con CAE: barrido con reintentos (FIS-071 · ADR-256).** Un envío fallido ahora se reintenta con backoff (2, 10, 30 y 120 min, tope de 5 intentos); un email que quedó `pending` porque la Edge murió se retoma al vencer su lease (120 s); los aprobados que no llegaron a encolarse se encolan en el barrido. Guarda contra `send_receipt_email`: el envío se sella cuando empieza (si el CAE llega mientras se manda el provisorio, el reenvío sale igual), un reenvío espera a un envío en curso al mismo cliente y se omite si el cajero ya le mandó el comprobante con CAE. Los comprobantes CAEA (contingencia) también disparan el reenvío. El worker de `arca_wsfe` sólo encola; el envío corre al final del tick, con 8 s de timeout por email (antes hasta 25 s dentro del procesamiento de la factura). RPC nuevas `arca_cae_email_claim` / `arca_cae_email_finish` (sólo `service_role`), `arca_any_due()` despierta el cron con reenvíos vencidos. Tests `tests/unit/fis071CaeEmailSweep.test.ts`, `tests/unit/fis071Migration.test.ts` y `tests/integration/rls-arca.test.ts`. Migración `20270208120000_fis071_reenvio_cae_barrido`.
+
 ---
 
 ## [0.2.12] - 2026-12-29

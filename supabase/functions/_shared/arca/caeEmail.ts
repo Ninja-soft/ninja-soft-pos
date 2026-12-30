@@ -1,11 +1,14 @@
 // =============================================================================
 // FIS-003 (ADR-244): reenvío automático del comprobante con CAE por email.
 //
-// Cuando arca_apply_result aprueba la factura de una venta cuyo comprobante ya
-// se le había mandado al cliente SIN CAE (provisorio), el worker llama a
-// resendOnCae: la base decide y encola (arca_cae_email_enqueue: flag
-// email_on_cae, envío previo, producción, idempotencia cae:{doc_id}) y acá se
-// arma y se manda el email con el proveedor del negocio.
+// Cuando arca_apply_result aprueba la factura de una venta (o sale por CAEA)
+// cuyo comprobante ya se le había mandado al cliente SIN CAE (provisorio), el
+// worker llama a enqueueOnCae: la base decide y encola (arca_cae_email_enqueue:
+// flag email_on_cae, envío previo, producción, idempotencia cae:{doc_id}).
+// FIS-071 (ADR-256): el envío NO corre ahí. Al final del tick de arca_wsfe,
+// sweepCaeEmails toma de a uno (arca_cae_email_claim: lease, revalida, encola lo
+// que faltó), lo manda con el proveedor del negocio con timeout corto y lo
+// cierra (arca_cae_email_finish: sent, o failed con backoff y tope).
 //
 // Sin dependencias de Supabase ni de red: la cola, el mailer y el cierre se
 // inyectan (los tests usan un mailer falso). El PDF se arma en el navegador,
@@ -32,53 +35,124 @@ export interface CaeEmailPayload {
   cbte_nro: number | null;
   cbte_fch: string | null;
   imp_total: number | string | null;
+  /** CAE, o el CAEA si el comprobante salió en contingencia (FIS-071). */
   cae: string;
   cae_vto: string | null;
   qr_url: string | null;
+  /** FIS-071: 'CAE' (en línea) o 'CAEA' (contingencia). */
+  emission_type?: string | null;
+  /** FIS-071: intento que reservó arca_cae_email_claim (el cierre lo exige). */
+  attempt?: number;
 }
 
 export type EnqueueResult = ({ queued: true } & CaeEmailPayload) | { queued: false; reason: string };
 
-export type CaeEmailOutcome =
-  | { outcome: "enviado"; email_id: string }
-  | { outcome: "fallido"; email_id: string; error: string }
-  | { outcome: "omitido"; reason: string };
+export type EnqueueOutcome = { outcome: "encolado"; email_id: string } | { outcome: "omitido"; reason: string };
 
-export interface CaeEmailDeps {
-  /** arca_cae_email_enqueue: decide, encola y reserva la idempotencia. */
-  enqueue(documentId: string): Promise<EnqueueResult>;
-  /** Manda el email con el proveedor del negocio (lanza si falla). */
-  send(p: CaeEmailPayload): Promise<void>;
-  /** Cierra la cola: system_emails, evento fiscal y auditoría. */
-  finish(p: CaeEmailPayload, r: { ok: true } | { ok: false; error: string }): Promise<void>;
+/**
+ * FIS-071: al aprobar (CAE o CAEA) el worker SÓLO encola (arca_cae_email_enqueue,
+ * una llamada a la base). El envío lo hace el barrido (sweepCaeEmails) al final
+ * del tick, con timeout corto: un SMTP colgado nunca demora la factura. Nunca lanza.
+ */
+export async function enqueueOnCae(
+  deps: { enqueue(documentId: string): Promise<EnqueueResult> },
+  documentId: string,
+): Promise<EnqueueOutcome> {
+  try {
+    const q = await deps.enqueue(documentId);
+    return q.queued ? { outcome: "encolado", email_id: q.email_id } : { outcome: "omitido", reason: q.reason };
+  } catch (e) {
+    return { outcome: "omitido", reason: `cola: ${errText(e, 200)}` };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Barrido (FIS-071)
+// ---------------------------------------------------------------------------
+/** Tope de intentos (espejo de c_max en arca_cae_email_claim / _finish). */
+export const CAE_EMAIL_MAX_ATTEMPTS = 5;
+/** Timeout de un envío: corto, para no comerse el tick de arca_wsfe. */
+export const CAE_EMAIL_SEND_TIMEOUT_MS = 8_000;
+/** Backoff después del intento n (espejo de arca_cae_email_finish): 2, 10, 30, 120 min. */
+export function caeEmailBackoffMinutes(attempt: number): number {
+  const steps = [2, 10, 30, 120];
+  return steps[Math.min(Math.max(attempt, 1), steps.length) - 1]!;
+}
+
+export type FinishResult = { ok: true; subject?: string } | { ok: false; error: string };
+
+export interface CaeSweepDeps {
+  /** arca_cae_email_claim: encola lo que faltó, toma con lease y revalida. */
+  claim(limit: number): Promise<CaeEmailPayload[]>;
+  /** Manda el email con el proveedor del negocio (lanza si falla). Devuelve el asunto. */
+  send(p: CaeEmailPayload): Promise<{ subject?: string } | void>;
+  /** arca_cae_email_finish: sent, o failed con backoff / definitivo. */
+  finish(p: CaeEmailPayload, r: FinishResult): Promise<void>;
+}
+
+export interface SweepSummary {
+  claimed: number;
+  sent: number;
+  failed: number;
+  error?: string;
+}
+
+function errText(e: unknown, n: number): string {
+  return String(e instanceof Error ? e.message : e).slice(0, n);
+}
+
+export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<T>((_, rej) => {
+      t = setTimeout(() => rej(new Error(`${label}_timeout`)), ms);
+    }),
+  ]).finally(() => clearTimeout(t));
 }
 
 /**
- * Reenvío del comprobante con CAE de un documento recién aprobado. Nunca lanza:
- * el email jamás afecta la factura.
+ * Manda los reenvíos vencidos de a uno mientras quede presupuesto para un
+ * envío completo (no toma uno que no llegue a cerrar: no gasta su intento).
+ * Nunca lanza.
  */
-export async function resendOnCae(deps: CaeEmailDeps, documentId: string): Promise<CaeEmailOutcome> {
-  let q: EnqueueResult;
-  try {
-    q = await deps.enqueue(documentId);
-  } catch (e) {
-    return { outcome: "omitido", reason: `cola: ${String(e instanceof Error ? e.message : e).slice(0, 200)}` };
+export async function sweepCaeEmails(
+  deps: CaeSweepDeps,
+  opts: { deadline: number; now?: () => number; sendTimeoutMs?: number; max?: number },
+): Promise<SweepSummary> {
+  const now = opts.now ?? Date.now;
+  const timeout = opts.sendTimeoutMs ?? CAE_EMAIL_SEND_TIMEOUT_MS;
+  const max = opts.max ?? 20;
+  const out: SweepSummary = { claimed: 0, sent: 0, failed: 0 };
+  while (out.claimed < max && now() + timeout <= opts.deadline) {
+    let batch: CaeEmailPayload[];
+    try {
+      batch = await deps.claim(1);
+    } catch (e) {
+      out.error = errText(e, 200);
+      break;
+    }
+    if (!batch.length) break;
+    for (const p of batch) {
+      out.claimed++;
+      let r: FinishResult;
+      try {
+        const res = await withTimeout(Promise.resolve(deps.send(p)), timeout, "cae_email_send");
+        r = { ok: true, ...(res && res.subject ? { subject: res.subject } : {}) };
+        out.sent++;
+      } catch (e) {
+        r = { ok: false, error: errText(e, 500) };
+        out.failed++;
+      }
+      try {
+        await deps.finish(p, r);
+      } catch {
+        // El cierre es bitácora: si falla, el lease vence y el claim lo cierra
+        // o lo reintenta (puede duplicar un email ya entregado; ADR-256).
+      }
+    }
   }
-  if (!q.queued) return { outcome: "omitido", reason: q.reason };
-  const { queued: _q, ...payload } = q;
-  let result: CaeEmailOutcome;
-  try {
-    await deps.send(payload);
-    result = { outcome: "enviado", email_id: payload.email_id };
-  } catch (e) {
-    result = { outcome: "fallido", email_id: payload.email_id, error: String(e instanceof Error ? e.message : e).slice(0, 500) };
-  }
-  try {
-    await deps.finish(payload, result.outcome === "enviado" ? { ok: true } : { ok: false, error: (result as { error: string }).error });
-  } catch {
-    // El cierre es bitácora: si falla, el email ya salió (o no) igual.
-  }
-  return result;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,16 +208,18 @@ export function buildCaeEmail(p: CaeEmailPayload, brand: CaeEmailBrand): { subje
   const accent = /^#[0-9a-fA-F]{6}$/.test(brand.accent ?? "") ? String(brand.accent).toLowerCase() : "#111827";
   const label = cbteLabel(p);
   const verify = safeArcaUrl(p.qr_url);
+  // FIS-071: un comprobante de contingencia lleva CAEA.
+  const code = String(p.emission_type ?? "").toUpperCase() === "CAEA" ? "CAEA" : "CAE";
   const rows: [string, string][] = [
     ["Comprobante", label],
     ["Fecha", fmtDate(p.cbte_fch)],
     ["Total", fmtMoney(p.imp_total)],
-    ["CAE", p.cae],
-    ["Vencimiento del CAE", fmtDate(p.cae_vto)],
+    [code, p.cae],
+    [`Vencimiento del ${code}`, fmtDate(p.cae_vto)],
   ];
   const intro =
     "Te habíamos enviado el comprobante de tu compra antes de que ARCA autorizara la factura. Ya está autorizada: estos son sus datos.";
-  const subject = `Tu factura de ${name} ya tiene CAE (${label})`;
+  const subject = `Tu factura de ${name} ya tiene ${code} (${label})`;
   const text = [
     `${name}`,
     "",

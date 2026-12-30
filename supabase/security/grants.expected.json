@@ -11625,6 +11625,13 @@
       "authenticated": false,
       "config": "search_path=\"\"",
       "secdef": true,
+      "sig": "rls_multiple_permissive_policies()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": true,
       "sig": "rls_policies_without_initplan()"
     },
     {
@@ -15816,7 +15823,7 @@
       "columns": {},
       "kind": "r",
       "name": "coupons",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -16059,7 +16066,7 @@
       "columns": {},
       "kind": "r",
       "name": "delivery_zones",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -16507,7 +16514,7 @@
       "columns": {},
       "kind": "r",
       "name": "menu_windows",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -16516,7 +16523,7 @@
       "columns": {},
       "kind": "r",
       "name": "menus",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -17263,7 +17270,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_billing_mode_changes",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17290,7 +17297,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_charge_lines",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17299,7 +17306,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_charges",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17335,7 +17342,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_document_lines",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17344,7 +17351,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_documents",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17596,7 +17603,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_transfer_reports",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17785,7 +17792,7 @@
       "columns": {},
       "kind": "r",
       "name": "product_menus",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -19186,7 +19193,7 @@
       "columns": {},
       "kind": "r",
       "name": "tenant_billing_terms",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {

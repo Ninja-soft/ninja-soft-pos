@@ -117,6 +117,10 @@ test.describe("permisos por rol · solo lectura (viewer)", () => {
     await expect(add).toBeVisible();
     await expect(add).toBeDisabled({ timeout: 5_000 });
     await expect(add).toHaveAttribute("title", /solo lectura/);
+    // PRD-74: Importar tampoco (y Actualizar precios, Activa, editar / eliminar).
+    const importBtn = page.getByRole("button", { name: "Importar" });
+    await expect(importBtn).toBeDisabled();
+    await expect(importBtn).toHaveAttribute("title", /solo lectura/);
   });
 
   test("POS: sin Abrir caja ni cobro", async ({ page }) => {

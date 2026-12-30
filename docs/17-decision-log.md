@@ -9704,3 +9704,41 @@ Los ~47 jobs de pg_cron sólo se veían por SQL. 24 son `net.http_post` a Edges:
 ### Rollback
 
 Revertir el PR y `drop function public.internal_cron_status();`.
+
+---
+
+## ADR-266: Policies PERMISSIVE consolidadas y appointments_staff_own_select otra vez RESTRICTIVE (SEC-20)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208200000_sec20_policies_consolidadas` · **Edge:** ninguna · **Base:** ADR-052 (`internal_scope()`), H39 (`staff_sees_own_only`), ADR-115/FIS-048 (cobranza de la plataforma)
+
+### Contexto
+
+El advisor de rendimiento `multiple_permissive_policies` de producción marca 38 hallazgos en 13 tablas: dos policies PERMISSIVE para el mismo rol y comando, que Postgres evalúa las dos en cada fila. Las 13 caen en tres casos:
+
+1. `coupons`, `delivery_zones`, `menus`, `menu_windows`, `product_menus`: `<t>_select` (miembro del negocio) y `<t>_write` FOR ALL (dueño o encargado), las dos sin `to` (rol `public`), así que se solapan en SELECT para todos los roles (`anon`, `authenticated`, `authenticator`, `dashboard_user`…).
+2. `tenant_billing_terms`, `platform_charges`, `platform_charge_lines`, `platform_billing_mode_changes`, `platform_transfer_reports`, `platform_documents`, `platform_document_lines`: `<t>_staff` y `<t>_owner`, las dos `for select to authenticated`.
+3. `appointments`: `appointments_tenant_isolation` (FOR ALL) y `appointments_staff_own_select`. H39 (`20260608550000`) creó esta última **RESTRICTIVE**, pero `20260608640000_perf_appointments_rls_initplan` la recreó sin `as restrictive` y quedó PERMISSIVE. Su USING no mira `tenant_id`, así que sumada con OR a la de aislamiento dejaba a cualquier usuario autenticado leer los turnos de **otros negocios** (basta con que su negocio activo no tenga `staff_sees_own_only`, o no tener negocio), y además anulaba `staff_sees_own_only`. Fuga de aislamiento multi-tenant que el advisor destapó.
+
+### Decisión
+
+1. **Caso 1: se divide el FOR ALL.** `<t>_write` se reemplaza por `<t>_insert`, `<t>_update` y `<t>_delete` con el mismo predicado (USING y WITH CHECK copiados). `<t>_select` no cambia: la lectura combinada era `select OR (select AND dueño/encargado)`, que es `select`. Mismo patrón que `20260604121000_perf_rls_initplan`.
+2. **Caso 2: OR en una sola `<t>_select`** (`for select to authenticated`), `using ((staff) or (owner))` con las expresiones copiadas. El staff sigue entrando por lo mismo que hoy: `internal_scope()` en cinco tablas y `platform_staff_billing_role() in ('cobranzas','admin','super_admin')` (que ya exige `internal_scope()`) en `platform_documents` / `platform_document_lines`. Ningún `is_internal()`.
+3. **Caso 3: `appointments_staff_own_select` vuelve a ser RESTRICTIVE** con la expresión de `20260608640000`. No se fusiona con OR: fusionarla mantendría la fuga. Es un cambio de acceso deliberado: (a) nadie ve turnos de otro negocio; (b) con `staff_sees_own_only` activo, el staff que no es dueño ve sólo sus turnos y los sin profesional, como documenta el roadmap (H39). El staff interno nunca tuvo acceso directo a `appointments` por una policy (sólo por la fuga): queda sin acceso directo, como el resto de la agenda.
+4. Expresiones copiadas verbatim de su última definición, con las llamadas ya envueltas en `(select …)` como las dejaron en `pg_policies` `20261106200000` y `20261108500000` (initplan). RESTRICTIVE ajenas (`appointments_driver_scope` y demás) no se tocan. Sin begin/commit propios: la CLI aplica la migración en una transacción.
+5. **Guardarraíl de catálogo:** `rls_multiple_permissive_policies()` (SECURITY DEFINER, `search_path = ''`, sólo `service_role`) lista las tablas de `public` con 2+ PERMISSIVE para el mismo rol y comando (FOR ALL cuenta en los cuatro comandos; el rol `public` choca con cualquiera). El job `rls` exige 0 filas fuera de una allowlist, hoy vacía.
+
+### Tests
+
+- `tests/unit/sec20Migration.test.ts`: parsea `supabase/migrations/`, toma la última definición de cada policy reemplazada y verifica que cada expresión nueva sea exactamente la original (insert/update/delete) o el OR de las dos (cobranza), que `appointments_staff_own_select` conserve la expresión y vuelva a RESTRICTIVE, que todo quede initplan y sin `is_internal()`.
+- `tests/integration/rls-sec20-policies.test.ts` (job `rls`): A ve lo suyo y B no en cada tabla; el cajero lee y no escribe en el catálogo gastronómico; staff con header ve los dos negocios en cobranza (sin header, nada; `platform_documents` sólo con Cobranzas); anon nada; `appointments` sin fuga y con `staff_sees_own_only`; catálogo sin multiple permissive y guardarraíles de RLS en 0.
+- `supabase/security/grants.expected.json`: cuenta de policies por tabla y la función nueva.
+
+### Riesgos y seguimiento
+
+- Negocios con `staff_sees_own_only = true` en producción: sus cajeros/encargados pasan a ver sólo sus turnos (lo que el dueño eligió). Revisar cuántos lo tienen antes de aplicar (`select count(*) from pos_settings where staff_sees_own_only`).
+- Si una RPC SECURITY INVOKER leía turnos de otro negocio apoyada en la fuga, deja de verlos: no se encontró ninguna (las de agenda son DEFINER o filtran por `current_tenant_id()`).
+- Policy nueva con OR de dos predicados: escribirla consolidada desde el principio; el job `rls` corta si aparecen dos PERMISSIVE para el mismo rol y comando.
+
+### Rollback
+
+Migración nueva que recree `<t>_write` FOR ALL, `<t>_staff` / `<t>_owner` y `appointments_staff_own_select` PERMISSIVE con las expresiones de esta migración (la última reabre la fuga: no recomendado), y borre la función.

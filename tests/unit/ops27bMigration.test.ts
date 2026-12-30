@@ -35,6 +35,13 @@ const BASES: Record<string, { base: string; guard: string; grants: string[] }> =
   dispatch_check_reset: { base: "20270103100000_logistica_l5_expedicion.sql", guard: LOGI, grants: ["grant execute on function public.dispatch_check_reset(jsonb) to authenticated;"] },
   dispatch_scan: { base: "20270103100000_logistica_l5_expedicion.sql", guard: LOGI, grants: ["grant execute on function public.dispatch_scan(jsonb) to authenticated;"] },
   route_remove_stop: { base: "20261230100000_logistica_l2_flota.sql", guard: LOGI, grants: ["grant execute on function public.route_remove_stop(uuid) to authenticated;"] },
+  // Encontradas por la sonda con entidades reales.
+  cash_drawer_open: { base: "20261026100100_balanza_cajon.sql", guard: VIEWER, grants: ["grant execute on function cash_drawer_open(uuid, text, text, uuid) to authenticated;"] },
+  cash_shift_save_count: { base: "20270110100000_h159_caja_pro.sql", guard: VIEWER, grants: ["grant execute on function public.cash_shift_save_count(uuid, jsonb) to authenticated;"] },
+  log_cart_removal: { base: "20270110100000_h159_caja_pro.sql", guard: VIEWER, grants: ["grant execute on function public.log_cart_removal(text, jsonb, numeric, uuid) to authenticated;"] },
+  customer_note_add: { base: "20261030100200_cliente_360.sql", guard: VIEWER, grants: ["grant execute on function customer_note_add(uuid, text, boolean) to authenticated;"] },
+  customer_attachment_add: { base: "20270108100000_cliente_360_completo.sql", guard: VIEWER, grants: ["grant execute on function public.customer_attachment_add(uuid, text, text, text, bigint, text) to authenticated;"] },
+  stock_adjustment_decide_many: { base: "20261204100300_ajustes_stock_aprobacion.sql", guard: "if not _stock_can_approve(current_tenant_id()", grants: ["grant execute on function stock_adjustment_decide_many(uuid[], boolean, text) to authenticated;"] },
 };
 
 const fnRe = (name: string, flags = "i") => new RegExp(`create or replace function (public\\.)?${name}\\s*\\(`, flags);

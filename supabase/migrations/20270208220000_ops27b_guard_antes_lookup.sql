@@ -26,8 +26,16 @@
 --       dispatch_cancel además adelanta 'cancel_requires_manager'.
 --   * config_override_copy / _set: is_tenant_manager() → 'forbidden' (42501),
 --       el mismo de _config_scope_check, antes de validar argumentos.
---   * stock_adjustment_decide: _stock_can_approve → 'forbidden_approver'
---       (42501) antes de buscar el ajuste (la política es por negocio).
+--   * stock_adjustment_decide / _decide_many: _stock_can_approve →
+--       'forbidden_approver' (42501) antes de buscar el ajuste (la política es
+--       por negocio). _decide_many antes devolvía 2xx con el error adentro.
+-- Además, la sonda con entidades reales encontró RPC donde el viewer
+-- escribía (o la denegación no era un error de permiso) y llevan el mismo
+-- guard de viewer: cash_drawer_open y log_cart_removal (registraban evento y
+-- auditoría), customer_note_add (agregaba la nota), customer_attachment_add y
+-- cash_shift_save_count ('shift_not_owned' sin 42501). En customer_note_add /
+-- _attachment_add la búsqueda del cliente vive en el declare
+-- (_c360_assert): el guard queda primero en el cuerpo.
 -- El guard original queda donde estaba (redundante): los roles autorizados
 -- recorren exactamente el mismo camino. Firma, volatilidad, SECURITY
 -- DEFINER/INVOKER, search_path y grants no cambian
@@ -1696,3 +1704,355 @@ end;
 $$;
 revoke all on function public.route_remove_stop(uuid) from public, anon;
 grant execute on function public.route_remove_stop(uuid) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- cash_drawer_open: copia de 20261026100100_balanza_cajon.sql + guard OPS-27b.
+-- -----------------------------------------------------------------------------
+create or replace function cash_drawer_open(
+  p_register_id uuid,
+  p_kind        text,
+  p_reason      text default null,
+  p_sale_id     uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_tenant  uuid := current_tenant_id();
+  v_uid     uuid := auth.uid();
+  v_store   uuid;
+  v_shift   uuid;
+  v_hw      register_hardware%rowtype;
+  v_eff     jsonb;
+  v_on_cash boolean;
+  v_policy  text;
+  v_denied  text;
+  v_sup     uuid;
+  v_id      uuid;
+  v_reason  text := nullif(btrim(coalesce(p_reason, '')), '');
+begin
+  -- OPS-27b: el rol se valida antes de buscar la fila (ADR-267).
+  if member_role_in(v_tenant) = 'viewer' then -- OPS-27b
+    raise exception 'forbidden_read_only' using errcode = '42501'; -- OPS-27b
+  end if; -- OPS-27b
+  if v_tenant is null or v_uid is null then raise exception 'no_tenant'; end if;
+  if p_kind is null or p_kind not in ('sale', 'no_sale', 'test') then raise exception 'invalid_kind'; end if;
+  if not tenant_has_feature_for(v_tenant, 'cajon_dinero') then
+    raise exception 'feature_not_in_plan: cajon_dinero' using errcode = '42501';
+  end if;
+  select store_id into v_store from cash_registers
+   where id = p_register_id and tenant_id = v_tenant and deleted_at is null;
+  if v_store is null then raise exception 'register_not_found'; end if;
+  if not user_can_access_store(v_store) then raise exception 'forbidden' using errcode = '42501'; end if;
+  if v_reason is not null and char_length(v_reason) > 200 then raise exception 'reason_too_long'; end if;
+  if p_kind = 'no_sale' and (v_reason is null or char_length(v_reason) < 3) then
+    raise exception 'reason_required';
+  end if;
+
+  select * into v_hw from register_hardware where cash_register_id = p_register_id and tenant_id = v_tenant;
+  v_eff := coalesce(_effective_config(v_tenant, 'pos_settings', '', v_store, p_register_id) -> 'value', '{}'::jsonb);
+  v_on_cash := coalesce((v_eff ->> 'drawer_open_on_cash')::boolean, true);
+  v_policy := coalesce(v_eff ->> 'drawer_no_sale', 'pin');
+  select id into v_shift from cash_shifts
+   where tenant_id = v_tenant and cash_register_id = p_register_id and status = 'open'
+   order by opened_at desc limit 1;
+
+  if v_hw.cash_register_id is not null and coalesce((v_hw.drawer ->> 'has_drawer')::boolean, true) = false then
+    v_denied := 'no_drawer';
+  elsif p_kind = 'test' then
+    if not is_tenant_manager() then v_denied := 'forbidden'; end if;
+  elsif v_shift is null then
+    v_denied := 'no_shift';
+  elsif not shift_owner_ok(v_shift, 'sell') then
+    v_denied := 'shift_not_owned';
+  elsif p_kind = 'sale' then
+    if not v_on_cash then
+      v_denied := 'policy_off';
+    elsif p_sale_id is null or not exists (
+            select 1 from sales s
+             where s.id = p_sale_id and s.tenant_id = v_tenant and s.cash_shift_id = v_shift
+               and s.created_at > now() - interval '15 minutes'
+               and exists (select 1 from payments p where p.sale_id = s.id and p.method = 'cash')) then
+      v_denied := 'sale_not_cash';
+    elsif exists (select 1 from cash_drawer_events e where e.sale_id = p_sale_id and e.allowed) then
+      v_denied := 'already_opened';
+    end if;
+  else
+    if v_policy = 'deny' then
+      v_denied := 'policy_deny';
+    elsif v_policy = 'pin' then
+      -- Supervisor por rol: su sesión alcanza. Si no, el token del header.
+      v_sup := require_supervisor('abrir_cajon', null, p_register_id);
+    end if;
+  end if;
+
+  insert into cash_drawer_events
+    (tenant_id, store_id, cash_register_id, cash_shift_id, user_id, kind, reason, allowed, denied_reason,
+     supervisor_id, sale_id)
+  values
+    (v_tenant, v_store, p_register_id, v_shift, v_uid, p_kind, v_reason, v_denied is null, v_denied,
+     v_sup, case when p_kind = 'sale' and v_denied is null then p_sale_id else null end)
+  returning id into v_id;
+
+  insert into audit_logs (tenant_id, actor_user_id, entity_type, entity_id, action, reason, after_data, store_id)
+  values (v_tenant, v_uid, 'cash_registers', p_register_id,
+          case when v_denied is null then 'cash_drawer_opened' else 'cash_drawer_denied' end,
+          v_reason,
+          jsonb_build_object('kind', p_kind, 'cash_shift_id', v_shift, 'sale_id', p_sale_id,
+                             'supervisor_id', v_sup, 'denied_reason', v_denied, 'event_id', v_id,
+                             'policy', case when p_kind = 'sale' then v_on_cash::text else v_policy end),
+          v_store);
+
+  return jsonb_build_object(
+    'allowed', v_denied is null,
+    'denied_reason', v_denied,
+    'event_id', v_id,
+    'supervisor_id', v_sup,
+    'cash_shift_id', v_shift,
+    'kind', p_kind);
+end;
+$$;
+revoke all on function cash_drawer_open(uuid, text, text, uuid) from public, anon;
+grant execute on function cash_drawer_open(uuid, text, text, uuid) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- cash_shift_save_count: copia de 20270110100000_h159_caja_pro.sql + guard OPS-27b.
+-- -----------------------------------------------------------------------------
+create or replace function public.cash_shift_save_count(p_shift_id uuid, p_count jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_tenant uuid := current_tenant_id();
+  v_shift  cash_shifts%rowtype;
+  v_bills  jsonb := '{}'::jsonb;
+  v_meth   jsonb := '{}'::jsonb;
+  v_cash   numeric := 0;
+  v_coins  numeric := round(coalesce((p_count ->> 'coins')::numeric, 0), 2);
+  v_key    text;
+  v_val    jsonb;
+  v_n      numeric;
+  v_out    jsonb;
+begin
+  -- OPS-27b: el rol se valida antes de buscar la fila (ADR-267).
+  if member_role_in(v_tenant) = 'viewer' then -- OPS-27b
+    raise exception 'forbidden_read_only' using errcode = '42501'; -- OPS-27b
+  end if; -- OPS-27b
+  if v_tenant is null then raise exception 'no_tenant'; end if;
+  if p_count is null or jsonb_typeof(p_count) <> 'object' then raise exception 'invalid_count'; end if;
+  select * into v_shift from cash_shifts
+   where id = p_shift_id and tenant_id = v_tenant and status = 'open' for update;
+  if v_shift.id is null then raise exception 'shift_not_open'; end if;
+  if v_shift.opened_by is distinct from auth.uid() and not has_capability_at('cash.close', v_shift.store_id)
+     and not is_tenant_manager() then
+    raise exception 'shift_not_owned';
+  end if;
+  if v_coins < 0 or v_coins > 100000000 then raise exception 'invalid_count'; end if;
+
+  for v_key, v_val in select * from jsonb_each(coalesce(p_count -> 'bills', '{}'::jsonb)) loop
+    if v_key !~ '^[0-9]{1,6}$' or v_key::int not in (20000, 10000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5, 2, 1) then
+      raise exception 'invalid_denomination: %', v_key;
+    end if;
+    v_n := (v_val #>> '{}')::numeric;
+    if v_n is null or v_n < 0 or v_n <> trunc(v_n) or v_n > 1000000 then raise exception 'invalid_count'; end if;
+    if v_n > 0 then
+      v_bills := v_bills || jsonb_build_object(v_key, v_n);
+      v_cash := v_cash + v_key::int * v_n;
+    end if;
+  end loop;
+
+  for v_key, v_val in select * from jsonb_each(coalesce(p_count -> 'methods', '{}'::jsonb)) loop
+    if v_key !~ '^[a-z_]{2,30}$' or v_key in ('cash', 'account', 'store_credit') then
+      raise exception 'invalid_method: %', v_key;
+    end if;
+    v_n := round((v_val #>> '{}')::numeric, 2);
+    if v_n is null or v_n < 0 or v_n > 100000000000 then raise exception 'invalid_count'; end if;
+    v_meth := v_meth || jsonb_build_object(v_key, v_n);
+  end loop;
+
+  v_out := jsonb_build_object(
+    'bills', v_bills,
+    'coins', v_coins,
+    'cash', round(v_cash + v_coins, 2),
+    'by_bills', v_bills <> '{}'::jsonb or v_coins > 0,
+    'methods', v_meth,
+    'counted_at', now(),
+    'counted_by', auth.uid());
+  update cash_shifts set close_count = v_out where id = v_shift.id;
+  return v_out;
+end;
+$$;
+revoke all on function public.cash_shift_save_count(uuid, jsonb) from public, anon;
+grant execute on function public.cash_shift_save_count(uuid, jsonb) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- log_cart_removal: copia de 20270110100000_h159_caja_pro.sql + guard OPS-27b.
+-- -----------------------------------------------------------------------------
+create or replace function public.log_cart_removal(
+  p_kind text,
+  p_items jsonb,
+  p_amount numeric,
+  p_register_id uuid default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_tenant uuid := current_tenant_id();
+  v_sup    uuid;
+  v_id     uuid;
+  v_amount numeric := round(greatest(coalesce(p_amount, 0), 0), 2);
+begin
+  -- OPS-27b: el rol se valida antes de buscar la fila (ADR-267).
+  if member_role_in(v_tenant) = 'viewer' then -- OPS-27b
+    raise exception 'forbidden_read_only' using errcode = '42501'; -- OPS-27b
+  end if; -- OPS-27b
+  if v_tenant is null or auth.uid() is null then raise exception 'no_tenant'; end if;
+  if p_kind not in ('line', 'clear') then raise exception 'invalid_kind'; end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 200 then
+    raise exception 'invalid_items';
+  end if;
+  if not exists (select 1 from tenant_users where tenant_id = v_tenant and user_id = auth.uid() and status = 'active') then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if v_amount > 0 and pin_action_required(v_tenant, 'cart_remove', v_amount) then
+    v_sup := require_supervisor('cart_remove', v_amount, null);
+  end if;
+  insert into audit_logs (tenant_id, actor_user_id, entity_type, entity_id, action, after_data)
+  values (v_tenant, auth.uid(), 'pos_cart', p_register_id,
+          case p_kind when 'line' then 'pos_cart_line_removed' else 'pos_cart_cleared' end,
+          jsonb_build_object('amount', v_amount,
+                             'items', (select coalesce(jsonb_agg(jsonb_build_object(
+                                         'name', left(coalesce(i ->> 'name', ''), 120),
+                                         'quantity', (i ->> 'quantity')::numeric,
+                                         'amount', (i ->> 'amount')::numeric)), '[]'::jsonb)
+                                         from (select i from jsonb_array_elements(p_items) i limit 200) x),
+                             'cash_register_id', p_register_id,
+                             'supervisor', v_sup))
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+revoke all on function public.log_cart_removal(text, jsonb, numeric, uuid) from public, anon;
+grant execute on function public.log_cart_removal(text, jsonb, numeric, uuid) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- customer_note_add: copia de 20261030100200_cliente_360.sql + guard OPS-27b.
+-- -----------------------------------------------------------------------------
+create or replace function customer_note_add(p_customer uuid, p_body text, p_pinned boolean default false)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_tenant uuid := _c360_assert(p_customer);
+  v_body   text := btrim(coalesce(p_body, ''));
+  v_row    customer_notes%rowtype;
+begin
+  -- OPS-27b: el rol se valida antes de buscar la fila (ADR-267).
+  if member_role_in(v_tenant) = 'viewer' then -- OPS-27b
+    raise exception 'forbidden_read_only' using errcode = '42501'; -- OPS-27b
+  end if; -- OPS-27b
+  if char_length(v_body) < 1 then raise exception 'note_empty'; end if;
+  if char_length(v_body) > 2000 then raise exception 'note_too_long'; end if;
+  insert into customer_notes (tenant_id, customer_id, body, pinned, created_by)
+  values (v_tenant, p_customer, v_body, coalesce(p_pinned, false), auth.uid())
+  returning * into v_row;
+  insert into audit_logs (tenant_id, actor_user_id, entity_type, entity_id, action, after_data)
+  values (v_tenant, auth.uid(), 'customers', p_customer, 'customer_note_added',
+          jsonb_build_object('note_id', v_row.id, 'pinned', v_row.pinned, 'length', char_length(v_body)));
+  return to_jsonb(v_row);
+end;
+$$;
+revoke all on function customer_note_add(uuid, text, boolean) from public, anon;
+grant execute on function customer_note_add(uuid, text, boolean) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- customer_attachment_add: copia de 20270108100000_cliente_360_completo.sql + guard OPS-27b.
+-- -----------------------------------------------------------------------------
+create or replace function public.customer_attachment_add(
+  p_customer uuid, p_path text, p_file_name text, p_mime_type text, p_size_bytes bigint, p_note text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_tenant uuid := _c360_assert(p_customer);
+  v_path   text := btrim(coalesce(p_path, ''));
+  v_name   text := left(btrim(coalesce(p_file_name, '')), 200);
+  v_note   text := nullif(left(btrim(coalesce(p_note, '')), 300), '');
+  v_meta   jsonb;
+  v_row    customer_attachments%rowtype;
+begin
+  -- OPS-27b: el rol se valida antes de buscar la fila (ADR-267).
+  if member_role_in(v_tenant) = 'viewer' then -- OPS-27b
+    raise exception 'forbidden_read_only' using errcode = '42501'; -- OPS-27b
+  end if; -- OPS-27b
+  if is_driver_member() then raise exception 'forbidden' using errcode = '42501'; end if;
+  if v_path not like v_tenant::text || '/' || p_customer::text || '/%' or position('..' in v_path) > 0 then
+    raise exception 'attachment_bad_path';
+  end if;
+  if char_length(v_name) < 1 then raise exception 'attachment_name_required'; end if;
+  select o.metadata into v_meta from storage.objects o where o.bucket_id = 'customer-files' and o.name = v_path;
+  if not found then raise exception 'attachment_not_uploaded'; end if;
+  if (select count(*) from customer_attachments a
+       where a.tenant_id = v_tenant and a.customer_id = p_customer and a.deleted_at is null) >= 100 then
+    raise exception 'attachment_limit';
+  end if;
+  insert into customer_attachments (tenant_id, customer_id, storage_path, file_name, mime_type, size_bytes, note, created_by)
+  values (v_tenant, p_customer, v_path, v_name,
+          coalesce(nullif(v_meta ->> 'mimetype', ''), p_mime_type),
+          coalesce(nullif(v_meta ->> 'size', '')::bigint, p_size_bytes),
+          v_note, auth.uid())
+  returning * into v_row;
+  insert into audit_logs (tenant_id, actor_user_id, entity_type, entity_id, action, after_data)
+  values (v_tenant, auth.uid(), 'customers', p_customer, 'customer_attachment_added',
+          jsonb_build_object('attachment_id', v_row.id, 'file_name', v_row.file_name, 'size_bytes', v_row.size_bytes));
+  return to_jsonb(v_row);
+end;
+$$;
+revoke all on function public.customer_attachment_add(uuid, text, text, text, bigint, text) from public, anon;
+grant execute on function public.customer_attachment_add(uuid, text, text, text, bigint, text) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- stock_adjustment_decide_many: copia de 20261204100300_ajustes_stock_aprobacion.sql + guard OPS-27b.
+-- -----------------------------------------------------------------------------
+create or replace function stock_adjustment_decide_many(p_ids uuid[], p_approve boolean, p_notes text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_id   uuid;
+  v_ok   integer := 0;
+  v_errs jsonb := '[]'::jsonb;
+begin
+  -- OPS-27b: el permiso de aprobar se valida antes de recorrer los ajustes (ADR-267).
+  if not _stock_can_approve(current_tenant_id(), (select p.approver from stock_adjustment_policy p where p.tenant_id = current_tenant_id())) then -- OPS-27b
+    raise exception 'forbidden_approver' using errcode = '42501'; -- OPS-27b
+  end if; -- OPS-27b
+  if p_ids is null or cardinality(p_ids) = 0 or cardinality(p_ids) > 300 then
+    raise exception 'invalid_ids';
+  end if;
+  foreach v_id in array p_ids loop
+    begin
+      perform stock_adjustment_decide(v_id, p_approve, p_notes);
+      v_ok := v_ok + 1;
+    exception when others then
+      v_errs := v_errs || jsonb_build_array(jsonb_build_object('id', v_id, 'message', sqlerrm));
+    end;
+  end loop;
+  return jsonb_build_object('ok', v_ok, 'errors', v_errs);
+end;
+$$;
+revoke all on function stock_adjustment_decide_many(uuid[], boolean, text) from public, anon;
+grant execute on function stock_adjustment_decide_many(uuid[], boolean, text) to authenticated;

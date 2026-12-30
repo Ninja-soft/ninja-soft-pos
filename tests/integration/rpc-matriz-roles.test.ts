@@ -119,7 +119,6 @@ export const REAL_ARGS: Record<string, RealArgs> = {
   // Clientes
   customer_note_add: need(["customer"], (s) => ({ p_customer: s.customer })),
   customer_attachment_add: need(["customer"], (s) => ({ p_customer: s.customer })),
-  sale_letter_override_set: need(["customer"], (s) => ({ p_customer: s.customer, p_letter: "B" })),
 };
 
 async function seedEntities(admin: SupabaseClient, tenant: string, ownerId: string): Promise<{ seeds: Seeds; errors: string[] }> {

@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   ChevronDown,
   CreditCard,
+  Eye,
   Gift,
   Lock,
   MessageSquareText,
@@ -25,6 +26,7 @@ import { linePriceToDefine } from "@/lib/pos/cartLine";
 import type { ResolvedTender } from "@/lib/pos/tenders";
 import { formatQty } from "@/lib/utils/format";
 import { cn } from "@/lib/utils/cn";
+import { HINT_READ_ONLY } from "@/lib/permissions/roles";
 import { BrandIcon } from "../ui/BrandIcon";
 import { POS_CTA, POS_QUIET, money } from "../ui/posStyles";
 
@@ -342,6 +344,9 @@ export interface CartSummaryProps {
   checkingOut?: boolean;
   onCheckout: (tenderId?: string) => void;
   onOpenShift: () => void;
+  // PRD-73: rol solo lectura. No vende ni abre caja: en lugar de "Abrí la caja"
+  // se ve el aviso (create_sale / open_cash_shift lo rechazan).
+  readOnly?: boolean;
   autoPrint: boolean;
   onAutoPrint: (v: boolean) => void;
   warrantySlot?: React.ReactNode;
@@ -549,8 +554,16 @@ export function CartSummary(p: CartSummaryProps) {
 
       {p.actionsSlot}
 
-      {/* Cobro */}
-      {p.hasShift ? (
+      {/* Cobro (PRD-73: el solo lectura no cobra ni abre caja). */}
+      {p.readOnly ? (
+        <div
+          role="status"
+          className="flex h-14 items-center justify-center gap-2 rounded-lg bg-fg-4 px-4 text-center text-[14px] font-medium text-muted-foreground"
+        >
+          <Eye size={18} aria-hidden className="shrink-0" />
+          {HINT_READ_ONLY}: no puede vender ni abrir la caja
+        </div>
+      ) : p.hasShift ? (
         <div className="space-y-2">
           {p.pinned.length > 0 && (
             <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${p.pinned.length}, minmax(0,1fr))` }}>

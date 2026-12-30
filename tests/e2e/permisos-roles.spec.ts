@@ -60,9 +60,8 @@ test.describe("permisos por rol · solo lectura (viewer)", () => {
   });
 
   test("menú: no ve Configuración", async ({ page }) => {
-    // UX: "Configuración" no es managersOnly en AppShell; el solo lectura entra
-    // y ve todas las secciones con acciones, que la base rechaza al guardar.
-    test.fail(true, "UX OPS-28: Configuración visible para el solo lectura");
+    // PRD-73: "Configuración" es hideForReadOnly en AppShell (todas sus
+    // secciones son escritura que la base le rechaza al solo lectura).
     await gotoClean(page, "/ventas");
     await shellReady(page, "viewer");
     const nav = sideNav(page);
@@ -110,20 +109,19 @@ test.describe("permisos por rol · solo lectura (viewer)", () => {
   });
 
   test("Listas de precios: Nueva lista deshabilitada", async ({ page }) => {
-    // UX: PriceListsCard no mira el rol; el botón abre el form y la base
-    // (price_can_write) rechaza al guardar con "No tenés permiso".
-    test.fail(true, "UX OPS-28: Nueva lista habilitada para el solo lectura");
+    // PRD-73: PriceListsCard deshabilita el botón con el motivo (la base,
+    // price_can_write, igual rechaza).
     await gotoClean(page, "/configuracion?seccion=precios");
     await shellReady(page, "viewer");
     const add = page.getByRole("button", { name: "Nueva lista" });
     await expect(add).toBeVisible();
     await expect(add).toBeDisabled({ timeout: 5_000 });
+    await expect(add).toHaveAttribute("title", /solo lectura/);
   });
 
   test("POS: sin Abrir caja ni cobro", async ({ page }) => {
-    // UX: el POS no mira el rol; muestra "Abrir caja" (o el cobro si hay turno)
-    // y la base rechaza open_cash_shift / create_sale al solo lectura.
-    test.fail(true, "UX OPS-28: el POS ofrece abrir caja y cobrar al solo lectura");
+    // PRD-73: el POS no ofrece abrir/cerrar caja ni cobrar al solo lectura
+    // (la base rechaza open_cash_shift / create_sale): muestra el aviso.
     await gotoClean(page, "/pos");
     // En el POS el menú lateral arranca oculto: el rol se ve por el aviso.
     await expect(readOnlyBanner(page)).toBeVisible();
@@ -132,6 +130,7 @@ test.describe("permisos por rol · solo lectura (viewer)", () => {
     ).toBeVisible();
     await page.waitForLoadState("networkidle", { timeout: 20_000 }).catch(() => undefined);
     await expect(page.getByTitle(/^(Cerrar caja \(arqueo\)|Abrir caja)$/)).toHaveCount(0, { timeout: 5_000 });
+    await expect(page.getByRole("button", { name: /Abrí la caja para vender/ })).toHaveCount(0);
   });
 });
 

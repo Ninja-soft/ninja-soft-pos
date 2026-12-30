@@ -42,6 +42,7 @@ import { useDiscountableSubtotal, useLastClosing, useMyDiscountCap, useOpenShift
 import { guardCartRemoval } from "@/modules/pos/cartGuard";
 import type { CloseCount } from "@/lib/cash/arqueo";
 import { effectiveDiscountCap } from "@/lib/permissions/discountCap";
+import { HINT_READ_ONLY, isReadOnlyRole } from "@/lib/permissions/roles";
 import { useBranchContext, useBranchScope } from "@/modules/branches/hooks";
 import { usePosBranchStock } from "@/modules/pos/branchStock";
 import { branchQty, branchStockCheck, branchShortfalls, otherBranchesStock, otherBranchesText } from "@/lib/stock/posBranchStock";
@@ -512,6 +513,9 @@ function PosPageInner() {
   const warrantyFeature = useFeature("garantias");
   const { data: warrantyCatalog } = useWarrantyCatalog(cartHasLines && warrantyFeature === true);
   const role = myTenant?.role ?? "cashier";
+  // PRD-73: el solo lectura no abre caja ni vende (open_cash_shift / create_sale
+  // lo rechazan): el POS le muestra el aviso en lugar de esas acciones.
+  const readOnly = isReadOnlyRole(myTenant?.role);
   // Venta libre (H36): flag del negocio Y sólo owner/manager.
   const allowFreeSale = posSettings?.allowFreeSale ?? true;
   const liveFreeSale = allowFreeSale && (role === "owner" || role === "manager");
@@ -1705,8 +1709,12 @@ function PosPageInner() {
       quickSale,
     });
   }, [bootLive, bootKey, resolvedLayout, diningEnabled, usingOwn, locationSnap, hasShift, pinned, canFreeSale, quickSale]);
-  const canCheckout = hasShift && lines.length > 0;
+  const canCheckout = !readOnly && hasShift && lines.length > 0;
   function startCheckout(tenderId?: string) {
+    if (readOnly) {
+      toast({ title: HINT_READ_ONLY, description: "No puede vender ni abrir la caja.", variant: "error" });
+      return;
+    }
     if (shiftOwnership.foreign) {
       toast({ title: "Esta caja la tiene abierta otra persona", description: "Elegí otra caja arriba y abrila a tu nombre.", variant: "error" });
       return;
@@ -2024,6 +2032,7 @@ function PosPageInner() {
       pinned={pinned}
       hasShift={shiftShown}
       shiftPending={!shiftKnown}
+      readOnly={readOnly}
       canCheckout={canCheckout}
       checkingOut={saving}
       onCheckout={startCheckout}
@@ -2262,6 +2271,7 @@ function PosPageInner() {
           <PosTopBar
             hasShift={shiftShown}
             shiftPending={!shiftKnown}
+            readOnly={readOnly}
             registerName={register?.name ?? null}
             location={
               <PosLocationPicker

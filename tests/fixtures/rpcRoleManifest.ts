@@ -412,6 +412,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "price_fx_rule_save(p jsonb)": { min: "cashier" },
   "price_labels_mark_printed(p_ids uuid[])": { min: "member", note: "Marca impresas etiquetas de la cola de su sucursal; imprimir es lectura (decidido por agente, revisar)." },
   "price_list_import(p_list uuid, p_rows jsonb)": { min: "manager" },
+  "price_list_sale_unit_price_set(p_list uuid, p_sale_unit uuid, p_price numeric)": { min: "manager" },
   "price_schedule_cancel(p_id uuid)": { min: "manager" },
   "price_schedule_set(p jsonb)": { min: "manager" },
   "price_schedules_apply_due()": { min: "member", note: "Puesta al día perezosa: aplica precios que ya programó un encargado (idempotente)." },

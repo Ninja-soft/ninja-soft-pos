@@ -179,6 +179,12 @@ export interface OrderItem {
   line_net: number;
   notes: string | null;
   sort: number;
+  /** PLT-61: bulto con el que se pidió (qty_ordered y unit_cost siguen por unidad). */
+  sale_unit_id: string | null;
+  sale_unit_label: string | null;
+  sale_unit_units: number | null;
+  sale_unit_qty: number | null;
+  sale_unit_cost: number | null;
 }
 
 export interface ReceiptRow {
@@ -229,6 +235,9 @@ export interface ReceiptItem {
   notes: string | null;
   sort: number;
   qty_returned: number;
+  /** PLT-61: bulto recibido (qty sigue en unidades del artículo). */
+  sale_unit_label: string | null;
+  sale_unit_qty: number | null;
 }
 
 export interface OrderDetail extends OrderRow {
@@ -261,6 +270,8 @@ export interface OrderSaveInput {
     tax_rate?: number | null;
     supplier_sku?: string | null;
     notes?: string | null;
+    /** PLT-61: con bulto, qty son bultos y unit_cost el costo del bulto. */
+    sale_unit_id?: string | null;
   }>;
 }
 
@@ -659,7 +670,7 @@ export const purchasesApi = {
       from("purchase_orders").select(ORDER_COLS).eq("id", id).single(),
       from("purchase_order_items")
         .select(
-          "id, product_id, variant_id, product_name, variant_label, sku, supplier_sku, unit, qty_ordered, qty_received, unit_cost, discounts, tax_rate, line_net, notes, sort",
+          "id, product_id, variant_id, product_name, variant_label, sku, supplier_sku, unit, qty_ordered, qty_received, unit_cost, discounts, tax_rate, line_net, notes, sort, sale_unit_id, sale_unit_label, sale_unit_units, sale_unit_qty, sale_unit_cost",
         )
         .eq("order_id", id)
         .order("sort"),
@@ -672,7 +683,7 @@ export const purchasesApi = {
     return {
       ...num(o.data as unknown as OrderRow, ORDER_NUM),
       items: ((items.data ?? []) as unknown as OrderItem[]).map((i) => ({
-        ...num(i, ["qty_ordered", "qty_received", "unit_cost", "tax_rate", "line_net"]),
+        ...num(i, ["qty_ordered", "qty_received", "unit_cost", "tax_rate", "line_net", "sale_unit_units", "sale_unit_qty", "sale_unit_cost"]),
         discounts: (i.discounts ?? []).map(Number),
       })),
       receipts: ((receipts.data ?? []) as unknown as ReceiptRow[]).map((r) => num(r, RECEIPT_NUM)),
@@ -743,7 +754,7 @@ export const purchasesApi = {
       from("goods_receipts").select(RECEIPT_COLS).eq("id", id).single(),
       from("goods_receipt_items")
         .select(
-          "id, order_item_id, product_id, variant_id, product_name, variant_label, sku, unit, qty_expected, qty, difference_reason, unit_cost, unit_cost_ars, landed_unit_cost, valued_unit_cost, tax_rate, weight_kg, volume_m3, lot_code, expires_on, notes, sort, qty_returned",
+          "id, order_item_id, product_id, variant_id, product_name, variant_label, sku, unit, qty_expected, qty, difference_reason, unit_cost, unit_cost_ars, landed_unit_cost, valued_unit_cost, tax_rate, weight_kg, volume_m3, lot_code, expires_on, notes, sort, qty_returned, sale_unit_label, sale_unit_qty",
         )
         .eq("receipt_id", id)
         .order("sort"),
@@ -765,6 +776,7 @@ export const purchasesApi = {
           "weight_kg",
           "volume_m3",
           "qty_returned",
+          "sale_unit_qty",
         ]),
       ),
       events: evs,

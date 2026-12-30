@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Fixed
+
+- **NC parciales al centavo (FIS-070).** Varias notas de crédito parciales de la misma factura podían sumar 1 centavo más que lo facturado en un componente (IVA de una alícuota, una percepción), porque cada una escalaba la factura entera por separado. Ahora cada NC de devolución o de anulación se reparte sobre lo que queda después de las devoluciones anteriores (`arca_snapshot.prior_credits`), igual en el worker de ARCA (`scaleBreakdown`), en el Libro IVA Digital y en la reversa de percepciones (`_sale_return_perception_split`): la suma nunca pasa la factura y la que la completa lleva justo el resto. Una sola NC no cambia. El reparto por resto mayor del comprobante y de la NC financiera pasa a centavos enteros (BigInt): con importes desde unos $2M podía mover un centavo entre componentes. `report_iva_ventas` devuelve `by_store[].perceptions` neto de las devoluciones del período, como el total. Migración `20270208110000_fis070_nc_parciales_centavos`.
+
 ### Security
 
 - **Tope de emails de confirmación de pedidos del catálogo (SEC-52 · ADR-256).** `public_catalog_order_create` limita en el servidor las confirmaciones que encola: por destinatario y negocio en 24 h y por negocio por hora. Pasado el tope el pedido se crea igual, el email no sale y el motivo queda en la columna nueva `sale_orders.confirmation_email` (no expuesta al Data API). Migración `20270208100000_sec52_tope_email_pedidos.sql`. Sin Edges para redeployar.

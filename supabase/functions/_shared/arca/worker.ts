@@ -98,6 +98,12 @@ export interface Snapshot {
   has_goods: boolean;
   return_total: number | string | null;
   credited_total: number | string | null;
+  /**
+   * FIS-070: totales de las devoluciones anteriores de la venta (orden
+   * created_at, id), para repartir la NC sobre lo que queda de la factura.
+   * En una NC de anulación, todas. undefined = base sin la clave (como []).
+   */
+  prior_credits?: (number | string)[] | null;
   assoc: { cbte_tipo: number; pto_vta: number; cbte_nro: number; cbte_fch: string | null; imp_total: number | string | null } | null;
   emitter: { cuit: string | null; iva_condition: string | null };
   last_fch: string | null;
@@ -133,7 +139,7 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
   const full = breakdownFromSale(letter, s.sale, s.tax_lines ?? []);
   let b = full;
   if (doc.origin === "return") {
-    b = scaleBreakdown(full, Number(s.return_total ?? doc.imp_total ?? 0));
+    b = scaleBreakdown(full, Number(s.return_total ?? doc.imp_total ?? 0), s.prior_credits ?? []);
   } else if (doc.origin === "financial_credit") {
     // PLT-53: la foto ya trae el importe de la NC como total y su desglose
     // prorrateado (financial_credit_notes.tax_lines); el escalado no cambia
@@ -142,7 +148,7 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
   } else if (doc.origin === "void") {
     const left = Math.round((Number(s.sale.total) - Number(s.credited_total ?? 0)) * 100) / 100;
     if (left <= 0) return { ok: false, code: "nada_para_acreditar" };
-    b = scaleBreakdown(full, left);
+    b = scaleBreakdown(full, left, s.prior_credits ?? []);
   }
   if (b.ImpTotal <= 0) return { ok: false, code: "nada_para_acreditar" };
   if (!breakdownCloses(b)) return { ok: false, code: "importes_no_cierran" };

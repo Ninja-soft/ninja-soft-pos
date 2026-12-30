@@ -289,41 +289,98 @@ export function breakdownCloses(b: Breakdown): boolean {
   return true;
 }
 
-/** Reparte target (centavos) según pesos (centavos) por resto mayor. */
+/**
+ * Reparte target (centavos) según pesos (centavos) por resto mayor.
+ * FIS-070: aritmética entera (BigInt), igual que _tax_allocate en SQL. Con
+ * `number`, target × peso pasa 2^53 desde unos $2M y el desempate del resto
+ * podía mover un centavo de componente.
+ */
 export function allocate(target: number, weights: number[]): number[] {
-  const sum = weights.reduce((a, w) => a + Math.max(w, 0), 0);
-  if (sum <= 0 || target <= 0) return weights.map(() => 0);
-  const raw = weights.map((w) => (target * Math.max(w, 0)) / sum);
-  const out = raw.map((x) => Math.floor(x));
-  let left = target - out.reduce((a, x) => a + x, 0);
-  const order = raw.map((x, i) => ({ i, r: x - Math.floor(x) })).sort((a, b) => b.r - a.r || a.i - b.i);
-  for (const o of order) {
-    if (left <= 0) break;
-    out[o.i] = (out[o.i] as number) + 1;
+  const ws = weights.map((w) => BigInt(Math.max(Math.round(w), 0)));
+  const sum = ws.reduce((a, w) => a + w, 0n);
+  const t = BigInt(Math.round(target));
+  if (sum <= 0n || t <= 0n) return weights.map(() => 0);
+  const out = ws.map((w) => (t * w) / sum);
+  const rems = ws.map((w) => (t * w) % sum);
+  let left = t - out.reduce((a, x) => a + x, 0n);
+  const order = ws.map((_, i) => i).sort((a, b) => (rems[b]! > rems[a]! ? 1 : rems[b]! < rems[a]! ? -1 : a - b));
+  for (const i of order) {
+    if (left <= 0n) break;
+    out[i] = out[i]! + 1n;
     left--;
   }
-  return out;
+  return out.map(Number);
+}
+
+/**
+ * Componentes del comprobante en centavos, en el orden en que se reparten:
+ * [ImpTotConc, ImpOpEx, (BaseImp, Importe) por alícuota, Importe de cada
+ * tributo, neto suelto]. `bases` = BaseImp de cada tributo (sólo dato).
+ */
+function componentsOf(b: Breakdown): { comps: number[]; bases: number[] } {
+  const ivaBase = b.Iva.reduce((a, x) => a + cents(x.BaseImp), 0);
+  return {
+    comps: [
+      cents(b.ImpTotConc),
+      cents(b.ImpOpEx),
+      ...b.Iva.flatMap((x) => [cents(x.BaseImp), cents(x.Importe)]),
+      ...b.Tributos.map((x) => cents(x.Importe)),
+      // Alícuotas sin IVA (0 %) o C sin desglose: el neto va como componente propio.
+      cents(b.ImpNeto) - ivaBase,
+    ],
+    bases: b.Tributos.map((x) => cents(x.BaseImp)),
+  };
+}
+
+/**
+ * Parte de una NC de tC centavos sobre lo que queda (rem / remBases). Si tC
+ * cubre lo que queda, lleva todo lo que queda. Cada parte ≤ lo que queda de
+ * ese componente (resto mayor con tC ≤ Σ rem), así nunca se acredita de más.
+ */
+function takePart(rem: number[], remBases: number[], tribAt: number, tC: number) {
+  const left = rem.reduce((a, x) => a + Math.max(x, 0), 0);
+  const parts = tC >= left ? rem.map((x) => Math.max(x, 0)) : allocate(tC, rem);
+  const bases = remBases.map((b, j) => {
+    if (tC >= left) return b;
+    const r = rem[tribAt + j] as number;
+    return r > 0 ? Math.round((b * (parts[tribAt + j] as number)) / r) : 0;
+  });
+  return { parts, bases };
 }
 
 /**
  * Nota de crédito por una parte de la factura: escala cada componente al
  * total acreditado. Cada base y su IVA se reparten juntos, así cada alícuota
  * mantiene su proporción y la suma da exacto el total.
+ *
+ * FIS-070: `prior` = totales de las NC anteriores de la misma factura (en el
+ * orden en que se hicieron, arca_snapshot.prior_credits). Cada una se repite
+ * sobre lo que quedaba y esta NC se reparte sobre lo que queda: la suma de
+ * varias parciales nunca pasa lo facturado en ningún componente (antes cada
+ * NC escalaba la factura entera y podían sumar un centavo de más) y la que
+ * completa la factura lleva justo el resto. Sin anteriores, el resultado es el
+ * de siempre. Si los anteriores no cierran con esta NC (suman más que la
+ * factura), se escala la factura entera como antes.
  */
-export function scaleBreakdown(full: Breakdown, targetTotal: number): Breakdown {
+export function scaleBreakdown(full: Breakdown, targetTotal: number, prior: ReadonlyArray<number | string> = []): Breakdown {
   const tC = cents(targetTotal);
-  if (tC >= cents(full.ImpTotal)) return { ...full, Iva: full.Iva.map((x) => ({ ...x })), Tributos: full.Tributos.map((x) => ({ ...x })) };
-  const comps: number[] = [
-    cents(full.ImpTotConc),
-    cents(full.ImpOpEx),
-    ...full.Iva.flatMap((x) => [cents(x.BaseImp), cents(x.Importe)]),
-    ...full.Tributos.map((x) => cents(x.Importe)),
-  ];
-  // Alícuotas sin IVA (0 %) o C sin desglose: el neto va como componente propio.
-  const ivaBase = full.Iva.reduce((a, x) => a + cents(x.BaseImp), 0);
-  const netoSuelto = cents(full.ImpNeto) - ivaBase;
-  comps.push(netoSuelto);
-  const parts = allocate(tC, comps);
+  const fullC = cents(full.ImpTotal);
+  const priorC = prior.map((x) => cents(x)).filter((x) => x > 0);
+  const priorSum = priorC.reduce((a, x) => a + x, 0);
+  const usePrior = priorC.length > 0 && priorSum + tC <= fullC;
+  if (!usePrior && tC >= fullC) return { ...full, Iva: full.Iva.map((x) => ({ ...x })), Tributos: full.Tributos.map((x) => ({ ...x })) };
+  const { comps, bases } = componentsOf(full);
+  const tribAt = 2 + full.Iva.length * 2;
+  let rem = comps;
+  let remBases = bases;
+  if (usePrior) {
+    for (const p of priorC) {
+      const took = takePart(rem, remBases, tribAt, p);
+      rem = rem.map((x, i) => x - (took.parts[i] as number));
+      remBases = remBases.map((x, j) => x - (took.bases[j] as number));
+    }
+  }
+  const { parts, bases: tribBases } = takePart(rem, remBases, tribAt, tC);
   let k = 0;
   const totConc = parts[k++] as number;
   const opEx = parts[k++] as number;
@@ -332,15 +389,15 @@ export function scaleBreakdown(full: Breakdown, targetTotal: number): Breakdown 
     const imp = parts[k++] as number;
     return { Id: x.Id, BaseImp: pesos(base), Importe: pesos(imp) };
   });
-  const tributos: Tributo[] = full.Tributos.map((x) => {
+  const tributos: Tributo[] = full.Tributos.map((x, j) => {
     const imp = parts[k++] as number;
-    const ratio = cents(x.Importe) > 0 ? imp / cents(x.Importe) : 0;
-    return { ...x, BaseImp: pesos(Math.round(cents(x.BaseImp) * ratio)), Importe: pesos(imp) };
+    return { ...x, BaseImp: pesos(tribBases[j] as number), Importe: pesos(imp) };
   });
   const suelto = parts[k++] as number;
   const neto = iva.reduce((a, x) => a + cents(x.BaseImp), 0) + suelto;
+  const totalC = parts.reduce((a, x) => a + x, 0);
   return {
-    ImpTotal: pesos(tC),
+    ImpTotal: pesos(totalC),
     ImpTotConc: pesos(totConc),
     ImpNeto: pesos(neto),
     ImpOpEx: pesos(opEx),

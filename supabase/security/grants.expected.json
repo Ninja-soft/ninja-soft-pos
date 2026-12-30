@@ -7101,6 +7101,13 @@
     {
       "anon": false,
       "authenticated": true,
+      "config": "search_path=\"\",statement_timeout=10s",
+      "secdef": true,
+      "sig": "internal_cron_status()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "internal_delete_notification(p_id uuid)"

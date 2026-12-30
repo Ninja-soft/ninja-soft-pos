@@ -9680,6 +9680,33 @@ Revertir el PR y aplicar una migración que recree `sales_report` (copia de `202
 
 ---
 
+## ADR-265: Panel interno de crons, sólo lectura, con una RPC acotada a 7 días (OPS-37)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208210000_ops37_internal_cron_status.sql` · **Edge:** ninguna · **Base:** OPS-32 (ADR-220), OPS-33 (ADR-228), OPS-35 (ADR-229)
+
+### Contexto
+
+Los ~47 jobs de pg_cron sólo se veían por SQL. 24 son `net.http_post` a Edges: para pg_cron "succeeded" sólo significa que el pedido quedó en la cola de pg_net (`net._http_response` dura unas horas y no se puede ligar al job). `cron.job_run_details` sólo tiene el índice pkey (`runid`) y retiene 14 días (OPS-33); prod tuvo un incidente de Disk IO el 2026-12-26 (ADR-201).
+
+### Decisión
+
+1. **RPC `internal_cron_status()`** (`security definer`, `set search_path = ''`, `stable`, `statement_timeout` 10 s): una fila por job de `cron.job` con `jobid`, `jobname`, `schedule`, `active`, `kind` (`http` si el comando contiene `net.http_`, si no `sql`), última corrida (inicio, fin, estado, `return_message` recortado a 300), fallos en 1 h / 24 h / 7 d y corridas en 7 d. Guard igual que SEC-41 (ADR-262): staff con `internal_scope()` o `service_role`; si no, 42501. `execute` para `authenticated` (guard adentro) y `service_role`; nada para `public`/`anon`. Lectura pura: no escribe `audit_logs` (`internalRpcAudit` sólo exige auditoría a las volatile que escriben).
+2. **Costo acotado:** las últimas 120.000 corridas por `runid` (backward index scan con `LIMIT`, el patrón de OPS-32; 7 días son ~90.000 a ~530/h), filtradas por `start_time`; la última corrida de cada job se busca por pkey. Un job sin corridas en 7 días sale con `last_*` en null. El panel no se refresca solo (`staleTime` 60 s, sin refetch al volver a la pestaña; botón "Actualizar").
+3. **`/internal/ops/crons`** (entrada "Crons" en el menú, debajo de Incidentes): rojo si falló en la última hora o está trabado; ámbar si tuvo fallos en 24 h; "Pausado" si `active = false`. "Trabado" = la última corrida es más vieja que 2× el intervalo + 1 min. El intervalo es el **hueco más largo** entre corridas en una semana (`lib/internal/cronStatus.ts#cronIntervalMs`: `N seconds`, `@hourly`/`@daily`/`@weekly` y cron de 5 campos con día del mes y mes en `*`); "cada 5 min de 05 a 08 UTC" cuenta como ~20 h. Si el schedule no es simple (mensual, nombres), no hay aviso de trabado. Los jobs `http` llevan la nota "OK = pedido encolado".
+4. **Sólo lectura:** sin pausar ni editar jobs desde el panel (eso sigue siendo una migración).
+5. El menú interno marca sólo la sección más específica (`/internal/ops/crons` no marca también Incidentes).
+
+### Riesgos y seguimiento
+
+- Si el ritmo de corridas crece más de ~30 % (más de 120.000 en 7 días), los fallos de 7 d se subcuentan para los días más viejos. Se ve en `runs_7d`; la salida es subir el `LIMIT` o un índice por `start_time` (pg_cron no lo trae).
+- El resultado real de las Edges sigue sin verse acá (OPS-38: corridas de las Edges de cron).
+
+### Rollback
+
+Revertir el PR y `drop function public.internal_cron_status();`.
+
+---
+
 ## ADR-266: Policies PERMISSIVE consolidadas y appointments_staff_own_select otra vez RESTRICTIVE (SEC-20)
 
 **Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208200000_sec20_policies_consolidadas` · **Edge:** ninguna · **Base:** ADR-052 (`internal_scope()`), H39 (`staff_sees_own_only`), ADR-115/FIS-048 (cobranza de la plataforma)

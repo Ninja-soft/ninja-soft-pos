@@ -76,6 +76,17 @@ export function useVerifyAuditChain(tenantId: string) {
   });
 }
 
+// OPS-37: panel de crons. Sin refresco automático (la RPC lee hasta 7 días de
+// cron.job_run_details): se refresca con el botón "Actualizar".
+export function useCronStatus() {
+  return useQuery({
+    queryKey: ["internal", "cron-status"],
+    queryFn: () => opsApi.cronStatus(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
 export function useNotifySegment() {
   const qc = useQueryClient();
   return useMutation({

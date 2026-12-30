@@ -13,7 +13,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ### Changed
 
-- **Interno · Postgres 17 en local y CI (OPS-52).** `supabase/config.toml` pasa `[db] major_version` de 15 a 17, igual que producción (PostgreSQL 17.6): `supabase start` en local y en los jobs `rls`, `e2e-*` y el simulacro de restore levantan la misma versión mayor que prod (privilegio `MAINTAIN`, cambios de comportamiento de 16/17). El simulacro corre `pg_dump`/`pg_restore` dentro del contenedor de la base, así que el cliente queda alineado solo. Sin migraciones; sin impacto en producción.
+- **Interno · Postgres 17 en local y CI (OPS-52).** `supabase/config.toml` pasa `[db] major_version` de 15 a 17, igual que producción (PostgreSQL 17.6): `supabase start` en local y en los jobs `rls`, `e2e-*` y el simulacro de restore levantan la misma versión mayor que prod (privilegio `MAINTAIN`, cambios de comportamiento de 16/17). El simulacro corre `pg_dump`/`pg_restore` dentro del contenedor de la base, así que el cliente queda alineado solo; con 17, `pg_dump` también emite el `setval` de las secuencias de pg_cron (`cron.jobid_seq`, `cron.runid_seq`), que no se pueden restaurar en otra base, y `scripts/restore-drill.mjs` lo suma a los errores esperados (test en `tests/unit/restoreDrill.test.ts`). Sin migraciones; sin impacto en producción.
 
 ### Fixed
 

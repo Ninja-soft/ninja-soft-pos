@@ -1,0 +1,31 @@
+{
+  "_source": "inferido: campos que lee unwrapOperation / pickOperationFromList + decideMobbex (supabase/functions/_shared/mobbex.ts); datos sintéticos, sin datos personales; forma de GET /p/operations/{uid}",
+  "description": "Rechazado y checkout vencido (webhook checkout:expired): se cierra el intent.",
+  "kind": "mobbex.operation",
+  "webhookType": "checkout:expired",
+  "intent": {
+    "id": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+    "amount": 12500
+  },
+  "payload": {
+    "result": true,
+    "data": {
+      "transaction": {
+        "payment": {
+          "id": "op_3kQ9z7Wm",
+          "reference": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+          "status": {
+            "code": "400",
+            "text": "x"
+          },
+          "total": 12500,
+          "requestedTotal": 12500
+        }
+      }
+    }
+  },
+  "expect": {
+    "status": "rejected",
+    "reason": "checkout_expired"
+  }
+}

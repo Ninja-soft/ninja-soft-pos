@@ -85,10 +85,12 @@ export interface SetupInput {
   invoiceConfirmed: boolean;
   /** Llegó al menos una notificación por webhook (los tópicos están tildados). */
   webhookSeen: boolean;
+  /** PLT-55: la cuenta escribe en ML (false = sólo lectura). Sin dato = habilitada (cuentas anteriores). */
+  writesEnabled?: boolean;
 }
 
 export interface SetupStep {
-  key: "account" | "stock" | "prices" | "invoice" | "topics";
+  key: "account" | "stock" | "prices" | "invoice" | "topics" | "writes";
   label: string;
   hint: string;
   done: boolean;
@@ -127,11 +129,38 @@ export function setupSteps(i: SetupInput): SetupStep[] {
       hint: "Llega la primera notificación cuando NinjaSoft tiene los tópicos activos. Mientras tanto, todo se revisa cada 10 minutos.",
       done: i.webhookSeen,
     },
+    {
+      key: "writes",
+      label: "Escritura en Mercado Libre",
+      hint:
+        i.writesEnabled === false
+          ? "Todavía no se manda stock, precio ni pausas a Mercado Libre (las respuestas y las facturas sí salen). Revisá los vínculos y habilitá la escritura."
+          : "El stock y el precio de lo vinculado se mandan solos.",
+      done: i.writesEnabled !== false,
+    },
   ];
 }
 
-/** Se muestra mientras falte algo y la cuenta tenga menos de 30 días. */
+/** Se muestra mientras falte algo y la cuenta tenga menos de 30 días (o mientras esté en sólo lectura). */
 export function showSetup(steps: SetupStep[], connectedAt: string, now = Date.now()): boolean {
+  // PLT-55: mientras la cuenta esté en sólo lectura se muestra siempre.
+  if (steps.some((s) => s.key === "writes" && !s.done)) return true;
   const days = (now - Date.parse(connectedAt)) / 86_400_000;
   return steps.some((s) => !s.done) && Number.isFinite(days) && days < 30;
+}
+
+/** PLT-55: qué se va a mandar al habilitar, según la sincronización de la cuenta. */
+export function sendSummary(linked: number, stockSync: boolean, priceSync: boolean): string {
+  const what = stockSync && priceSync ? "stock y precio" : stockSync ? "stock" : priceSync ? "precio" : null;
+  const pubs = linked === 1 ? "1 publicación vinculada" : `${linked} publicaciones vinculadas`;
+  if (!what) return `La sincronización de stock y precio está apagada: no se manda nada de ${pubs}.`;
+  return `Se va a mandar ${what} de ${pubs}.`;
+}
+
+/** PLT-55: aviso del botón "Habilitar escritura" con las publicaciones que quedarían con 0. */
+export function zeroWarning(zero: number): string {
+  if (zero <= 0) return "Ninguna publicación vinculada queda con stock 0.";
+  return zero === 1
+    ? "1 publicación vinculada va a quedar con stock 0 (o alguna variación) en Mercado Libre."
+    : `${zero} publicaciones vinculadas van a quedar con stock 0 (o alguna variación) en Mercado Libre.`;
 }

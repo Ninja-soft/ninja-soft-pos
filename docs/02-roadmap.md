@@ -535,7 +535,7 @@ Objetivo: cobrar por cualquier medio, con arquitectura extensible. **Arquitectur
   - [x] Permiso por rol (el cajero puede necesitar autorización del encargado o PIN de supervisor), motivo obligatorio y comprobante de devolución con el dato del reintegro. *(PIN `reintegro_mp` y motivo hechos; el comprobante imprime el monto y el n° de devolución de Mercado Pago cuando MP lo acepta, ADR-099, `mpRefundReceipt` en `lib/payments/mpRefund.ts`)*
   - [x] Errores honestos: saldo insuficiente en la cuenta MP, plazo vencido, pago en disputa o ya reintegrado. En esos casos se ofrece efectivo o vale.
   - [x] Conciliación: el reintegro aparece en el detalle del pago, en el historial del cliente (H31b) y en la conciliación de Mercado Pago.
-  - [ ] Después: mismo patrón para Payway y otros medios con API de devolución.
+  - [x] Después: mismo patrón para Payway y otros medios con API de devolución. *(PAY-20, 2026-12-29, ADR-067 adenda: Talo (total o parcial), Ualá Bis y dLocal Go (sólo el cobro completo) dentro del wizard con `return_sale_v2(p_refund_provider)`, registro `lib/payments/refundProviders.ts`, `ProviderRefundPanel` y la pata en las Edges `talo` / `ualabis` / `dlocalgo`; migración `20270207170000_pay20_reintegro_medio_original`. Falta Payway, sin API de devolución integrada.)* *(PAY-21, 2026-12-29, ADR-067 adenda 2: Payway total o parcial por la API (`POST {v2}/payments/{id}/refunds`, monto en centavos) en la Edge `payway`, tabla `payway_refunds`, migración `20270207210000_pay21_devolucion_payway`; tests `paywayRefundLeg`, `pay21Migration`, `rls-pay21-payway`. Sin verificar contra el sandbox.)*
   - [ ] *Criterio:* una venta cobrada con QR de MP se devuelve parcialmente desde el wizard, el cliente ve el reintegro en su tarjeta o cuenta, y la devolución queda con el id del refund, auditada y conciliada.
 
 #### F8 · Cobros sin terceros (ADR-099)
@@ -1272,7 +1272,8 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] Gráficos con ECharts: ventas de hoy vs ayer por sucursal y por hora, cajas abiertas, personal activo por estado; selector Todas / sucursal.
   - [x] `current_tenant_id()` valida la membresía activa (o staff en `internal_scope()`) y todas las policies la llaman como initplan `(select current_tenant_id())`; `ensure_current_tenant()` corrige un negocio activo inválido (ADR-083, raíz de S-07).
   - [x] Membresía también en las Edge Functions que leen el claim: helper `requireTenantMember` (`supabase/functions/_shared/tenantAuth.ts` + lógica pura `tenantMember.ts`: miembro activo de `tenant_users` y usuario sin ban de Auth ni `suspended_at`, mismas respuestas 401 / 400 / 403) en `tiendita_copy_image` (copiaba con service_role sin chequear) y en `talo`, `ualabis`, `viumi`, `dlocalgo`, `getnet`, `gocuotas`, `mobbex_create_qr`, `mp_create_qr`, `mp_point` y `mp_cupon`; `tests/unit/edgeMembership.test.ts` falla si una Edge lee el claim sin helper, RPC guard o consulta a `tenant_users` (allowlist con motivo). *(SEC-27, 2026-11-17; el resto del chequeo inline pasó al helper en SEC-27b, 2026-12-26.)*
-  - [ ] Pendiente: medir con `EXPLAIN` en producción, helper `tenantScoped()` y regla de lint para lecturas del panel del negocio sin filtro por negocio (lista en la auditoría §9).
+  - [x] Helper `tenantScoped()` (`lib/supabase/tenantScoped.ts`) y regla de lint `no-unscoped-tenant-read` (`eslint-rules/`, warning en `app/(app)` y `modules/`, tablas desde `types/database.ts`); migradas las lecturas de la auditoría §9 (`pos_settings`, `tenant_payment_methods`, `tenant_branding`); el resto queda como aviso. `tests/unit/noUnscopedTenantRead.test.ts`. *(PLT-37, 2026-12-29)*
+  - [ ] Pendiente: medir con `EXPLAIN` en producción.
 
 - [~] **H119: Más acciones bajo PIN (parcial: cambio de precio y cajón hechos, ADR-056 y ADR-063).** · *BASE `pin_supervisor`. Requiere H116.*
   - [x] Cambio de precio en la línea con precio resuelto en el servidor: `create_sale` valida el precio y el cambio manual pide PIN de `cambio_precio` (`20261019100000_precio_servidor`, ADR-056). *(Auditoría 2026-11-05.)*
@@ -1498,6 +1499,7 @@ Objetivo: que NinjaSoft cobre, facture y gestione la deuda de sus clientes sin p
   - [ ] Worker `platform_invoicing` sobre `_shared/arca`.
   - [ ] PDF en el servidor con `pdf-lib` y Storage privado.
   - [ ] Checklist de producción.
+  - [x] Pantallas de comprobantes, interno y del cliente (FIS-050 · [ADR-251](./17-decision-log.md)): ficha del negocio › Comprobantes, Cobranzas › Comprobantes (estado, reintentar, PDF con URL firmada de 10 min y checklist del emisor con semáforo) y Mi suscripción › Facturas. Sin CUIT muestran "Facturación pendiente". Migración `20270207180000_fis050_platform_documents_screens`; `tests/components/PlatformDocumentsScreens.test.tsx`, `tests/integration/rls-cobranza-comprobantes-pantallas.test.ts`.
   - [ ] *Criterio:* 3 facturas, 1 NC y 1 ND aprobadas en homologación; un timeout incierto no duplica número.
 - [ ] **H131 · F20-5: facturación automática.**
   - [x] Interruptor general y por negocio; factura inmediata o a X días (0 a 60); disparo al cobrar o al generar el cargo (FIS-053 · ADR-245: `auto_invoice_enabled` / `invoice_trigger` / `invoice_delay_days` + override en `tenant_billing_terms`; contracargo o reintegro dentro de la demora cancela; `tests/integration/fis053-platform-auto-invoice.test.ts`).
@@ -1621,14 +1623,14 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 M** Reglas de medios según el comprobante (factura o sólo ticket) y por usuario; monto máximo por medio por comprobante.
   - [ ] **P2 M** Botonera de cobro configurable: botones que combinan medio y comprobante, cobran de un toque, con atajo F y orden por uso.
   - [x] *Criterio:* un cliente paga $100.000 con $60.000 en efectivo, un e-cheq de $38.000 y una retención de IIBB de $2.000; la deuda queda en cero y el e-cheq aparece en la cartera. *Cubierto en `tests/unit/h160Cobros.test.ts` (sin dry-run en base).*
-- [~] **H161 · Costo en la venta y reportes de gestión.** · *BASE (costo guardado, cobranzas, movimientos) + OPTIONAL `metricas_avanzadas` (rotación, GMROI, rentabilidad).* Enriquece TX-5, H67 y H97. *Parcial en ADR-174 (migración `20270112100000_h161_costo_gestion`, Reportes › Gestión): faltan los pendientes a fecha de corte, la búsqueda sin acentos y los P2.*
+- [~] **H161 · Costo en la venta y reportes de gestión.** · *BASE (costo guardado, cobranzas, movimientos) + OPTIONAL `metricas_avanzadas` (rotación, GMROI, rentabilidad).* Enriquece TX-5, H67 y H97. *Parcial en ADR-174 (migración `20270112100000_h161_costo_gestion`, Reportes › Gestión): faltan los P2; la búsqueda sin acentos quedó en PLT-49 y los pendientes a fecha de corte en PLT-50 (migración `20270207230000_plt50_pendientes_fecha_corte`).*
   - [x] **P1 M** Guardar en `sale_items` el costo al vender (y el de última compra); todos los márgenes, la rentabilidad y el CMV lo leen de ahí y no de `products.cost` de hoy. *Hecho (ADR-174): `sale_items.unit_cost` por trigger; CMV de la venta y de la devolución y comparativo de sucursales lo usan; las ventas anteriores quedaron con el costo del día marcado como aproximado.*
   - [x] **P1 S** Reporte de cobranzas del período por medio, cuenta, usuario y caja (sin contar anticipos cancelados ni redondeos). *Hecho (ADR-174): Reportes › Gestión › Cobranzas (cuenta corriente).*
   - [x] **P1 M** Movimientos de stock de todos los artículos con rango, tipo, origen y usuario, y kardex con saldo acumulado. *Hecho (ADR-174): Reportes › Gestión › Movimientos de stock, con kardex por producto y costo del movimiento.*
   - [x] **P1 S** Mercadería parada: stock sin ventas en el período, valorizado, con días sin salida y "nunca vendidos". *Hecho (ADR-174, `metricas_avanzadas`).*
   - [x] **P1 M** Rentabilidad sin contabilidad: ingresos menos CMV menos gastos, mes a mes, con comparación contra un período parejo. *Hecho (ADR-174, `metricas_avanzadas` + `reports.costs`): gastos de Tesorería con cuenta de gasto.*
-  - [ ] **P1 S** Comprobantes pendientes por cliente a una fecha de corte (la RPC ya acepta la fecha; falta la UI).
-  - [ ] **P1 S** Búsqueda por palabras en cualquier orden y sin acentos (`unaccent`) en POS y listados.
+  - [x] **P1 S** Comprobantes pendientes por cliente a una fecha de corte (la RPC ya acepta la fecha; falta la UI). *(PLT-50, 2026-12-29: RPC propia `account_pending_at(p_as_of, p_customer, p_store)` con el saldo histórico de cada comprobante (fecha del comprobante y del cobro que imputa), `reports.view` + `cuenta_corriente` + `report_store_filter`; Reportes › Gestión › Pendientes a fecha con totales por cliente y XLSX. Migración `20270207230000_plt50_pendientes_fecha_corte`; tests `plt50PendientesFecha`, `rls-plt50-pendientes-fecha`.)*
+  - [x] **P1 S** Búsqueda por palabras en cualquier orden y sin acentos (`unaccent`) en POS y listados. *Hecho (PLT-49, migración `20270207220000_plt49_busqueda_sin_acentos`): RPC `product_search` y `customer_search` con índices trigram de expresión; POS, Productos, pickers, clientes y la búsqueda offline. Test `tests/integration/rls-plt49-busqueda.test.ts`.*
   - [ ] **P2 M** Existencias a una fecha (anterior, entradas y salidas por origen) y foto mensual del inventario valorizado para rotación, DSI y GMROI.
   - [ ] **P2 S** Ranking de clientes con concentración (top 5, 6-10, cuántos hacen el 80 %), "menos vendidos" con N configurable, KPIs de cobranza del negocio (DSO, antigüedad promedio).
   - [ ] **P2 S** Tramos de antigüedad configurables en un solo lugar; avisos de confiabilidad (cobertura de costo, stock negativo) en todo reporte con margen.
@@ -1644,10 +1646,10 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 S** Avisos al grabar una venta: bajo costo, sin CAE, descuento anómalo.
   - [ ] **P3 M** Alertas armadas con IA que guardan la consulta y se reusan sin gastar cupo.
   - [ ] *Criterio:* el dueño recibe a las 8 un mail con las cajas sin cerrar de ayer y los cheques que vencen esta semana, sólo con los casos nuevos.
-- [~] **H163 · Catálogo PRO.** · *BASE.* Enriquece H100 y H112. *Parcial en ADR-177 (`feat/h163-catalogo`, migración `20270115100000_h163_catalogo`): faltan la equivalencia de compra por bulto, el precio por bulto en listas y etiquetas y los P3 salvo el PLU sin ceros.*
+- [~] **H163 · Catálogo PRO.** · *BASE.* Enriquece H100 y H112. *Parcial en ADR-177 (`feat/h163-catalogo`, migración `20270115100000_h163_catalogo`) y PLT-61 (migración `20270207300000_plt61_equivalencia_bulto`): faltan los P3 salvo el PLU sin ceros.*
   - [x] **P1 M** Varios códigos de barras por artículo (principal y alternativos, opcionalmente por proveedor); el buscador encuentra por todos y por código de fabricante. *Hecho (ADR-177): `product_barcodes` con choque de códigos por trigger y el resolver `product_by_code` en el scanner, la Caja rápida, el buscador del POS y de listados, `ProductSearchCombobox` (compras, ajustes, traslados) y el POS sin conexión.*
   - [x] **P1 S** Duplicar artículo ("(COPIA)" para revisar y grabar); alta rápida "grabar y seguir". *Hecho (ADR-177): Duplicar en Productos abre el alta prellenada sin códigos, PLU ni stock; Grabar y seguir deja el form en blanco con la misma categoría.*
-  - [~] **P1 M** Unidad de venta con coeficiente (bulto, caja, pack) y equivalencias compra / stock / venta; no se combina con pesable; precio por bulto en lista y etiqueta. *Parcial (ADR-177): `product_sale_units` con precio propio o derivado y código propio; el POS vende por bulto (scanner o elegir al tocar), el stock baja N y `sale_items` guarda el bulto. Faltan la equivalencia en compras y el precio por bulto en listas y etiquetas.*
+  - [x] **P1 M** Unidad de venta con coeficiente (bulto, caja, pack) y equivalencias compra / stock / venta; no se combina con pesable; precio por bulto en lista y etiqueta. *Hecho (ADR-177 + PLT-61): `product_sale_units` con precio propio o derivado y código propio; el POS vende por bulto (scanner o elegir al tocar), el stock baja N y `sale_items` guarda el bulto. PLT-61: compras por bulto (OC, factura y recepción con el bulto: el stock suma bultos × unidades y el costo por unidad es el del bulto / unidades), precio por bulto en cada lista (`price_list_sale_unit_prices`, el POS lo cobra) y en las etiquetas (campo "Precio por bulto", variable `{{precio_bulto}}` y "x 12 u").*
   - [x] **P2 S** Artículo de Compra, Venta o Ambos: los insumos no aparecen en el POS ni en el catálogo. *Hecho (ADR-177): `products.usage`, trigger `product_not_for_sale` en `sale_items`, catálogo público y pickers de compra filtrados.*
   - [~] **P3 S** NCM en la ficha; ícono, color o foto de categoría para la grilla del POS; PLU sin ceros a la izquierda; variantes con más de 2 ejes; edición masiva por categoría, IVA, proveedor y stock mínimo. *PLU sin ceros hecho (ADR-177, en el resolver y sin conexión); el resto pendiente.*
 - [ ] **H164 · Balanzas etiquetadoras.** · *OPTIONAL `balanza` (existe; el envío de precios suma su copy).* Enriquece H23 y H24.
@@ -1681,7 +1683,7 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 S** Tope de la NC de compra contra la factura asociada; número inicial de certificado de retención por régimen; envío masivo de OP y OC por mail.
   - [ ] *Criterio:* se importan los comprobantes recibidos de un mes desde ARCA y el Libro IVA Compras cuadra con el portal.
 - [ ] **H168 · Comprobantes de venta B2B.** · *OPTIONAL `entregas_remitos`, `presupuestos`, `cuenta_corriente` (existen).* Enriquece H32, H41 y H107.
-  - [ ] **P1 M** Nota de crédito financiera: importe libre o % de la factura, con o sin comprobante asociado, sin tocar stock, con permiso.
+  - [x] **P1 M** Nota de crédito financiera: importe libre o % de la factura, con o sin comprobante asociado, sin tocar stock, con permiso. *(PLT-53, 2026-12-29: tabla `financial_credit_notes` y RPC `financial_credit_note_create` con capacidad `sales.credit_note`, PIN opcional, tope por saldo de la factura, crédito en cuenta corriente, IVA prorrateado, NC en la cola con `CbtesAsoc` (o `PeriodoAsoc` sin factura) y asiento; ADR-254. Migración `20270207270000_plt53_nc_financiera`; tests `plt53Migration`, `plt53NcFinanciera`, `rls-plt53-nc-financiera`. Falta validar en homologación: PLT-54.)*
   - [ ] **P2 L** Circuito "remito primero": remito sin venta que baja el stock y queda pendiente de facturar; factura de uno o varios remitos; factura resumen de varios tickets.
   - [ ] **P2 L** Facturación periódica (abonos) por lote con vista previa y protección contra la doble facturación.
   - [ ] **P2 M** Venta bajo pedido que arma la OC al proveedor; presupuesto que convierte en partes y combina varios; rentabilidad y simulación de cuotas en el presupuesto.
@@ -1693,13 +1695,13 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 M** Comisión sobre lo cobrado sin IVA, con el % vigente a la fecha de la factura.
   - [ ] **P2 S** Permiso "ver sólo lo propio" aplicado por RLS a ventas, presupuestos, pedidos, remitos y compras; permiso de exportar por módulo controlado en el servidor.
 - [ ] **H170 · Ecommerce multicanal.** · *OPTIONAL por canal.* Enriquece H84, H87 y F5 "Tienda Nube".
-  - [ ] **P1 S** Una cuenta de ecommerce nueva arranca en sólo lectura y el dueño habilita escribir cuando revisó los vínculos (no pisa el stock de ML con 0).
-  - [ ] **P1 M** Capa de conectores genérica (`channel_accounts`, `channel_jobs`) antes de sumar otro canal.
+  - [x] **P1 S** Una cuenta de ecommerce nueva arranca en sólo lectura y el dueño habilita escribir cuando revisó los vínculos (no pisa el stock de ML con 0). *Hecho (ADR-253, PLT-55): `ml_accounts.writes_enabled` (existentes en true, nuevas en false), corte en `ml_worker` y `ml_account_set_writes` sólo del dueño, auditado.*
+  - [x] **P1 M** Capa de conectores genérica (`channel_accounts`, `channel_jobs`) antes de sumar otro canal. *Hecho (ADR-255, PLT-56): `channel_accounts` (sólo lectura por defecto), `channel_tokens`, `channel_product_links`, `channel_jobs` con lease, dead letter y coalescing; `ChannelConnector` + worker genérico `channel_worker`; triggers de stock y precio. ML sigue en `ml_*` (migrarlo queda como paso posterior).*
   - [ ] **P1 L** Conector Tienda Nube (OAuth, stock y precio, órdenes como pedidos con reserva, factura con CAE en la orden, despacho, depósitos).
   - [ ] **P2 L** Conector WooCommerce.
   - [ ] **P2 M** Pantalla Actividad (tareas, reintentar, "error resuelto") y panel "Para atender" por canal; comparación stock y precio POS contra el canal; crear productos desde publicaciones en lote; bandeja de órdenes con fechas y búsqueda.
 - [ ] **H171 · Reparto: cobro y rendición.** · *OPTIONAL `reparto_propio` (existe).* Enriquece H145, H146 y H149.
-  - [ ] **P1 M** Cobro contra entrega por parada con total, cobrado y pendiente por hoja; el cobro genera recibo y movimiento de caja o Tesorería.
+  - [x] **P1 M** Cobro contra entrega por parada con total, cobrado y pendiente por hoja; el cobro genera recibo y movimiento de caja o Tesorería. *Hecho (PLT-60, migración `20270207280000_plt60_cobro_contra_entrega`): `route_stop_collect` idempotente por `event_id`, `route_collections` y `route_settle` con recibo por `account_collect_multi` y el efectivo a la cuenta "A rendir" del chofer en Tesorería (o a la caja sin Tesorería).*
   - [ ] **P2 M** Recepción de la hoja desde la oficina para el chofer sin app ("aplicar a todos", corregir una hoja cerrada con permiso).
   - [ ] **P2 S** Listado de hojas por rango y búsqueda con export; planilla de carga en bultos; totales (importe, kg, bultos) al agregar entregas.
 - [ ] **H172 · Contabilidad e impuestos que faltan.** · *OPTIONAL `contabilidad`, `impuestos_iva`, `percepciones_retenciones` (existen).* Enriquece H108, H109, H110 y H155.
@@ -1718,7 +1720,7 @@ Prioridad: **P0** sin esto el dato queda mal o expuesto · **P1** lo pide cualqu
   - [ ] **P2 M** Envío programado de reportes y tableros por mail con link que vence.
   - [ ] **P3 S** Consumo de IA visible para el dueño con aviso al 80 %.
 - [ ] **H174 · Configuración, importaciones y maestros.** · *BASE.* Enriquece H34, H62 y H117.
-  - [ ] **P1 S** Importar proveedores por XLSX con cruce por CUIT.
+  - [x] **P1 S** Importar proveedores por XLSX con cruce por CUIT. *(PLT-52: `import_suppliers` en el motor de ADR-078, migración `20270207250000`, `modules/imports/suppliers.ts`.)*
   - [ ] **P2 M** Importación con columnas a elección, formato guardado, pegar desde Excel y campo de cruce elegible (CUIT, documento, código de barras, código del proveedor).
   - [ ] **P2 M** Importar plan de cuentas y asientos de apertura.
   - [ ] **P2 M** "Empezar de cero": borrar datos de prueba hasta una fecha con vista previa de conteos, bloqueado si ya hubo CAE, auditado.
@@ -1906,7 +1908,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
-| **F8** | 18/61 | 26 | 17 | 30% | 51% |
+| **F8** | 19/61 | 26 | 16 | 31% | 52% |
 | **F9** | 12/20 | 7 | 1 | 60% | 78% |
 | **F10** | 32/48 | 13 | 3 | 67% | 80% |
 | **F11** | 79/93 | 12 | 2 | 85% | 91% |
@@ -1915,16 +1917,16 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
-| **F17** | 102/133 | 18 | 13 | 77% | 83% |
+| **F17** | 103/134 | 18 | 13 | 77% | 84% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
-| **F20** | 37/80 | 0 | 43 | 46% | 46% |
+| **F20** | 38/81 | 0 | 43 | 47% | 47% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
 | **F22** | 6/14 | 0 | 8 | 43% | 43% |
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
-| **F24** | 36/135 | 11 | 88 | 27% | 31% |
+| **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 730/1348 | 320 | 298 | 54% | 66% |
+| **Total** | 741/1350 | 319 | 290 | 55% | 67% |
 <!-- roadmap-progress:end -->
 
 ---

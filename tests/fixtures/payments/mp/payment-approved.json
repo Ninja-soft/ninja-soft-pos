@@ -1,0 +1,24 @@
+{
+  "_source": "inferido: campos que lee MP_PAYMENT_STATUS + amountsMatch (handleMpWebhook) (supabase/functions/_shared/mpWebhookHandlers.ts); datos sintéticos, sin datos personales; forma de GET /v1/payments/{id}",
+  "description": "Pago de Checkout Pro aprobado con monto exacto.",
+  "kind": "mp.payment",
+  "intent": {
+    "id": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "amount": 12000
+  },
+  "payload": {
+    "id": 91234567,
+    "status": "approved",
+    "status_detail": "accredited",
+    "external_reference": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "transaction_amount": 12000,
+    "currency_id": "ARS",
+    "payment_type_id": "credit_card",
+    "payment_method_id": "visa",
+    "date_approved": "2026-11-17T10:00:01.000-03:00"
+  },
+  "expect": {
+    "status": "approved",
+    "amountCents": 1200000
+  }
+}

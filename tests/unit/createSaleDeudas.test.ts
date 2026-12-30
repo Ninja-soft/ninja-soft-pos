@@ -90,6 +90,11 @@ describe("migración 20261108200000", () => {
   // PRD-62 (ADR-192) recrea create_sale copiando la de SEC-43 con bloques
   // marcados (tests/unit/couponBase.test.ts lo compara).
   const PRD62 = "20270129100000_prd62_coupon_base.sql";
+  // PAY-20 (ADR-067, adenda) recrea return_sale_v2 copiando la de ADR-093 con
+  // un parámetro opcional más y bloques marcados (tests/unit/pay20Migration.test.ts lo compara).
+  const PAY20 = "20270207170000_pay20_reintegro_medio_original.sql";
+  // PAY-21 la vuelve a copiar con 'payway' (tests/unit/pay21Migration.test.ts).
+  const PAY21 = "20270207210000_pay21_devolucion_payway.sql";
   const later = readdirSync(DIR)
     .filter(
       (f) =>
@@ -100,7 +105,9 @@ describe("migración 20261108200000", () => {
         f !== ADR116 &&
         f !== ADR151 &&
         f !== SEC43 &&
-        f !== PRD62,
+        f !== PRD62 &&
+        f !== PAY20 &&
+        f !== PAY21,
     )
     .map((f) => readFileSync(join(DIR, f), "utf8"));
   const adr093 = readFileSync(join(DIR, ADR093), "utf8");

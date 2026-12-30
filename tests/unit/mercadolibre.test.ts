@@ -500,6 +500,7 @@ describe("worker", () => {
 
   it("stock_push: valor absoluto del snapshot por PUT /items", async () => {
     const { d, f, answers } = deps(() => [200, {}]);
+    answers.ml_account_writes_enabled = true;
     answers.ml_item_stock_snapshot = {
       ml_item_id: "MLA1500000001",
       user_product_id: null,
@@ -517,10 +518,51 @@ describe("worker", () => {
 
   it("price_push respeta la automatización de precios de ML (400) y no pelea", async () => {
     const { d, rpcCalls, answers } = deps(() => [400, { message: "Item has an active price automation", error: "validation_error" }]);
+    answers.ml_account_writes_enabled = true;
     answers.ml_item_price_snapshot = { ml_item_id: "MLA1", price_source: "pos", has_variations: false, push_enabled: true, links: [{ ml_variation_id: null, price: 1999 }] };
     const r = await processJob(d, { id: "j", account_id: "a", tenant_id: "t", kind: "price_push", ref: null, payload: { item_id: "row" }, attempts: 1, max_attempts: 8 });
     expect(r).toEqual({ status: "done", note: "price_automation" });
     expect(rpcCalls.find((c) => c.fn === "ml_item_pushed")!.args.p).toMatchObject({ price_source: "automation" });
+  });
+
+  it("PLT-55: con la cuenta en sólo lectura, stock_push, price_push e item_status no llaman a ML", async () => {
+    for (const enabled of [false, null, { ok: true }]) {
+      const { d, f, rpcCalls, answers } = deps(() => [200, {}]);
+      answers.ml_account_writes_enabled = enabled;
+      answers.ml_item_stock_snapshot = { ml_item_id: "MLA1", user_product_id: null, stock_mode: "item", has_variations: false, push_enabled: true, links: [{ ml_variation_id: null, qty: 0 }] };
+      answers.ml_item_price_snapshot = { ml_item_id: "MLA1", price_source: "pos", has_variations: false, push_enabled: true, links: [{ ml_variation_id: null, price: 1999 }] };
+      const base = { id: "j", account_id: "acc", tenant_id: "t", ref: "MLA1", attempts: 1, max_attempts: 8 };
+      expect(await processJob(d, { ...base, kind: "stock_push", payload: { item_id: "row" } })).toEqual({ status: "done", note: "writes_disabled" });
+      expect(await processJob(d, { ...base, kind: "price_push", payload: { item_id: "row" } })).toEqual({ status: "done", note: "writes_disabled" });
+      expect(await processJob(d, { ...base, kind: "item_status", payload: { status: "paused" } })).toEqual({ status: "done", note: "writes_disabled" });
+      expect(f.calls).toHaveLength(0);
+      expect(rpcCalls.map((c) => c.fn)).toEqual(["ml_account_writes_enabled", "ml_account_writes_enabled", "ml_account_writes_enabled"]);
+      expect(rpcCalls[0]!.args).toEqual({ p_account: "acc" });
+    }
+  });
+
+  it("PLT-55: si no se puede leer el modo, el trabajo se reintenta (nunca escribe ni se da por hecho)", async () => {
+    const { d, f } = deps(() => [200, {}]);
+    d.rpc = async (fn) => {
+      if (fn === "ml_account_writes_enabled") throw new Error("connection reset");
+      return null;
+    };
+    const r = await processJob(d, { id: "j", account_id: "acc", tenant_id: "t", kind: "stock_push", ref: null, payload: { item_id: "row" }, attempts: 1, max_attempts: 8 });
+    expect(r.status).toBe("error");
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("PLT-55: con la escritura habilitada el push sale; las lecturas no consultan el modo", async () => {
+    const { d, f, rpcCalls, answers } = deps(() => [200, { id: "MLA1", status: "active" }]);
+    answers.ml_account_writes_enabled = true;
+    const r = await processJob(d, { id: "j", account_id: "acc", tenant_id: "t", kind: "item_status", ref: "MLA1", payload: { status: "paused" }, attempts: 1, max_attempts: 8 });
+    expect(r).toEqual({ status: "done" });
+    expect(f.calls.some((c) => c.method === "PUT")).toBe(true);
+    // item_refresh sólo lee: no depende de writes_enabled.
+    const { d: d2, rpcCalls: calls2 } = deps(() => [200, { id: "MLA1", status: "active" }]);
+    await processJob(d2, { id: "j", account_id: "acc", tenant_id: "t", kind: "item_refresh", ref: "MLA1", payload: {}, attempts: 1, max_attempts: 8 });
+    expect(calls2.some((c) => c.fn === "ml_account_writes_enabled")).toBe(false);
+    expect(rpcCalls[0]!.fn).toBe("ml_account_writes_enabled");
   });
 
   it("invoice_upload: arma el PDF (< 1 MB) y lo sube al pack", async () => {

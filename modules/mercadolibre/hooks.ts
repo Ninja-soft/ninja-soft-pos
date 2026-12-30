@@ -68,6 +68,8 @@ export interface MlAccount {
   upload_invoice: boolean;
   default_listing_type: string;
   label_format: "pdf" | "zpl2";
+  /** PLT-55: false = sólo lectura (el worker no escribe en ML). Sin la migración: undefined (= habilitada). */
+  writes_enabled?: boolean;
   connected_at: string;
   last_sync_at: string | null;
   last_error: string | null;
@@ -268,12 +270,12 @@ const from = (t: string) => createClient().from(t as never);
 
 export const mlApi = {
   accounts: async (): Promise<MlAccount[]> => {
-    const cols = (map: string) =>
+    const cols = (map: string, extra = "") =>
       "id, ml_user_id, nickname, site_id, user_product_seller, status, status_reason, price_list_id, price_markup_pct, " +
       "price_rounding, price_sync, stock_sync, invoice_mode, upload_invoice, default_listing_type, label_format, " +
-      `connected_at, last_sync_at, last_error, ml_location_map(${map})`;
+      `${extra}connected_at, last_sync_at, last_error, ml_location_map(${map})`;
     let res = await from("ml_accounts")
-      .select(cols("id, account_id, location_type, store_id, warehouse_id, reserve_qty, reserve_pct, max_qty, push_enabled"))
+      .select(cols("id, account_id, location_type, store_id, warehouse_id, reserve_qty, reserve_pct, max_qty, push_enabled", "writes_enabled, "))
       .is("deleted_at", null)
       .order("connected_at");
     // Sin la migración del gestor (columna nueva inexistente): las columnas de ADR-104.
@@ -348,6 +350,9 @@ export const mlApi = {
 
   preview: (accountId: string, productId: string) =>
     rpc<MlChannelPreview>("ml_product_channel_preview", { p_account: accountId, p_product: productId }),
+
+  /** PLT-55: cuántas publicaciones vinculadas quedarían con 0 al habilitar la escritura. */
+  writesPreview: (accountId: string) => rpc<MlWritesPreview>("ml_writes_preview", { p_account: accountId }),
 
   // Gestor (H141 · ADR-132).
   listingRules: async (accountId: string): Promise<ListingRule[]> => {
@@ -523,6 +528,26 @@ export function useMlChannelPreview(accountId: string | null, productId: string 
   });
 }
 
+export interface MlWritesPreview {
+  writes_enabled: boolean;
+  stock_sync: boolean;
+  price_sync: boolean;
+  /** Publicaciones con al menos un vínculo. */
+  linked: number;
+  /** De esas, las que publicarían stock 0 (sin Full ni multiorigen). */
+  zero: number;
+  /** Publicaciones sin vínculo (no se tocan). */
+  unlinked: number;
+}
+
+export function useMlWritesPreview(accountId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: ["ml", "writes_preview", accountId],
+    queryFn: () => mlApi.writesPreview(accountId!),
+    enabled: Boolean(accountId) && enabled,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Mutaciones
 // ---------------------------------------------------------------------------
@@ -564,6 +589,14 @@ export function useMlMutations() {
     saveSettings: useMutation({
       mutationFn: (v: { accountId: string; p: MlSettingsInput }) =>
         rpc("ml_account_settings_save", { p_account: v.accountId, p: v.p }),
+      onSuccess: inv,
+    }),
+    setWrites: useMutation({
+      mutationFn: (v: { accountId: string; enabled: boolean }) =>
+        rpc<{ ok: boolean; changed: boolean; zero?: number; enqueued?: number }>("ml_account_set_writes", {
+          p_account: v.accountId,
+          p_enabled: v.enabled,
+        }),
       onSuccess: inv,
     }),
     disconnect: useMutation({

@@ -96,6 +96,11 @@ export interface DocumentPdfFiscal {
   qrUrl?: string | null;
   /** PNG del QR ya renderizado. */
   qrPng?: Uint8Array | null;
+  /**
+   * FIS-049: módulos del QR (modules[y][x] = oscuro), dibujados como
+   * rectángulos vectoriales cuando no hay PNG (encodeQr de qrcode.ts).
+   */
+  qrModules?: boolean[][] | null;
 }
 
 export interface DocumentPdfModel {
@@ -344,18 +349,32 @@ export async function renderDocumentPdf(lib: PdfLib, model: DocumentPdfModel): P
   if (model.fiscal) {
     ensure(110);
     const qrSize = 90;
+    const modules = model.fiscal.qrModules && model.fiscal.qrModules.length > 0 ? model.fiscal.qrModules : null;
+    const hasQr = Boolean((model.fiscal.qrPng && model.fiscal.qrPng.length > 0) || modules);
     if (model.fiscal.qrPng && model.fiscal.qrPng.length > 0) {
       const img = await doc.embedPng(model.fiscal.qrPng);
       page.drawImage(img, { x: M, y: y - qrSize, width: qrSize, height: qrSize });
+    } else if (modules) {
+      // Zona de silencio de 4 módulos dentro del recuadro (los lectores la necesitan).
+      const n = modules.length;
+      const mod = qrSize / (n + 8);
+      const off = 4 * mod;
+      for (let qy = 0; qy < n; qy++) {
+        const row = modules[qy] ?? [];
+        for (let qx = 0; qx < n; qx++) {
+          if (!row[qx]) continue;
+          page.drawRectangle({ x: M + off + qx * mod, y: y - off - (qy + 1) * mod, width: mod + 0.05, height: mod + 0.05, color: ink });
+        }
+      }
     }
-    const tx = model.fiscal.qrPng ? M + qrSize + 14 : M;
+    const tx = hasQr ? M + qrSize + 14 : M;
     const top = y;
     y -= 14;
     text(`CAE: ${model.fiscal.cae}`, tx, 10, bold);
     y -= 13;
     text(`Vencimiento del CAE: ${model.fiscal.caeDue}`, tx, 9, font, muted);
     y -= 13;
-    if (!model.fiscal.qrPng && model.fiscal.qrUrl) {
+    if (!hasQr && model.fiscal.qrUrl) {
       for (const r of wrapText(pdfSafeText(model.fiscal.qrUrl), right - tx, (s) => font.widthOfTextAtSize(s, 7))) {
         text(r, tx, 7, font, muted);
         y -= 9;

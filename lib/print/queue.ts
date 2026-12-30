@@ -98,8 +98,16 @@ export function enqueue(
   return prune([...queue, full]);
 }
 
-/** Próximo trabajo listo para imprimir (FIFO; uno por impresora a la vez). */
-export function nextJob(queue: PrintJob[], now: number): PrintJob | null {
+/**
+ * Próximo trabajo listo para imprimir (FIFO; uno por impresora a la vez).
+ * `accept` deja afuera los que este procesador no imprime (HW-03: el del POS
+ * no toma los del simulador ni las etiquetas sin impresora registrada).
+ */
+export function nextJob(
+  queue: PrintJob[],
+  now: number,
+  accept?: (job: PrintJob) => boolean,
+): PrintJob | null {
   const busy = new Set(
     queue.filter((j) => j.status === "printing").map((j) => j.printerId),
   );
@@ -109,7 +117,8 @@ export function nextJob(queue: PrintJob[], now: number): PrintJob | null {
         (j) =>
           j.status === "pending" &&
           j.nextAttemptAt <= now &&
-          !busy.has(j.printerId),
+          !busy.has(j.printerId) &&
+          (!accept || accept(j)),
       )
       .sort((a, b) => a.createdAt - b.createdAt)[0] ?? null
   );
@@ -149,16 +158,21 @@ export function markPrinted(
   );
 }
 
-/** Fallo de un intento: reintenta solo con espera o queda "fallido". */
+/**
+ * Fallo de un intento: reintenta solo con espera o queda "fallido". Con
+ * `final` (un error que reintentar no arregla, como el token del puente o una
+ * dirección inválida) queda "fallido" sin gastar los intentos que faltan.
+ */
 export function markFailed(
   queue: PrintJob[],
   id: string,
   error: string,
   now: number,
+  final = false,
 ): PrintJob[] {
   return patch(queue, id, (j) => {
     if (j.status !== "printing") return null;
-    const exhausted = j.attempts >= j.maxAttempts;
+    const exhausted = final || j.attempts >= j.maxAttempts;
     return {
       ...j,
       status: exhausted ? "failed" : "pending",
@@ -275,6 +289,11 @@ export function parseQueue(raw: unknown): PrintJob[] {
 // ── Procesamiento ────────────────────────────────────────────────────────────
 
 export interface PrintDriver {
+  /**
+   * Imprime o tira un error. Si el error trae `retryable: false`
+   * (`PrintDriverError` de lib/print/bridgeDriver.ts) el trabajo queda
+   * "fallido" sin reintentos automáticos.
+   */
   print(job: PrintJob, bytes: Uint8Array): Promise<void>;
 }
 
@@ -302,8 +321,9 @@ export async function runQueueStep(
   set: (q: PrintJob[]) => void,
   driver: PrintDriver,
   now: () => number = () => Date.now(),
+  accept?: (job: PrintJob) => boolean,
 ): Promise<PrintJob | null> {
-  const job = nextJob(get(), now());
+  const job = nextJob(get(), now(), accept);
   if (!job) return null;
   set(markPrinting(get(), job.id, now()));
   try {
@@ -312,7 +332,11 @@ export async function runQueueStep(
   } catch (e) {
     const msg =
       e instanceof Error && e.message ? e.message : "Error de impresión";
-    set(markFailed(get(), job.id, msg, now()));
+    const final =
+      !!e &&
+      typeof e === "object" &&
+      (e as { retryable?: unknown }).retryable === false;
+    set(markFailed(get(), job.id, msg, now(), final));
   }
   return get().find((j) => j.id === job.id) ?? null;
 }

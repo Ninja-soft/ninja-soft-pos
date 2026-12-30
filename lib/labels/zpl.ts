@@ -8,7 +8,7 @@
 
 import { resolveCode } from "./barcodeSvg";
 import type { LabelDesign } from "./designs";
-import { formatPrice, type LabelItem } from "./items";
+import { formatPrice, packPriceText, type LabelItem } from "./items";
 import type { MediaConfig } from "./media";
 
 export type ZplDpi = 203 | 300;
@@ -57,6 +57,7 @@ function labelZpl(item: LabelItem, d: LabelDesign, w: number, h: number, dpm: nu
   }
   const meta: string[] = [];
   if (d.show.unitPrice && item.unitPrice) meta.push(`${formatPrice(item.unitPrice.value, "always")} x ${item.unitPrice.per}`);
+  if (d.show.packPrice && item.pack) meta.push(packPriceText(item.pack, d.decimals));
   if (d.show.plu && item.plu) meta.push(`PLU ${item.plu}`);
   if (meta.length) {
     out.push(`^FO${x0 + pad},${y}^A0N,${smallH},${smallH}^FB${textW},1,0,C^FD${zplText(meta.join("  "))}^FS`);

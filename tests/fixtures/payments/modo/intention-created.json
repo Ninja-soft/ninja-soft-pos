@@ -1,0 +1,17 @@
+{
+  "_source": "SDK del plugin oficial de WooCommerce de MODO \"paga-con-modo\" v1.1.0 (https://wordpress.org/plugins/paga-con-modo/, Sdk/MODOSdk.php · create_payment_intention + Gateway/PaymentIntentionAction.php + assets/js/gateway.js: status 'CREATED', id, qr, deeplink); datos sintéticos",
+  "description": "Intención creada: id para re-consultar y deeplink para el QR del POS.",
+  "kind": "modo.created",
+  "payload": {
+    "status": "CREATED",
+    "id": "b8f1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "qr": "modo-qr-sintetico-b8f1c2d3",
+    "deeplink": "https://www.modo.com.ar/pagar/?id=b8f1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+  },
+  "expect": {
+    "ref": "b8f1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "hint": {
+      "initPoint": "https://www.modo.com.ar/pagar/?id=b8f1c2d3-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    }
+  }
+}

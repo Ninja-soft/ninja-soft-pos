@@ -6,8 +6,8 @@
 // y acciones. Sólo lectura: reusa los hooks existentes (detalle, impuestos,
 // factura, promociones, reintegros MP, intents) y delega en TicketModal
 // (ticket, cobros del procesador, email) y ReturnModal / void_sale.
-import { useMemo } from "react";
-import { Ban, CreditCard, Lock, Mail, Receipt, RotateCcw, ShieldCheck } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Ban, CreditCard, Lock, Mail, Receipt, RotateCcw, ShieldCheck, TicketPercent } from "lucide-react";
 import { formatDateAr } from "@/lib/warranty/pricing";
 import { todayAr } from "@/lib/catalog/mode";
 import { Modal } from "@/components/ui/Modal";
@@ -19,6 +19,7 @@ import { ProductThumb } from "@/components/products/ProductThumb";
 import { PaymentLogo } from "@/components/sales/SalePaymentLogo";
 import { FiscalStatus } from "@/components/arca/FiscalStatus";
 import { SaleDeliveries } from "@/components/sales/SaleDeliveries";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { useSaleDetail } from "@/modules/sales/hooks";
 import { useSaleDetailExtras, useSalesExtras } from "@/modules/sales/listExtras";
 import { useSalePaymentIntents } from "@/modules/sales/providerData";
@@ -29,6 +30,9 @@ import { useSalePromotions } from "@/modules/promotions/hooks";
 import { useTicketBranding } from "@/modules/tickets/hooks";
 import { brandDisplayName } from "@/lib/branding/businessName";
 import { useMyTenant } from "@/modules/tenants/hooks";
+import { useFeature } from "@/modules/saas/gating";
+import { useRolePermissions } from "@/lib/permissions/useRole";
+import { FinancialCreditNoteModal, type FinancialCreditTarget } from "@/components/sales/FinancialCreditNoteModal";
 import { saleAlertBadges } from "@/lib/reports/paymentDisputes";
 import { useSaleDisputes } from "@/modules/reports/paymentDisputes";
 import { paymentFields, paymentProviderKey, providerName, methodLabel, voucherInfo, type SalePaymentRow } from "@/lib/sales/paymentDetail";
@@ -130,6 +134,10 @@ export function SaleDetailModal(props: Props) {
   const intentsQ = useSalePaymentIntents(saleId, payments.map((p) => p.reference), { enabled: open, live: false });
   const intents = intentsQ.data?.intents ?? [];
   const { data: brand } = useTicketBranding(open, sale?.store_id ?? null);
+  // PLT-53: nota de crédito por importe (la base valida plan, permiso y tope).
+  const perms = useRolePermissions();
+  const ccEnabled = useFeature("cuenta_corriente");
+  const [creditTarget, setCreditTarget] = useState<FinancialCreditTarget | null>(null);
 
   const imageOf = new Map((detailQ.data?.items ?? []).map((i) => [i.id, i.image_url]));
   const ret = returnState(items);
@@ -182,6 +190,13 @@ export function SaleDetailModal(props: Props) {
         <p className="mt-0.5 text-sm text-muted-foreground">
           {absoluteDateTime(sale.created_at)} · {relativeTime(sale.created_at)}
         </p>
+        {/* H172: el asiento de la venta y el de cada devolución (se ocultan sin contabilidad). */}
+        <div className="no-print -ml-2 flex flex-wrap">
+          <ViewEntryButton sourceType="sale" sourceId={sale.id} />
+          {(detailQ.data?.returns ?? []).map((r) => (
+            <ViewEntryButton key={r.id} sourceType="sale_return" sourceId={r.id} label={`Asiento de la devolución #${r.number}`} />
+          ))}
+        </div>
       </div>
     </div>
   ) : undefined;
@@ -203,6 +218,21 @@ export function SaleDetailModal(props: Props) {
           className={cn(props.returnDenied && "cursor-not-allowed opacity-60")}
         >
           {props.returnDenied || props.returnLocked ? <Lock size={14} /> : <RotateCcw size={16} />} Devolver
+        </Button>
+      )}
+      {sale.status === "completed" && sale.customer_id && ccEnabled !== false && perms.allows("sales.credit_note") && (
+        <Button
+          variant="secondary"
+          onClick={() =>
+            setCreditTarget({
+              customerId: sale.customer_id!,
+              customerName: customer,
+              sale: { id: sale.id, number: numberLabel, total: Number(sale.total) },
+            })
+          }
+          title="Nota de crédito por un importe o un % de la factura, sin tocar stock"
+        >
+          <TicketPercent size={16} /> Nota de crédito por importe
         </Button>
       )}
       {sale.status === "completed" && (
@@ -451,6 +481,7 @@ export function SaleDetailModal(props: Props) {
           </section>
         </div>
       )}
+      <FinancialCreditNoteModal target={creditTarget} onOpenChange={(o) => !o && setCreditTarget(null)} />
     </Modal>
   );
 }

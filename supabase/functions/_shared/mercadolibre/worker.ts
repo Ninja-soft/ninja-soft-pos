@@ -45,6 +45,7 @@ import {
 import type { PackPayload } from "./orders.ts";
 import { dateAr, invoiceMessageTexts, invoiceNotesText, moneyAr } from "./billingConfig.ts";
 import { sendBuyerMessage } from "./buyerMessage.ts";
+import { writeGate } from "../channels/writeGate.ts";
 
 // deno-lint-ignore no-explicit-any
 export type Rpc = (fn: string, args: Record<string, unknown>) => Promise<any>;
@@ -548,8 +549,23 @@ export interface JobDeps extends WorkerDeps {
   deleteDoc?(accountId: string, path: string): Promise<unknown>;
 }
 
+/**
+ * Trabajos que escriben en la publicación de ML (stock, precio, estado). Con la
+ * cuenta en sólo lectura (PLT-55, `ml_accounts.writes_enabled = false`) no se
+ * mandan: terminan `done` con la nota `writes_disabled`.
+ */
+export const WRITE_JOB_KINDS: ReadonlySet<string> = new Set(["stock_push", "price_push", "item_status"]);
+
+/** PLT-55: la cuenta acepta escrituras. Sólo `true` habilita (cualquier otra respuesta = sólo lectura). */
+export async function writesEnabled(deps: WorkerDeps, accountId: string): Promise<boolean> {
+  return (await deps.rpc("ml_account_writes_enabled", { p_account: accountId })) === true;
+}
+
 export async function processJob(deps: JobDeps, job: JobRow): Promise<Outcome> {
   try {
+    // PLT-56: el corte de sólo lectura es el de la capa de canales (mismo resultado que PLT-55).
+    const blocked = await writeGate(job.kind, WRITE_JOB_KINDS, () => writesEnabled(deps, job.account_id));
+    if (blocked) return blocked;
     switch (job.kind) {
       case "stock_push":
         return await runStockPush(deps, job);

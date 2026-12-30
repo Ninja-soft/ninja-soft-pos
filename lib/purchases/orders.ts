@@ -149,6 +149,8 @@ export interface OrderLineInput {
   unit_cost: number;
   discounts?: number[];
   tax_rate?: number;
+  /** PLT-61: unidades del bulto si la línea va por bulto (qty y unit_cost son por bulto). */
+  units_per?: number | null;
 }
 
 export interface OrderTotals {
@@ -169,7 +171,7 @@ export function orderTotals(lines: OrderLineInput[], globalPct = 0): OrderTotals
     const net = lineNet(l.qty, l.unit_cost, l.discounts ?? []);
     subtotal += net;
     tax += round((net * (1 - globalPct / 100) * (l.tax_rate ?? 21)) / 100, 2);
-    units += l.qty;
+    units += l.qty * (l.units_per && l.units_per > 0 ? l.units_per : 1);
   }
   subtotal = round(subtotal, 2);
   const discount = round((subtotal * globalPct) / 100, 2);
@@ -287,6 +289,11 @@ export function orderShareText(o: ShareOrder): string {
 }
 
 const ERROR_MESSAGES: Array<[RegExp, string]> = [
+  // PLT-61: compras por bulto.
+  [/sale_unit_quantity_invalid/, "Por bulto la cantidad va en bultos enteros."],
+  [/sale_unit_weighted_not_allowed/, "Un artículo pesable no se compra por bulto."],
+  [/sale_unit_not_allowed/, "Los artículos con variantes, series o servicios no se compran por bulto."],
+  [/sale_unit_invalid/, "Ese bulto no es de este artículo (o se dio de baja)."],
   [/feature_not_in_plan: compras_importacion/, "El costeo de importación no está incluido en tu plan."],
   [/feature_not_in_plan: tesoreria/, "Tesorería no está incluida en tu plan."],
   [/feature_not_in_plan: compras/, "Compras no está incluido en tu plan."],

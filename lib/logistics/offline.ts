@@ -7,7 +7,8 @@
 
 import type { StopStatus, RouteStatus } from "./logic";
 
-export type QueuedKind = "start" | "event" | "close";
+/** collect = cobro contra entrega en la parada (PLT-60 · H171). */
+export type QueuedKind = "start" | "event" | "close" | "collect";
 
 export interface QueuedMedia {
   path: string;

@@ -1,0 +1,19 @@
+{
+  "_source": "doc oficial Viumi (https://developers.viumi.com.ar, webhook de pago sin firma documentada, ver docs/47-viumi.md); datos sintéticos, sin datos personales",
+  "description": "Webhook con uuid inválido: se descarta.",
+  "kind": "viumi.webhook",
+  "payload": {
+    "data": {
+      "type": "Payment",
+      "order": {
+        "uuid": "../../admin"
+      },
+      "payment": {
+        "status": "APPROVED"
+      }
+    }
+  },
+  "expect": {
+    "ref": null
+  }
+}

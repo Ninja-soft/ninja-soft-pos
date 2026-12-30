@@ -1,0 +1,8 @@
+{
+  "_source": "SDK oficial payway-ar/sdk-node-ventaonline (lib/services/refunds.js: POST {v2}/payments/{id}/refunds) y decidir/sdk-java-v2 (RefundPaymentResponse: id, amount en centavos, status, status_details); inferido: parseRefund (supabase/functions/_shared/payway.ts); datos sintéticos, sin datos personales; NO grabado de sandbox",
+  "description": "El monto supera lo disponible del pago: sin efectivo ni vale (puede haber devoluciones previas).",
+  "kind": "payway.refund_response",
+  "httpStatus": 400,
+  "payload": { "error_type": "invalid_request_error", "validation_errors": [ { "code": "invalid_param", "param": "amount" } ] },
+  "expect": { "refund": "failed", "code": "exceed_amount", "ref": null, "amountCents": 300000 }
+}

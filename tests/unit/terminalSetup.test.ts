@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SETUP_TYPES,
+  adapterOptions,
   defaultAcquirer,
   groupByRegister,
   idHelp,
@@ -117,5 +118,16 @@ describe("terminalSetup", () => {
     expect(registerPickHint({ ...empty, terminals: two }, 0)).toMatch(/pregunta/);
     const mixed = [t({}), t({ provider_key: "mercadopago", kind: "qr_caja" })];
     expect(registerPickHint({ ...empty, terminals: mixed }, 0)).toMatch(/cada medio/);
+  });
+
+  it("HW-10: Getnet y Fiserv aparecen deshabilitados con Próximamente; Payway y el simulador se eligen", () => {
+    expect(adapterOptions("getnet")).toEqual([
+      { value: "simulator", label: "Simulador (sin hardware)", disabled: false },
+      { value: "getnet", label: "Getnet", disabled: true, description: "Próximamente: falta el kit de Getnet" },
+    ]);
+    const fiserv = adapterOptions("fiserv").find((o) => o.value === "fiserv_posnet");
+    expect(fiserv).toMatchObject({ disabled: true, description: "Próximamente: falta el kit de Fiserv" });
+    expect(adapterOptions("payway").every((o) => !o.disabled)).toBe(true);
+    expect(adapterOptions("payway").map((o) => o.value)).toEqual(["simulator", "payway_lapos"]);
   });
 });

@@ -501,6 +501,13 @@ const ERRORS: [RegExp, string][] = [
   [/route_not_editable/, "La hoja ya salió: no se puede cambiar."],
   [/route_not_cancellable/, "Una hoja que ya salió no se cancela: cerrala."],
   [/route_not_started/, "La hoja todavía no salió."],
+  // PLT-60 (H171): cobro contra entrega y rendición.
+  [/amount_exceeds_pending/, "El monto supera lo pendiente de la parada."],
+  [/nothing_to_collect/, "Esta parada no tiene nada para cobrar."],
+  [/route_settled/, "La hoja ya se rindió: no se pueden sumar cobros."],
+  [/route_not_closed/, "Para rendir la hoja, primero se cierra."],
+  [/no_open_shift/, "Abrí la caja para rendir el efectivo (tu plan no incluye Tesorería)."],
+  [/treasury_account_not_found/, "Elegí una cuenta de Tesorería activa."],
   [/route_needs_vehicle/, "Elegí un vehículo activo para la hoja."],
   [/route_needs_driver/, "Elegí el repartidor de la hoja."],
   [/route_without_stops/, "Sumá al menos una entrega a la hoja."],
@@ -555,5 +562,5 @@ export function logisticsErrorMessage(e: unknown): string {
 export function isPermanentEventError(e: unknown): boolean {
   const msg = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e ?? "");
   if (/Failed to fetch|NetworkError|network|timeout|fetch/i.test(msg)) return false;
-  return /stop_closed|stop_not_found|route_not_found|route_not_started|invalid_|forbidden|feature_not_in_plan|_required|too_far_from_stop|_incomplete|_not_allowed|not_in_stop|not_in_dispatch|dispatch_without_items/.test(msg);
+  return /stop_closed|stop_not_found|route_not_found|route_not_started|invalid_|forbidden|feature_not_in_plan|_required|too_far_from_stop|_incomplete|_not_allowed|not_in_stop|not_in_dispatch|dispatch_without_items|amount_exceeds_pending|nothing_to_collect|route_settled/.test(msg);
 }

@@ -171,6 +171,14 @@ conectado se simulan sin escribir en la base:
   un intent real del proveedor).
 - `precio-validado.spec.ts`: `create_sale` responde `price_mismatch` y se
   valida el aviso; la venta nunca se registra.
+- `cobro-qr.spec.ts` (PAY-14): Mercado Pago, Payway y Getnet "conectados" sólo
+  en el navegador; `mp_qr` (pendiente → aprobado), `payway` (rechazado y estado
+  que no responde) y `getnet` (500) simulados. Aprobado → venta con ticket;
+  rechazado y Edge caída → "Probar otro medio" → efectivo; polling sin
+  respuesta → "Dejar en espera" (con `park_pending_charge` respondido). En
+  escritorio y a 390 px. Los casos que registran la venta corren sólo con
+  `E2E_PEDIDOS=1` y BASE_URL local. `guardEdgeFunctions` devuelve el registro
+  de llamadas y acepta `edgeReply.status(…)` / `edgeReply.abort(…)`.
 
 Specs de funciones que todavía pueden no estar desplegadas (balanza y cajón por
 caja, aviso de NubCeo, filtro "Con alertas") se saltean con el motivo cuando la

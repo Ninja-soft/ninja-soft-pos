@@ -1,0 +1,17 @@
+{
+  "_source": "doc oficial Nave (developer-portal-doc-mfe-website-mfe.ranty.io, guía \"Nave Dynamic QR Integration\" V1.1 y sección Nave Point); inferido: campos que leen evaluatePayment / paymentRequestOutcome / parseNotification (supabase/functions/_shared/nave.ts); datos sintéticos, sin datos personales",
+  "description": "Webhook con payment_check_url de un host ajeno (anti-SSRF): se ignora y se consulta la base confiable de Nave.",
+  "kind": "nave.notification",
+  "env": "prod",
+  "channel": "qr",
+  "payload": {
+    "payment_id": "f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5",
+    "payment_check_url": "https://pagos.example.com/integrations/payments/f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5",
+    "external_payment_id": "b4c8e2a6-1f3d-4b5e-9a7c-2e4f6a8b0c1d"
+  },
+  "expect": {
+    "type": "payment",
+    "ref": "f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5",
+    "url": "https://api.ranty.io/integrations/payments/f7e6d5c4-b3a2-4c1d-8e9f-a0b1c2d3e4f5"
+  }
+}

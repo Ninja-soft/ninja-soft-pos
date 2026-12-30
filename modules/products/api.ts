@@ -1,3 +1,6 @@
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
+import { canBuyByPack } from "@/lib/purchases/packs";
 import { createClient } from "@/lib/supabase/client";
 import type { Tables } from "@/types/database";
 import type { Paged } from "@/lib/utils/pagination";
@@ -8,7 +11,7 @@ import {
   type ProductPackage,
   type ProductPackageRow,
 } from "@/lib/products/packages";
-import { sanitizeIlike } from "@/lib/utils/search";
+import { hasSearchWords, sanitizeIlike } from "@/lib/utils/search";
 import {
   diffAltCodes,
   diffSaleUnits,
@@ -102,6 +105,36 @@ function searchOr(s: string, altIds: string[]): string {
   return altIds.length ? `${base},id.in.(${altIds.join(",")})` : base;
 }
 
+// PLT-49: la RPC no existe todavía (base sin la migración).
+function isMissingFn(error: { code?: string } | null): boolean {
+  return error?.code === "PGRST202";
+}
+
+// PLT-49 · H161: el query base del listado. Con búsqueda usa la RPC
+// product_search (sin acentos y con las palabras en cualquier orden, también
+// por marca, etiquetas y códigos alternativos); la RLS sigue decidiendo las
+// filas y PostgREST embebe el rubro, filtra, ordena y pagina encima. Con
+// `altIds` (los códigos alternativos que matchean) es la búsqueda de antes
+// (ilike del texto entero), para una base sin la migración. Devuelve el
+// builder SIN ejecutar (no es async: un await lo correría).
+function productsQuery(s: string, altIds: string[] | null, rpcLimit: number | null, count?: "exact") {
+  const supabase = createClient();
+  const cols = "*, categories(name)";
+  const opts = count ? { count } : undefined;
+  const base = supabase.from("products").select(cols, opts).is("deleted_at", null);
+  // Sin palabras útiles la RPC no filtraría: el listado común, con su límite.
+  if (!s || !hasSearchWords(s)) return base;
+  if (!altIds) {
+    return supabase
+      .rpc("product_search" as never, { p_q: s, p_limit: rpcLimit } as never, opts)
+      .select(cols)
+      .is("deleted_at", null) as unknown as typeof base;
+  }
+  // Matchea también por PLU (código corto de 6 dígitos) para tipearlo en el
+  // POS y por los códigos alternativos (H163).
+  return base.or(searchOr(s, altIds));
+}
+
 // H163: la columna sólo viaja si el form la manda (base sin la migración).
 export function usageColumns(input: { usage?: ProductUsage | null }) {
   return input.usage ? { usage: input.usage } : {};
@@ -189,24 +222,20 @@ export const productsApi = {
     categoryId?: string | null,
     brandId?: string | null,
   ): Promise<Product[]> => {
-    const supabase = createClient();
-    let q = supabase
-      .from("products")
-      .select("*, categories(name)")
-      .is("deleted_at", null)
-      .order("name")
-      .limit(200);
     const s = sanitizeIlike(search);
-    if (s) {
-      // Matchea también por PLU (código corto de 6 dígitos) para tipearlo en el
-      // POS y por los códigos alternativos (H163).
-      q = q.or(searchOr(s, await altCodeProductIds(s)));
-    }
-    if (categoryId) q = q.eq("category_id", categoryId);
-    if (brandId) q = q.eq("brand_id", brandId);
-    const { data, error } = await q;
-    if (error) throw error;
-    return (data ?? []) as unknown as Product[];
+    // PLT-49: con filtros de rubro o marca el límite va por fuera de la RPC
+    // (si no, cortaría antes de filtrar).
+    const rpcLimit = categoryId || brandId ? null : 200;
+    const run = (altIds: string[] | null) => {
+      let q = productsQuery(s, altIds, rpcLimit).order("name").limit(200);
+      if (categoryId) q = q.eq("category_id", categoryId);
+      if (brandId) q = q.eq("brand_id", brandId);
+      return q;
+    };
+    let res = await run(null);
+    if (s && isMissingFn(res.error)) res = await run(await altCodeProductIds(s));
+    if (res.error) throw res.error;
+    return (res.data ?? []) as unknown as Product[];
   },
 
   // Cantidad de productos ACTIVOS del tenant (head count, sin traer filas). Lo usa
@@ -248,30 +277,27 @@ export const productsApi = {
     return (data ?? []) as unknown as Product[];
   },
 
-  // Listado paginado server-side (.range + count exact). Búsqueda server-side por
-  // nombre/SKU/código (ilike, saneada para no romper el filtro). Cargar bajo
+  // Listado paginado server-side (.range + count exact). Búsqueda server-side
+  // con product_search (PLT-49; saneada para no romper el filtro). Cargar bajo
   // demanda: trae solo la página pedida.
   listPaged: async (params: ProductsPageParams): Promise<Paged<Product>> => {
-    const supabase = createClient();
     const { page, pageSize, search, categoryId, brandId, serviceTypeId } = params;
     const start = Math.max(0, (page - 1) * pageSize);
     const end = start + pageSize - 1;
 
-    let q = supabase
-      .from("products")
-      .select("*, categories(name)", { count: "exact" })
-      .is("deleted_at", null)
-      .order("name");
     const s = sanitizeIlike(search);
-    if (s) q = q.or(searchOr(s, await altCodeProductIds(s)));
-    if (categoryId) q = q.eq("category_id", categoryId);
-    if (brandId) q = q.eq("brand_id", brandId);
-    // ADR-122: la columna todavía no está en los tipos generados.
-    if (serviceTypeId) q = (q as unknown as { eq: (c: string, v: string) => typeof q }).eq("service_type_id", serviceTypeId);
-
-    const { data, error, count } = await q.range(start, end);
-    if (error) throw error;
-    return { rows: (data ?? []) as unknown as Product[], total: count ?? 0 };
+    const run = (altIds: string[] | null) => {
+      let q = productsQuery(s, altIds, null, "exact").order("name");
+      if (categoryId) q = q.eq("category_id", categoryId);
+      if (brandId) q = q.eq("brand_id", brandId);
+      // ADR-122: la columna todavía no está en los tipos generados.
+      if (serviceTypeId) q = (q as unknown as { eq: (c: string, v: string) => typeof q }).eq("service_type_id", serviceTypeId);
+      return q.range(start, end);
+    };
+    let res = await run(null);
+    if (s && isMissingFn(res.error)) res = await run(await altCodeProductIds(s));
+    if (res.error) throw res.error;
+    return { rows: (res.data ?? []) as unknown as Product[], total: res.count ?? 0 };
   },
 
   // Busca por código exacto (escaneo) con EL resolver de la base (H163,
@@ -691,7 +717,10 @@ export const pluSettingsApi = {
   get: async (): Promise<PluSettings> => {
     const supabase = createClient();
     // plu_* y plu_prompted aún no están en los tipos generados: select("*") + cast.
-    const { data } = await supabase.from("pos_settings").select("*").maybeSingle();
+    const tenantId = await getCurrentTenantId();
+    const { data } = tenantId
+      ? await tenantScoped(supabase.from("pos_settings").select("*"), tenantId).maybeSingle()
+      : { data: null };
     const row =
       (data as unknown as {
         plu_enabled?: boolean;
@@ -869,22 +898,29 @@ export const saleUnitsApi = {
     return ((data ?? []) as unknown as SaleUnitRow[]).map(saleUnitFromRow);
   },
 
-  /** Todas las activas del negocio (POS: elegir unidad o bulto). Sin la migración, ninguna. */
-  active: async (): Promise<(SaleUnit & { id: string; productId: string })[]> => {
+  /**
+   * Todas las activas del negocio (POS: elegir unidad o bulto; etiquetas: el
+   * precio por bulto). Sin la migración, ninguna. noDiscount = el artículo no
+   * es bonificable (el bulto se cobra N × unitario).
+   */
+  active: async (): Promise<(SaleUnit & { id: string; productId: string; noDiscount: boolean })[]> => {
     const supabase = createClient();
     const { data, error } = await supabase
       .from("product_sale_units" as never)
-      .select("id, product_id, label, units, price, discount_pct, barcode, is_active")
+      .select("id, product_id, label, units, price, discount_pct, barcode, is_active, products(no_discount)")
       .is("deleted_at", null)
       .eq("is_active", true)
       .order("units")
       .limit(2000);
     if (error) return [];
-    return ((data ?? []) as unknown as (SaleUnitRow & { product_id: string })[]).map((r) => ({
-      ...saleUnitFromRow(r),
-      id: r.id,
-      productId: r.product_id,
-    }));
+    return ((data ?? []) as unknown as (SaleUnitRow & { product_id: string; products?: { no_discount?: boolean | null } | null })[]).map(
+      (r) => ({
+        ...saleUnitFromRow(r),
+        id: r.id,
+        productId: r.product_id,
+        noDiscount: r.products?.no_discount === true,
+      }),
+    );
   },
 
   save: async (productId: string, saved: SaleUnit[], edited: SaleUnit[]): Promise<void> => {
@@ -909,6 +945,63 @@ export const saleUnitsApi = {
         .insert(d.insert.map((r) => ({ ...r, product_id: productId })) as never);
       if (error) throw error;
     }
+  },
+  /**
+   * PLT-61: bultos vivos del negocio (activos o no en el POS) para comprar por
+   * bulto en la OC y en la factura. Sin la migración de H163, ninguno.
+   */
+  forPurchases: async (): Promise<{ id: string; productId: string; label: string; units: number }[]> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const { data, error } = await createClient()
+      .from("product_sale_units" as never)
+      .select("id, product_id, label, units, products(unit, has_variants, is_serialized, is_service)")
+      .eq("tenant_id", tenantId)
+      .is("deleted_at", null)
+      .order("units")
+      .limit(5000);
+    if (error) return [];
+    type Row = { id: string; product_id: string; label: string; units: number; products?: Parameters<typeof canBuyByPack>[0] | null };
+    // El pesable, las variantes, las series y los servicios no se compran por bulto.
+    return ((data ?? []) as unknown as Row[])
+      .filter((r) => canBuyByPack(r.products ?? {}))
+      .map((r) => ({ id: r.id, productId: r.product_id, label: r.label, units: Number(r.units) }));
+  },
+};
+
+// ── Precio por bulto en una lista (PLT-61 · H163) ─────────────────────────
+export interface ListPackPrice {
+  id: string;
+  priceListId: string;
+  saleUnitId: string;
+  price: number;
+}
+
+export const listPackPricesApi = {
+  /** Todos los precios por bulto vivos del negocio. Sin la migración, ninguno. */
+  all: async (): Promise<ListPackPrice[]> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const { data, error } = await createClient()
+      .from("price_list_sale_unit_prices" as never)
+      .select("id, price_list_id, sale_unit_id, price")
+      .eq("tenant_id", tenantId)
+      .is("deleted_at", null)
+      .limit(5000);
+    if (error) return [];
+    return ((data ?? []) as unknown as { id: string; price_list_id: string; sale_unit_id: string; price: number }[]).map(
+      (r) => ({ id: r.id, priceListId: r.price_list_id, saleUnitId: r.sale_unit_id, price: Number(r.price) }),
+    );
+  },
+
+  /** Fija el precio del bulto en la lista; null lo quita (vuelve al derivado). */
+  set: async (priceListId: string, saleUnitId: string, price: number | null): Promise<void> => {
+    const { error } = await createClient().rpc("price_list_sale_unit_price_set" as never, {
+      p_list: priceListId,
+      p_sale_unit: saleUnitId,
+      p_price: price,
+    } as never);
+    if (error) throw error;
   },
 };
 

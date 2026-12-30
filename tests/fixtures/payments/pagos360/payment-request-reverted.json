@@ -1,0 +1,26 @@
+{
+  "_source": "inferido: forma de la doc pública de Pagos360 (https://developers.pagos360.com/, recurso payment-request: GET/POST /payment-request) con los campos que lee supabase/functions/_shared/pagos360.ts; datos sintéticos, sin datos personales",
+  "description": "Pago revertido: el intent se cancela, nunca acredita.",
+  "kind": "pagos360.payment_request",
+  "intent": {
+    "id": "3f1c9a7e-5b2d-4e8f-a6c4-9d0b7e2f1a35",
+    "amount": 1500
+  },
+  "payload": {
+    "id": 482913,
+    "type": "debit_request",
+    "state": "reverted",
+    "created_at": "2026-12-29T10:15:00-03:00",
+    "external_reference": "3f1c9a7e-5b2d-4e8f-a6c4-9d0b7e2f1a35",
+    "payer_name": "Consumidor final",
+    "description": "Venta NinjaPos",
+    "first_due_date": "30-12-2026",
+    "first_total": 1500,
+    "checkout_url": "https://checkout.pagos360.com/payment-request/9b8c7d6e-0000-4a1b-8c2d-3e4f5a6b7c8d",
+    "pdf_url": "https://admin.pagos360.com/pdf/payment-request/9b8c7d6e-0000-4a1b-8c2d-3e4f5a6b7c8d"
+  },
+  "expect": {
+    "status": "cancelled",
+    "amountCents": 150000
+  }
+}

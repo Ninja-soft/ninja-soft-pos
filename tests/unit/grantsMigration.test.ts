@@ -77,6 +77,26 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PLT-61 (H163): precio por bulto en una lista; el negocio sólo lee (escribe la RPC).
+  price_list_sale_unit_prices: {
+    migration: "20270207300000_plt61_equivalencia_bulto.sql",
+    sql: "revoke all on table public.price_list_sale_unit_prices from anon, authenticated;\ngrant select on table public.price_list_sale_unit_prices to authenticated;",
+  },
+  // PLT-53 (ADR-254): notas de crédito financieras; el negocio sólo lee (las escribe la RPC).
+  financial_credit_notes: {
+    migration: "20270207270000_plt53_nc_financiera.sql",
+    sql: "revoke all on financial_credit_notes from anon, authenticated;\ngrant select on financial_credit_notes to authenticated;",
+  },
+  // PLT-60 (H171): cobros contra entrega en la parada; el negocio y el repartidor leen, se escribe por RPC.
+  route_stop_collections: {
+    migration: "20270207280000_plt60_cobro_contra_entrega.sql",
+    sql: "revoke all on route_stop_collections from anon, authenticated;\ngrant select on route_stop_collections to authenticated;",
+  },
+  // PAY-21 (ADR-067, adenda 2): devoluciones por la API de Payway; el negocio sólo lee.
+  payway_refunds: {
+    migration: "20270207210000_pay21_devolucion_payway.sql",
+    sql: "revoke all on payway_refunds from anon, authenticated;\ngrant select on payway_refunds to authenticated;",
+  },
   // SEC-64 (ADR-195): intentos de tarjeta de los checkouts propios; sólo service_role.
   card_payment_attempts: {
     migration: "20270130100000_sec64_card_attempts.sql",
@@ -128,6 +148,36 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
   platform_auto_documents: {
     migration: "20270205150000_fis053_platform_auto_invoice.sql",
     sql: "grant select on table public.platform_auto_documents to authenticated;",
+  },
+  // FIS-048 (ADR-250): documentos fiscales de la plataforma; Cobranzas y el dueño (aprobados) leen por RLS, escribe service_role.
+  platform_documents: {
+    migration: "20270207160000_fis048_platform_documents.sql",
+    sql: "grant select on table public.platform_documents to authenticated;",
+  },
+  // PLT-56 (ADR-255): capa de conectores de ecommerce; el negocio lee por RLS, escribe service_role; tokens deny-all.
+  channel_accounts: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_product_links: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_jobs: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "grant select on channel_accounts, channel_product_links, channel_jobs to authenticated;",
+  },
+  channel_tokens: {
+    migration: "20270207290000_plt56_channels_core.sql",
+    sql: "revoke all on channel_tokens from public, anon, authenticated;",
+  },
+  platform_document_lines: {
+    migration: "20270207160000_fis048_platform_documents.sql",
+    sql: "grant select on table public.platform_document_lines to authenticated;",
+  },
+  platform_document_events: {
+    migration: "20270207160000_fis048_platform_documents.sql",
+    sql: "grant select on table public.platform_document_events to authenticated;",
   },
   // OPS-36 (ADR-230): destinatarios y registro de alertas; sólo por RPC / service_role.
   ops_alert_settings: {

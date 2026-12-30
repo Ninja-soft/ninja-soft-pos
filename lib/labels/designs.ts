@@ -23,6 +23,7 @@ export type FieldKey =
   | "price"
   | "prevPrice"
   | "unitPrice"
+  | "packPrice"
   | "plu"
   | "sku"
   | "barcode"
@@ -66,6 +67,7 @@ export const FIELD_LABELS: Record<FieldKey, string> = {
   price: "Precio",
   prevPrice: "Precio anterior",
   unitPrice: "Precio por kg / l",
+  packPrice: "Precio por bulto",
   plu: "PLU",
   sku: "SKU",
   barcode: "Código de barras",
@@ -100,6 +102,7 @@ const ALL_OFF: Record<FieldKey, boolean> = {
   price: false,
   prevPrice: false,
   unitPrice: false,
+  packPrice: false,
   plu: false,
   sku: false,
   barcode: false,

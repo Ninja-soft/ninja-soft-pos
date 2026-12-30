@@ -169,6 +169,11 @@ verify_jwt = true
 [functions.platform_auto_invoice]
 verify_jwt = true
 
+# platform_invoicing (FIS-049, ADR-252): worker fiscal de la plataforma. La
+# llama sólo el cron platform-invoicing con X-Cron-Secret (anon key como Bearer).
+[functions.platform_invoicing]
+verify_jwt = true
+
 # internal_impersonate (H11c, SEC-26): sólo staff interno con su JWT. Valida
 # getUser() + is_internal adentro, pero el gateway también tiene que exigir JWT.
 [functions.internal_impersonate]

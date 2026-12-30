@@ -1,0 +1,23 @@
+{
+  "_source": "inferido: campos que lee MP_PAYMENT_STATUS + amountsMatch (handleMpWebhook) (supabase/functions/_shared/mpWebhookHandlers.ts); datos sintéticos, sin datos personales; forma de GET /v1/payments/{id}",
+  "description": "Pago rechazado (fondos insuficientes).",
+  "kind": "mp.payment",
+  "intent": {
+    "id": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "amount": 12000
+  },
+  "payload": {
+    "id": 91234567,
+    "status": "rejected",
+    "status_detail": "cc_rejected_insufficient_amount",
+    "external_reference": "5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11",
+    "transaction_amount": 12000,
+    "currency_id": "ARS",
+    "payment_type_id": "credit_card",
+    "payment_method_id": "visa",
+    "date_approved": null
+  },
+  "expect": {
+    "status": "rejected"
+  }
+}

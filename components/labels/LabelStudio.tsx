@@ -14,6 +14,8 @@ import { useCategories, useBrands } from "@/modules/products/hooks";
 import { useCurrentStoreId, useStores } from "@/modules/stock/hooks";
 import { useWarehouses } from "@/modules/stock/warehouses";
 import { useApplyDuePrices, useLabelQueue, usePriceProMutations, usePriceResolver } from "@/modules/prices/proHooks";
+import { useActiveSaleUnits, useListPackPrices } from "@/modules/products/hooks";
+import { saleUnitPrice, withListPackPrice } from "@/lib/products/catalogCodes";
 import { useMyTenant } from "@/modules/tenants/hooks";
 import { useTenantTicketBranding } from "@/modules/tickets/hooks";
 import { useMyCapabilities } from "@/modules/permissions/hooks";
@@ -27,7 +29,7 @@ import {
   type LabelTemplate,
 } from "@/modules/labels/hooks";
 import { DEFAULT_DESIGN, designNeedsPro, normalizeDesign, presetByKey, type LabelDesign } from "@/lib/labels/designs";
-import { copiesFor, expandCopies, MAX_LABELS, parseNetContent, toLabelItem, type LabelCatalogRow, type LabelItem, type QtyMode } from "@/lib/labels/items";
+import { copiesFor, expandCopies, MAX_LABELS, parseNetContent, toLabelItem, type LabelCatalogRow, type LabelItem, type LabelPack, type QtyMode } from "@/lib/labels/items";
 import { DEFAULT_MEDIA, labelsPerPage, mediaSummary, normalizeMedia, type MediaConfig } from "@/lib/labels/media";
 import { buildLabelDocument, pageCount } from "@/lib/labels/render";
 import { buildZpl, type ZplDpi } from "@/lib/labels/zpl";
@@ -140,6 +142,23 @@ export function LabelStudio() {
     (r: LabelCatalogRow) => prices.priceFor({ productId: r.product_id, variantId: r.variant_id, basePrice: r.price, termId: "none" }),
     [prices],
   );
+  // PLT-61: precio por bulto (el bulto más chico activo, con el precio de la
+  // lista si tiene uno; si no, el propio o el derivado, como en el POS).
+  const { data: saleUnitsByProduct } = useActiveSaleUnits();
+  const { data: listPackPrices } = useListPackPrices();
+  const discountsOn = useFeature("descuentos") !== false;
+  const packOf = useCallback(
+    (r: LabelCatalogRow): LabelPack | null => {
+      if (r.variant_id || (r.unit ?? "un") === "kg") return null;
+      const u = (saleUnitsByProduct?.get(r.product_id) ?? [])[0];
+      if (!u) return null;
+      const unitPrice = prices.priceFor({ productId: r.product_id, variantId: null, basePrice: r.price, qty: u.units, termId: "none" });
+      const listId = prices.resolve({ productId: r.product_id, variantId: null, basePrice: r.price, qty: u.units, termId: "none" }).listId;
+      const price = saleUnitPrice(withListPackPrice(u, listId, listPackPrices), unitPrice, discountsOn && !u.noDiscount);
+      return { label: u.label, units: u.units, price };
+    },
+    [saleUnitsByProduct, listPackPrices, prices, discountsOn],
+  );
   const { data: queue } = useLabelQueue(storeId);
   const { markPrinted } = usePriceProMutations();
   const queuePrev = useMemo(() => {
@@ -215,9 +234,10 @@ export function LabelStudio() {
         prevPrice: ov?.prevPrice ?? queuePrev.get(key) ?? null,
         qrUrl: effectiveDesign.show.qr && slug && origin ? productPublicUrl(origin, slug, r.product_id) : null,
         date,
+        pack: packOf(r),
       });
     },
-    [overrides, priceOf, queuePrev, effectiveDesign.show.qr, slug, origin, date],
+    [overrides, priceOf, queuePrev, effectiveDesign.show.qr, slug, origin, date, packOf],
   );
   const { items, truncated } = useMemo(
     () => expandCopies(rows.filter((r) => !excluded.has(rowKey(r))).map((r) => ({ item: toItem(r), copies: copiesOf(r) }))),

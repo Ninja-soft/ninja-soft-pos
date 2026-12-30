@@ -317,6 +317,11 @@ export function OrderDetailModal({
                       </td>
                       <td className="px-3 py-2 text-right font-mono tabular-nums">
                         {formatQty(i.qty_ordered)} {i.unit}
+                        {i.sale_unit_label && i.sale_unit_qty != null && (
+                          <div className="text-[11px] text-muted-foreground">
+                            {formatQty(i.sale_unit_qty)} {i.sale_unit_label}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-right font-mono tabular-nums">{formatQty(i.qty_received)}</td>
                       <td
@@ -526,9 +531,14 @@ function OrderPrint({
                   {i.variant_label ? ` (${i.variant_label})` : ""}
                 </td>
                 <td style={{ ...cell, textAlign: "right" }}>
-                  {formatQty(i.qty_ordered)} {i.unit}
+                  {i.sale_unit_label && i.sale_unit_qty != null
+                    ? `${formatQty(i.sale_unit_qty)} ${i.sale_unit_label} (${formatQty(i.qty_ordered)} ${i.unit})`
+                    : `${formatQty(i.qty_ordered)} ${i.unit}`}
                 </td>
-                <td style={{ ...cell, textAlign: "right" }}>{formatMoney(i.unit_cost, o.currency)}</td>
+                <td style={{ ...cell, textAlign: "right" }}>
+                  {formatMoney(i.sale_unit_cost ?? i.unit_cost, o.currency)}
+                  {i.sale_unit_cost != null ? " /bulto" : ""}
+                </td>
                 <td style={{ ...cell, textAlign: "right" }}>
                   {i.discounts.length ? `${formatDiscounts(i.discounts)} %` : ""}
                 </td>

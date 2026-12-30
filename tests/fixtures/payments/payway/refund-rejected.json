@@ -1,0 +1,8 @@
+{
+  "_source": "SDK oficial payway-ar/sdk-node-ventaonline (lib/services/refunds.js: POST {v2}/payments/{id}/refunds) y decidir/sdk-java-v2 (RefundPaymentResponse: id, amount en centavos, status, status_details); inferido: parseRefund (supabase/functions/_shared/payway.ts); datos sintéticos, sin datos personales; NO grabado de sandbox",
+  "description": "Payway rechazó la devolución (402, status rejected): firme, se puede pasar a efectivo o vale.",
+  "kind": "payway.refund_response",
+  "httpStatus": 402,
+  "payload": { "id": 4455664, "amount": 300000, "sub_payments": [], "status": "rejected", "status_details": { "error": { "type": "refund_rejected", "reason": { "id": -1, "description": "rechazada" } } } },
+  "expect": { "refund": "failed", "code": "payway_rejected", "ref": "4455664", "amountCents": 300000 }
+}

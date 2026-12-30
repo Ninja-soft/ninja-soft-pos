@@ -1,0 +1,8 @@
+{
+  "_source": "SDK oficial payway-ar/sdk-node-ventaonline (lib/services/refunds.js: POST {v2}/payments/{id}/refunds) y decidir/sdk-java-v2 (RefundPaymentResponse: id, amount en centavos, status, status_details); inferido: parseRefund (supabase/functions/_shared/payway.ts); datos sintéticos, sin datos personales; NO grabado de sandbox",
+  "description": "El pago no está en estado de devolverse (p. ej. ya devuelto): se revisa, sin efectivo ni vale.",
+  "kind": "payway.refund_response",
+  "httpStatus": 400,
+  "payload": { "error_type": "invalid_status_error", "validation_errors": { "status": "refunded" } },
+  "expect": { "refund": "failed", "code": "needs_review:invalid_status", "ref": null, "amountCents": 300000 }
+}

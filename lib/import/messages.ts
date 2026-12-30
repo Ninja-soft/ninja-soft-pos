@@ -16,6 +16,7 @@ const FEATURE_LABELS: Record<string, string> = {
   depositos: "los depósitos internos",
   ajustes_stock: "los ajustes de stock",
   aprobacion_ajustes: "la aprobación de ajustes",
+  compras: "las compras y proveedores",
 };
 
 const CODES: Record<string, string> = {
@@ -58,6 +59,9 @@ const CODES: Record<string, string> = {
   forbidden_capability: "No tenés permiso para ajustar stock.",
   forbidden_read_only: "Tu usuario es de solo lectura.",
   variant_not_allowed: "Ese producto no tiene variantes: usá el SKU del producto.",
+  import_cuit_invalid: "La CUIT no es válida: tiene que tener 11 dígitos y el dígito verificador correcto.",
+  import_terms_invalid: "El plazo de pago tiene que ser un número entero de días entre 0 y 365.",
+  import_supplier_ambiguous: "Hay más de un proveedor sin CUIT con esa razón social: poné la CUIT para saber cuál actualizar.",
 };
 
 const CONSTRAINTS: Array<[RegExp, string]> = [
@@ -71,6 +75,9 @@ const CONSTRAINTS: Array<[RegExp, string]> = [
   [/return_reasons_stock_destination_check/, "El destino del stock no es válido."],
   [/warehouses_store_name_key/, "Ya hay un depósito con ese nombre en la sucursal."],
   [/warehouses_tenant_code_key/, "Ese código de depósito ya existe."],
+  [/suppliers_tenant_cuit_key/, "Ya hay un proveedor con esa CUIT."],
+  [/suppliers_iva_condition_check/, "La condición frente al IVA no es válida."],
+  [/suppliers_cuit_check/, "La CUIT no es válida."],
 ];
 
 const NOTES: Record<string, string> = {

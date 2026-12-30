@@ -395,6 +395,7 @@ const SEALED_READS: Array<[string, RegExp]> = [
     /\.from\(\s*["']nubceo_credentials["']\s*\)\s*\.select\(\s*["'][^"']*api_secret/,
   ],
   ["ml_tokens", /\.rpc\(\s*["']ml_token_(get|lock)["']/],
+  ["channel_tokens", /\brpc\(\s*["']channel_token_get["']/],
   [
     "delivery_channel_webhook_context",
     /\.rpc\(\s*["']delivery_channel_webhook_context["']/,

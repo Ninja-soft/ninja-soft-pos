@@ -2120,6 +2120,11 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
           amount: electronic.amount,
           onApproved: onElectronicApproved,
           onClose: () => setElectronic(null),
+          onTryOther: () => {
+            setElectronic(null);
+            setActiveId(null);
+            setView("tenders");
+          },
           park:
             park && electronic.tender.flow === "qr"
               ? {

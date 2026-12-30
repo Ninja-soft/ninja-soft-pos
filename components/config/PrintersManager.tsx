@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/Toast";
 import { SettingsCard } from "@/components/settings/Settings";
 import { BranchDot } from "@/components/branches/BranchSwitcher";
 import { cn } from "@/lib/utils/cn";
+import { EscposProfileFields } from "@/components/config/EscposProfileFields";
 import {
   PRINTER_CONNECTION_LABEL,
   PRINTER_KIND_LABEL,
@@ -278,7 +279,7 @@ export function PrintersManager({ storeFilter }: { storeFilter?: string | null }
               label="Dirección o nota de conexión (opcional)"
               value={draft.address}
               onChange={(e) => setDraft({ ...draft, address: e.target.value })}
-              placeholder="192.168.0.50 o USB de la PC de caja"
+              placeholder="192.168.0.50:9100 (red) o COM3 (USB / serie)"
             />
             <Input label="Notas" value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} />
             <label className="flex items-center gap-2 text-sm">
@@ -287,7 +288,8 @@ export function PrintersManager({ storeFilter }: { storeFilter?: string | null }
             </label>
             <Callout tone="neutral">
               Hoy la impresión sale por el diálogo del navegador: elegí esta impresora como predeterminada en el equipo de
-              la caja. El tipo define el papel y el formato de cada documento.
+              la caja. El tipo define el papel y el formato de cada documento. Con el puente local o Web Serial, una
+              impresora de red (IP:9100) o USB (COM3) imprime directo desde la cola: probala en Diagnóstico de hardware.
             </Callout>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setDraft(null)}>
@@ -506,6 +508,7 @@ export function ScopedPrintProfiles({ scope }: { scope: Exclude<ScopeSel, { scop
                 </label>
               </div>
             </div>
+            <EscposProfileFields profile={p} label={PRINT_DOC_META[doc].label} onPatch={patch} />
             <p className={cn("text-xs", out.degraded ? "text-warning" : "text-muted-foreground")}>
               {out.printer ? `Sale por ${out.printer.name}` : "Sale por la impresora del equipo"}
               {out.reason === "fallback" ? " (respaldo)" : out.reason.startsWith("auto") ? " (automática)" : ""}

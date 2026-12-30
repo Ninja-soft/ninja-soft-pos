@@ -16,7 +16,7 @@ import { encodeQr, qrSvgPath } from "@/lib/qr/qrcode";
 import { escapeXml } from "@/lib/barcode/code128";
 import { codeHtml, resolveCode } from "./barcodeSvg";
 import { FONT_OPTIONS, inkOn, type LabelDesign } from "./designs";
-import { formatPrice, formatPriceParts, type LabelItem } from "./items";
+import { fillLabelText, formatPrice, formatPriceParts, packPriceText, type LabelItem } from "./items";
 import { cellPositions, paginateLabels, round2, type MediaConfig } from "./media";
 
 export interface RenderContext {
@@ -186,6 +186,14 @@ export function renderLabel(item: LabelItem, d: LabelDesign, w: number, h: numbe
       h: (k) => lines(m.smallFs * k, 1),
     });
   }
+  // PLT-61: precio por bulto ("Caja x 12 u $ 1.100").
+  if (show.packPrice && item.pack && d.layout !== "solo_codigo") {
+    const txt = packPriceText(item.pack, d.decimals);
+    blocks.push({
+      html: (k) => `<div class="up pk" style="font-size:${mm(m.smallFs * 1.1 * k)};font-weight:700">${esc(txt)}</div>`,
+      h: (k) => lines(m.smallFs * 1.1 * k, 1),
+    });
+  }
   const chips: string[] = [];
   if (show.plu && item.plu) chips.push(`<span class="plu">PLU ${esc(item.plu)}</span>`);
   if (show.sku && item.sku && item.sku !== code?.value) chips.push(`<span class="sku">SKU ${esc(item.sku)}</span>`);
@@ -205,9 +213,10 @@ export function renderLabel(item: LabelItem, d: LabelDesign, w: number, h: numbe
       h: (k) => ch * k,
     });
   }
-  if (d.footer) {
+  const footer = d.footer ? fillLabelText(d.footer, item, d.decimals) : "";
+  if (footer) {
     blocks.push({
-      html: (k) => `<div class="ft" style="font-size:${mm(m.smallFs * 0.85 * k)}">${esc(d.footer)}</div>`,
+      html: (k) => `<div class="ft" style="font-size:${mm(m.smallFs * 0.85 * k)}">${esc(footer)}</div>`,
       h: (k) => lines(m.smallFs * 0.85 * k, 1),
     });
   }

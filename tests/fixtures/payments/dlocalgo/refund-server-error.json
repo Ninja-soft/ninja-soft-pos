@@ -1,0 +1,15 @@
+{
+  "_source": "doc oficial dLocal Go (https://docs.dlocalgo.com/integration-api/welcome-to-dlocal-go-api/payments/create-a-refund); inferido: classifyRefundResponse (supabase/functions/_shared/dlocalgo.ts); datos sintéticos, sin datos personales",
+  "description": "POST /v1/refunds 503: dudoso, se puede reintentar.",
+  "kind": "dlocalgo.refund_response",
+  "httpStatus": 503,
+  "payload": {
+    "code": "5000",
+    "message": "Internal error"
+  },
+  "expect": {
+    "refund": "failed",
+    "code": "retry_503",
+    "ref": null
+  }
+}

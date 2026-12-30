@@ -27,6 +27,7 @@ import { SubscriptionCard } from "@/components/dashboard-team/SubscriptionCard";
 import { AccountStatementCard } from "@/components/dashboard-team/AccountStatementCard";
 import { MoraCard } from "@/components/dashboard-team/MoraCard";
 import { HowToPayCard } from "@/components/dashboard-team/HowToPayCard";
+import { PlatformInvoicesCard } from "@/components/dashboard-team/PlatformInvoicesCard";
 import {
   MiniStat,
   QuickActions,
@@ -525,6 +526,13 @@ export default async function DashboardTeamPage() {
       {canManage && (
         <div id="estado-de-cuenta" className="mt-10 scroll-mt-24">
           <AccountStatementCard />
+        </div>
+      )}
+
+      {/* ── Mi suscripción > Facturas (FIS-050): comprobantes de NinjaSoft con CAE y PDF ── */}
+      {canManage && (
+        <div id="facturas" className="mt-10 scroll-mt-24">
+          <PlatformInvoicesCard />
         </div>
       )}
 

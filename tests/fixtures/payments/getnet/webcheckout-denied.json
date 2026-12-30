@@ -1,0 +1,31 @@
+{
+  "_source": "OpenAPI Web Checkout API v1.6.0 (docs.globalgetnet.com), GET /payment-intent/{id}; inferido: campos que lee decidePaymentIntent (supabase/functions/_shared/getnet.ts); datos sintéticos, sin datos personales",
+  "description": "Web Checkout denegado.",
+  "kind": "getnet.payment_intent",
+  "intent": {
+    "id": "3f2e1d0c-9b8a-4c7d-8e6f-5a4b3c2d1e0f",
+    "amount": 12500
+  },
+  "payload": {
+    "payment_intent_id": "pi_8Hc3Lm0Q",
+    "status": "denied",
+    "payment": {
+      "amount": 1250000,
+      "currency": "ARS"
+    },
+    "records": [
+      {
+        "payment": {
+          "amount": 1250000,
+          "result": {
+            "status": "DECLINED",
+            "payment_id": "pay_55e1"
+          }
+        }
+      }
+    ]
+  },
+  "expect": {
+    "status": "rejected"
+  }
+}

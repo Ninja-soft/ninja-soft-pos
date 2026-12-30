@@ -1,7 +1,9 @@
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { createClient } from "@/lib/supabase/client";
 import type { Tables } from "@/types/database";
 import type { Paged } from "@/lib/utils/pagination";
-import { sanitizeIlike } from "@/lib/utils/search";
+import { hasSearchWords, sanitizeIlike } from "@/lib/utils/search";
 import type { CustomerOutput, CustomerRequired } from "./schemas";
 import { useBranchStore } from "@/modules/branches/store";
 
@@ -155,6 +157,28 @@ export const customerGroupsApi = {
   },
 };
 
+// PLT-49: la RPC no existe todavía (base sin la migración).
+function isMissingFn(error: { code?: string } | null): boolean {
+  return error?.code === "PGRST202";
+}
+
+// PLT-49 · H161: con búsqueda, la RPC customer_search (sin acentos y con las
+// palabras en cualquier orden, por nombre, documento y teléfono; la RLS decide
+// las filas). `legacyOr` = el filtro ilike de antes, para una base sin la
+// migración. Devuelve el builder SIN ejecutar.
+function customersQuery(s: string, legacyOr: string | null, rpcLimit: number | null, count?: "exact") {
+  const supabase = createClient();
+  const opts = count ? { count } : undefined;
+  const base = supabase.from("customers").select("*", opts).is("deleted_at", null);
+  // Sin palabras útiles la RPC no filtraría: el listado común, con su límite.
+  if (!s || !hasSearchWords(s)) return base;
+  if (legacyOr) return base.or(legacyOr);
+  return supabase
+    .rpc("customer_search" as never, { p_q: s, p_limit: rpcLimit } as never, opts)
+    .select("*")
+    .is("deleted_at", null) as unknown as typeof base;
+}
+
 export const customersApi = {
   // Config del tenant: qué campos del cliente son obligatorios (H31) + si el
   // documento (tipo + número) es obligatorio (require_customer_doc, default true).
@@ -165,10 +189,10 @@ export const customersApi = {
     const supabase = createClient();
     // require_customer_doc aún no está en los tipos generados (no se regeneran):
     // leemos con select("*") y casteamos vía unknown.
-    const { data } = await supabase
-      .from("pos_settings")
-      .select("*")
-      .maybeSingle();
+    const tenantId = await getCurrentTenantId();
+    const { data } = tenantId
+      ? await tenantScoped(supabase.from("pos_settings").select("*"), tenantId).maybeSingle()
+      : { data: null };
     const row = (data as unknown as {
       customer_required?: CustomerRequired;
       require_customer_doc?: boolean;
@@ -394,18 +418,15 @@ export const customersApi = {
   },
 
   list: async (search?: string): Promise<Customer[]> => {
-    const supabase = createClient();
-    let q = supabase
-      .from("customers")
-      .select("*")
-      .is("deleted_at", null)
-      .order("name")
-      .limit(200);
     const s = sanitizeIlike(search);
-    if (s) q = q.or(`name.ilike.%${s}%,document_number.ilike.%${s}%`);
-    const { data, error } = await q;
-    if (error) throw error;
-    return (data ?? []) as Customer[];
+    const run = (legacy: boolean) =>
+      customersQuery(s, legacy ? `name.ilike.%${s}%,document_number.ilike.%${s}%` : null, 200)
+        .order("name")
+        .limit(200);
+    let res = await run(false);
+    if (s && isMissingFn(res.error)) res = await run(true);
+    if (res.error) throw res.error;
+    return (res.data ?? []) as Customer[];
   },
 
   // Selector de cliente del POS — BAJO CONSUMO DE DATOS.
@@ -429,15 +450,14 @@ export const customersApi = {
       return (data ?? []) as Customer[];
     }
     // Búsqueda server-side por nombre / documento / teléfono, limitada.
-    const { data, error } = await supabase
-      .from("customers")
-      .select("*")
-      .is("deleted_at", null)
-      .or(`name.ilike.%${s}%,document_number.ilike.%${s}%,phone.ilike.%${s}%`)
-      .order("name")
-      .limit(20);
-    if (error) throw error;
-    return (data ?? []) as Customer[];
+    const run = (legacy: boolean) =>
+      customersQuery(s, legacy ? `name.ilike.%${s}%,document_number.ilike.%${s}%,phone.ilike.%${s}%` : null, 20)
+        .order("name")
+        .limit(20);
+    let res = await run(false);
+    if (isMissingFn(res.error)) res = await run(true);
+    if (res.error) throw res.error;
+    return (res.data ?? []) as Customer[];
   },
 
   // Listado paginado server-side (.range + count exact). Búsqueda server-side por
@@ -447,22 +467,19 @@ export const customersApi = {
     pageSize: number;
     search?: string;
   }): Promise<Paged<Customer>> => {
-    const supabase = createClient();
     const { page, pageSize, search } = params;
     const start = Math.max(0, (page - 1) * pageSize);
     const end = start + pageSize - 1;
 
-    let q = supabase
-      .from("customers")
-      .select("*", { count: "exact" })
-      .is("deleted_at", null)
-      .order("name");
     const s = sanitizeIlike(search);
-    if (s) q = q.or(`name.ilike.%${s}%,document_number.ilike.%${s}%`);
-
-    const { data, error, count } = await q.range(start, end);
-    if (error) throw error;
-    return { rows: (data ?? []) as Customer[], total: count ?? 0 };
+    const run = (legacy: boolean) =>
+      customersQuery(s, legacy ? `name.ilike.%${s}%,document_number.ilike.%${s}%` : null, null, "exact")
+        .order("name")
+        .range(start, end);
+    let res = await run(false);
+    if (s && isMissingFn(res.error)) res = await run(true);
+    if (res.error) throw res.error;
+    return { rows: (res.data ?? []) as Customer[], total: res.count ?? 0 };
   },
 
   create: async (input: CustomerOutput): Promise<void> => {

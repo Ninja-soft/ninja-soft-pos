@@ -1,0 +1,21 @@
+{
+  "_source": "inferido: campos que lee parseOrderNotification / handleMpWebhook (supabase/functions/_shared/mpOrders.ts, mpWebhookHandlers.ts); datos sintéticos, sin datos personales; aviso de Checkout Pro",
+  "description": "Aviso topic payment (payment.updated) con data.id en la query y en el cuerpo.",
+  "kind": "mp.notification",
+  "query": "intent=5b0e7c2a-3f41-4c8e-9a52-1d6f0b7e8a11&data.id=91234567&type=payment",
+  "payload": {
+    "action": "payment.updated",
+    "api_version": "v1",
+    "data": {
+      "id": "91234567"
+    },
+    "date_created": "2026-11-17T13:00:00Z",
+    "live_mode": true,
+    "type": "payment",
+    "user_id": 4242
+  },
+  "expect": {
+    "type": "payment",
+    "ref": "91234567"
+  }
+}

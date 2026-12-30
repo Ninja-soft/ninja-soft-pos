@@ -2385,6 +2385,39 @@ Lucas pidió (2026-10-12) dos cosas: **H21h**, devolver la plata por Mercado Pag
 
 **Fuentes:** [MP, crear reembolso](https://www.mercadopago.com.ar/developers/es/reference/online-payments/checkout-api-payments/create-refund/post) · [MP, reembolsos y cancelaciones](https://www.mercadopago.com.ar/developers/es/docs/checkout-api-payments/payment-management/cancellations-and-refunds) · [MP, idempotencia](https://www.mercadopago.com.ar/developers/es/docs/checkout-api-payments/integration-configuration/idempotency).
 
+### Adenda 2026-12-29 (PAY-20): reintegro por el medio original con Talo, Ualá Bis y dLocal Go
+
+**Estado:** propuesta (rama `feat/pay20-reintegro-medio-original`, migración `20270207170000_pay20_reintegro_medio_original` sin aplicar; Edges `talo`, `ualabis` y `dlocalgo` sin desplegar).
+
+- **Mismo flujo de dos tiempos que Mercado Pago.** `return_sale_v2` suma `p_refund_provider text default null` (null = Mercado Pago, la llamada de 9 argumentos sigue igual; se dropea la firma vieja para no dejar una sobrecarga ambigua). Con `talo`, `ualabis` o `dlocalgo` la pata queda en `mp_refunds` (`provider_key` del medio) en `pending`, con `_provider_refundable` (mismas columnas que `_mp_refundable`) y `provider_refund_options(venta)` para el wizard. `mp_refund_options` no cambia: el front de `main` no ve esos cobros.
+- **La pata la pide la Edge del medio**, no una Edge nueva: `action: "refund"` con `return_refund_id` reusa su cliente, su tabla (`talo_refunds` con `kind = 'return'`, `ualabis_refunds`, `dlocalgo_refunds`) y su clasificación de la respuesta; `_shared/returnRefundLeg.ts` sólo orquesta `_mp_refund_claim(p_provider)` → pedido → `_mp_refund_finish`. Sin `p_provider` el claim sólo toma filas de Mercado Pago (la Edge `mp_refund` no puede devolver un cobro de otro medio). Con la venta vigente: la devolución de mercadería ya la cubre (las devoluciones sueltas de Cobros QR siguen exigiendo la venta anulada).
+- **Qué devuelve cada medio:** Talo, el total o una parte (`planReturnRefund`, tope contra el pago re-consultado); Ualá Bis y dLocal Go, sólo el cobro completo: una devolución parcial no los ofrece y el wizard explica por qué (`provider_refund_full_only` en el servidor). Sin plazo propio conocido (`windowDays: null`): el medio decide al pedirla.
+- **Gating (decisión por defecto de la tarjeta):** `reintegro_mp` + la feature del medio (`tenant_has_feature_for`), sin feature nueva ni ajuste del dueño (el `mp_refunds_enabled` es de Mercado Pago). PIN: `reintegro_mp` para todos los medios hasta que haya una decisión.
+- **Respaldo:** `mp_refund_fallback` igual, con el nombre del medio en la caja y el vale y `refund_method` de cualquier medio. `sale_returns.refund_method` acepta `talo`, `ualabis` y `dlocalgo`; `acc_sync_sale_return` los asienta en la cuenta de cobro del medio (`*:<medio>`). `payment_disputes` (ADR-064) sigue siendo sólo de Mercado Pago.
+- **No devolver dos veces (revisión de PR #716).** Talo, Ualá Bis y dLocal Go no aceptan clave de idempotencia, así que:
+  - lo reintegrable de Talo resta, además de las patas vivas, toda fila viva o hecha de `talo_refunds` de cualquier tipo (Cobros QR, diferencia), sin contar dos veces la fila de una pata viva (`return_refund_id`, columna nueva en las tres tablas del medio);
+  - el claim valida el cobro (`p_intent`) antes de tocar la pata (`intent_mismatch`, 409, sin `_mp_refund_finish`); una pata de otro medio trabada en `processing` pasa a `error` (`stale_processing`) en vez de volver a mandarse;
+  - antes de pedir, la Edge mira las filas del medio de esa pata (`priorAttempt`): hecha o aceptada → se toma ese estado sin pedir; en curso o con respuesta dudosa → `needs_review:prior_attempt`, sin pedir;
+  - si después de la respuesta del medio falla la escritura de su tabla o de `audit_logs`, la pata queda en `error` con `needs_review:*` y la referencia del medio, y la Edge lo devuelve;
+  - `mp_refund_fallback` no paga en efectivo o vale una pata de estos medios si hay una fila del medio viva o hecha enlazada, si el medio dijo que el tope se superó, o si quedó para revisar (`refund_needs_review`). El panel no ofrece el respaldo en esos casos (`refundFallbackAllowed`).
+- **Descartado:** una Edge `provider_refund` única (duplicaba credenciales y clientes de cada medio); ofrecer el reintegro parcial de Ualá Bis o dLocal Go devolviendo el total y cobrando la diferencia (mueve plata de más sin que nadie lo pida).
+- **Pendiente:** Payway (sin API de devolución integrada); que el webhook de Ualá Bis / dLocal Go y la re-consulta de Talo pasen la pata de `in_process` a `approved`; textos del historial del cliente 360 que dicen "Mercado Pago" para toda pata.
+
+### Adenda 2 2026-12-29 (PAY-21): devolución por API en Payway
+
+**Estado:** propuesta (rama `feat/pay21-devolucion-payway`, migración `20270207210000_pay21_devolucion_payway` sin aplicar; Edge `payway` sin desplegar).
+
+- **Mismo patrón que PAY-20.** Payway entra al registro (`partial: true`, Edge `payway`) y la pata la pide la Edge `payway` con `action: "refund"` + `return_refund_id`: `runReturnLeg` (`_mp_refund_claim('payway', intent)` → ejecutar → `_mp_refund_finish`). `_mp_refund_claim` / `_mp_refund_finish` no cambian. Gating: `reintegro_mp` + `tenant_has_feature_for(tenant, 'payway')` en `return_sale_v2` y en la Edge; PIN `reintegro_mp`.
+- **API (decidido por agente, revisar):** `POST {v2}/payments/{id}/refunds` con la apikey privada y cuerpo `{ amount: <centavos>, sub_payments: [] }`, tomado de los SDK oficiales `payway-ar/sdk-node-ventaonline` (`refund` / `partialRefund`) y `decidir/sdk-java-v2` (`RefundPayment`, `RefundPaymentResponse { id, amount, status }`; 402 = rechazo; 400 con `validation_errors.status` = el pago no está en estado de devolverse). El monto va siempre explícito: sin `amount` Payway anula el total. **No verificado contra el sandbox** (no hay pago de prueba con credenciales desde el repo): los fixtures `tests/fixtures/payments/payway/refund-*.json` son sintéticos con la forma del SDK. Todo el dialecto vive en `_shared/payway.ts` (`buildRefund`, `parseRefund`, `checkRefundTarget`).
+- **Antes de pedir:** se re-consulta el pago (`GET /payments/{id}`): tiene que tener el `site_transaction_id` del intent, estar `approved` / `accredited` y cubrir el monto. Ya devuelto o anulado → `already_refunded`; otro estado → `needs_review:payment_status_*`; sin red → `retry_*`. En ninguno de esos casos sale el POST.
+- **No devolver dos veces.** Payway no documenta clave de idempotencia (la tarjeta pedía `Idempotency` por id de devolución local; no se manda un header que la API no promete). La idempotencia es local: `payway_refunds` con una devolución en curso por cobro (`payway_refunds_live_uniq`) y una viva o hecha por pata (`payway_refunds_leg_uniq`), `priorAttempt` antes de pedir, `stale_processing` en el claim y toda escritura (fila y `audit_logs`) chequeada (`needs_review:*_write_*` si falla tras la respuesta). Lo reintegrable resta las patas vivas y las filas vivas o hechas de `payway_refunds` no enlazadas a una pata viva. Respuesta dudosa (5xx, `api_error`, red, cuerpo ilegible, otro monto aprobado, estado desconocido, 400 de estado del pago) → la pata queda en `error`, sin efectivo ni vale; `exceed_amount` y `already_refunded` tampoco lo habilitan. Sólo un rechazo firme (`payway_rejected`, `invalid_request`, `not_connected`, `payment_not_found`) deja pasar a efectivo o vale.
+- **Ambiente:** la devolución va al ambiente configurado hoy (`tenant_payment_methods.sandbox`), igual que `status`; el intent de Payway no guarda en qué ambiente se cobró. Si el dueño cambia de ambiente, el GET previo da 404 (`payment_not_found`) y no se pide nada.
+- **Descartado:** devolución total sin monto (anulación): un reintento por el total podría pasar lo cobrado si hubo parciales; mandar un header de idempotencia no documentado (daría una falsa garantía).
+- **Revisión independiente:** se sumó un tope local antes del POST (lo que salió o pudo salir del cobro en `payway_refunds` + la pata ≤ lo cobrado; si no, `exceed_amount` sin respaldo), `invalid_status_error` de cualquier forma pasa a revisar, y la fila que no se pudo cerrar (0 filas actualizadas) cuenta como escritura fallida.
+- **Conocido:** una devolución que Payway deja en revisión (`review` → fila `initiated`, pata `in_process`) no se re-consulta todavía: queda viva (bloquea otra devolución del mismo cobro por el índice) y sin respaldo. Se resuelve a mano en el portal de Payway hasta que exista la re-consulta.
+- **Pendiente:** confirmar contra el sandbox de Decidir con un pago de prueba que la devolución parcial responde `approved` (y la forma real del 400 de estado); que la pata `in_process` (Payway en revisión) pase a `approved` con una re-consulta.
+
+
 ---
 
 ---
@@ -6904,6 +6937,17 @@ Pasos:
 
 `tests/unit/mpWebhooks.test.ts` (los casos `DIFIERE DE LA TARJETA` de firma pasan a: report procesa y registra; enforce 401 sin leer MP ni escribir — inválida, sin ts, sin header, vencida —; enforce con firma válida en ms y s acredita; enforce sin secreto — token manual o app sin `webhook_secret` — procesa y registra; off procesa sin nota; modo ilegible / desconocido → report; cache de 60 s; aviso de contracargo en enforce → 401 sin procesar; lecturas del modo y del secreto colgadas → report / error al tope de 2 s sin cachear; error al leer el secreto → 503 en enforce y nota en report; enforce con token OAuth vencido y firma inválida → 401 sin refresh ni escrituras; lo mismo para orders) y `tests/unit/webhookLog.test.ts` (`wh.note` no cambia el estado).
 
+### Seguimiento PAY-09 (2026-12-29, decidido por agente, revisar)
+
+La tarjeta PAY-09 ("firma `x-signature` opcional en webhooks de cobro de MP") pedía lo que este ADR ya implementa; su contexto ("`mp_webhook` y `mp_orders_webhook` no validan la firma") es anterior a SEC-60. Se mantiene el diseño de este ADR y no se duplica código:
+
+- **Secreto:** `platform_secrets.mercadopago.webhook_secret` (la tarjeta lo llamaba `MP_TENANT_WEBHOOK_SECRET`; es la misma clave de la app de plataforma). No se crea otro nombre.
+- **Decisión pura:** `decideMpSignature` (la tarjeta pedía `shouldProcess({secret, sigOk})`); cubre secreto ausente, firma OK y cada motivo de falla por modo.
+- **Sin secreto:** nota `signature_missing_secret` (la tarjeta decía `signature_skipped`). Se procesa como siempre.
+- **Interruptor de exigencia:** `system_settings.mp_webhook_signature_mode = 'enforce'`, **apagado** (valor inicial `report`). La tarjeta proponía responder 200 + `wh.fail` ante una firma mala; se queda el **401** de este ADR (MP reintenta y no se pierde un aviso legítimo si la clave se rotó). Pasar a `enforce` sigue siendo la decisión humana del plan de despliegue de arriba.
+
+Lo nuevo de PAY-09 son tests de contrato: 9 fixtures `tests/fixtures/payments/mp/notification-signature-*.json` (la firma se calcula en el test con una clave de prueba; nunca vive en el fixture) que pasan por `buildMpManifest` / `signMpWebhook` / `decideMpSignature` en `tests/unit/paymentContracts.test.ts`: manifest exacto de la doc (`id:<data.id>;request-id:<x-request-id>;ts:<ts>;`, `data.id` alfanumérico en minúsculas) contra un HMAC de `node:crypto`; válida en s y en ms; clave ajena, `x-request-id` ajeno y `data.id` ajeno → `signature_invalid`; sin header → `signature_missing`; sin `ts` → `signature_no_ts`; `ts` viejo o futuro fuera de la ventana de 10 min → `signature_expired`; `report` anota y sigue, `enforce` corta sólo si la firma no valida, `off` no mira; sin secreto nunca corta; modo sin fila o ilegible → `report`.
+
 ## ADR-190: PIN de devoluciones acumulado por venta y token de supervisor sin carrera (SEC-61)
 
 **Fecha:** 2026-11-17 · **Estado:** aceptada (decidido por agente, revisar; reversible) · migración `20270126100000_sec61_supervisor_token` · **Hito:** F1.5 / SEC
@@ -9101,3 +9145,204 @@ La comparación de planes prometía `backup` (Enterprise) y `soporte_prioritario
 `select cron.unschedule('tenant-backup');` (la tabla, el bucket y las RPC pueden quedar). Para volver a marketing: restaurar las entradas en `featureGatingExceptions.ts` y el copy.
 ---
 
+
+## ADR-250: Documentos fiscales de la plataforma: modelo, RLS y RPC del worker (FIS-048)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207160000_fis048_platform_documents.sql` · **Base:** spec `docs/40-cobranza-saas.md` §6.4, §6.6, §7 y §16; ADR-072 (claim con lease y un comprobante en vuelo por serie), ADR-110/115 (`platform_issuer_profile`, letra), ADR-128 (`platform_fiscal_pending`), ADR-245 (FIS-053), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+H130 necesita el modelo fiscal de la plataforma antes del worker (FIS-049). `platform_issuer_profile` existe (homologación activa, producción inactiva, sin CUIT ni punto de venta). No existían `platform_documents`, sus líneas ni sus eventos; `platform_fiscal_pending` (ADR-128) acumula ND / NC `pending_h130`, y FIS-053 dejó `platform_auto_documents.document_id` sin FK esperando esta tabla.
+
+### Decisión
+
+1. **Modelo.** `platform_documents` (factura, NC, ND; letra A/B/C, `cbte_tipo`, PV, número, ambiente, concepto 2 con fechas de servicio y vencimiento, snapshot `receptor` / `issuer`, importes con IVA incluido, `charge_id`, `ledger_movement_ids`, `fiscal_pending_id`, `assoc_document_id`, CAE, intentos, `pdf_path`, `email_status`, `idempotency_key` única). Estados del spec: `draft | scheduled | pending | sending | approved | rejected | requires_action | cancelled`. `platform_document_lines` (copia congelada de las líneas del cargo) y `platform_document_events` (cada intento, sin Token ni Sign: se tachan en la RPC) son append-only. Nada se borra (`platform_mora_no_delete`).
+2. **Serie propia (§16.5).** Índice único del número por `(environment, pto_vta, cbte_tipo, cbte_nro)` y **un comprobante en vuelo por serie** como índice único parcial (`status = 'sending'`), además del chequeo del claim. El PV vive en `platform_issuer_profile.pto_vta`, lo carga sólo super_admin con `internal_set_platform_issuer_pos` (motivo y `audit_logs`), que rechaza un PV que use un negocio con la misma CUIT y el cambio con un comprobante en vuelo.
+3. **Guardas en el servidor (trigger, valen para `service_role`).** NC / ND con asociado del mismo negocio, que no sea una NC, y con la misma letra (§16.3); **tope Σ NC ≤ total + Σ ND vivas del asociado** (bloqueo del asociado con `for update` para serializar NC concurrentes; se mide al crear, al cambiar importe o asociado y al volver de un rechazo, no en cada cambio de estado para no trabar el claim); un aprobado no cambia sus datos fiscales (sólo PDF y email).
+4. **RLS.** Staff de **Cobranzas** (`platform_staff_billing_role()` en `cobranzas | admin | super_admin`, que ya exige `internal_scope()`) lee las tres tablas; soporte sin el permiso no. El dueño o la encargada (`is_tenant_manager`, igual que `platform_charges`) leen sólo los **aprobados** de su negocio y sus líneas; los eventos, nunca. Escritura: sólo `service_role` y las RPC definer. Sin `is_internal()`.
+5. **Encolado.** `platform_doc_enqueue_for_charge(charge, scheduled_for)` idempotente por `inv:{charge_id}` (5 llamadas = 1 documento), rechaza cargos anulados, de punitorios (van por ND), en cero o de negocios exentos. `platform_doc_consume_fiscal_pending(limit)` convierte `platform_fiscal_pending` en ND (asociada a la factura del cargo) y NC de condonación (asociada a la ND que facturó el punitorio), con la clave del pendiente como `idempotency_key`; si el asociado todavía no existe, espera; si el tope lo bloquea, queda en `audit_logs` y sigue con el resto. Al aprobarse, el pendiente pasa a `issued`.
+6. **Snapshot.** Al pasar a `pending` se congelan receptor (`_tenant_billing_profile_eff`), emisor activo, letra (la NC / ND toma la del asociado), tipo e IVA incluido (A y B: neto = total / 1,21 redondeado y el IVA es el resto; C: neto = total). Mientras no tenga número, el claim vuelve a congelar si la foto está incompleta o es de otro ambiente.
+7. **Worker (sólo `service_role`), espejo de ADR-072.** `platform_doc_claim(limit)` → `{environment, items: [{id, recovering}]}`: lease de 3 min, recuperación del `sending` vencido, NC / ND esperan al asociado aprobado, cancela lo que perdió su origen (cargo anulado, pendiente cancelado) y pasa a `requires_action` la factura sin condición del receptor o A sin CUIT verificado. `platform_doc_mark_sending` guarda el número antes de mandar. `platform_doc_apply_result` (`approved | rejected | retry | requires_action`, dead-letter a los 10 intentos) escribe el evento y `audit_logs`.
+8. **Emisión apagada hasta el checklist.** `_platform_issuer_checklist(env)` = §16.1 (emisor activo, CUIT, datos, PV dado de alta, certificado vigente con aviso a 30 días, servicios autorizados; en producción además 3 FC + 1 NC + 1 ND aprobadas en homologación y prueba de producción de los últimos 7 días). Las verificaciones contra ARCA las marca el worker con `platform_issuer_record_check`. El claim no devuelve nada (`skipped: issuer_not_ready`) si el emisor del ambiente activo no está completo; en producción exige el checklist entero. Hoy, sin CUIT, nada se emite.
+
+**Alternativas descartadas.** (a) Reemplazar `_platform_auto_invoice_checklist` (FIS-053) por el checklist completo: el corte fiscal ya está en el claim y cambiarlo rompía el criterio de FIS-053 sin ganancia; queda para cuando FIS-049 enlace los documentos programados. (b) Recibos y avisos de cobro (`receipt`, `payment_notice`) en la misma tabla: no están en el alcance y piden numeración X propia; se suman con su tarjeta.
+
+### Riesgos y seguimiento
+
+- FIS-049 tiene que enlazar `platform_auto_documents` → `platform_doc_enqueue_for_charge` (y completar `document_id`), armar el request con el snapshot y marcar las verificaciones con `platform_issuer_record_check`.
+- El tope cuenta las ND vivas (no sólo las aprobadas): una ND rechazada después de emitir la NC no la revierte. Se revisa con FIS-054 (NC / ND manuales con tope por nivel).
+- Las fechas de servicio de un cargo sin período toman el vencimiento; FIS-049 las ajusta según §16.2 (`on_payment` vs `on_charge`).
+- Staff `support` sin el permiso Cobranzas no ve comprobantes (la tarjeta lo pide así; §18.1 los mostraba a support).
+
+### Rollback
+
+Sin datos en prod no hay nada que revertir en caliente: el claim no emite sin CUIT. Para sacar todo: `drop trigger platform_documents_guard on platform_documents;`, las funciones nuevas, las FK `platform_auto_documents_document_fk` y `platform_fiscal_pending_document_fk` y las tres tablas; las columnas nuevas de `platform_issuer_profile` pueden quedar.
+---
+
+## ADR-251: Pantallas de comprobantes de plataforma: lecturas, reintento y PDF (FIS-050)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207180000_fis050_platform_documents_screens.sql` · **Base:** ADR-250 (FIS-048), ADR-245 (FIS-053), ADR-115 (Mi suscripción), ADR-052 (`internal_scope()`), spec `docs/40-cobranza-saas.md` §7 y §16.1
+
+### Contexto
+
+FIS-048 dejó el modelo y la RLS de `platform_documents`, pero el checklist del emisor es sólo `service_role`, no hay forma de reintentar desde el panel ni bucket para el PDF (lo arma FIS-049). La tarjeta pide pestaña Comprobantes en la ficha y en Cobranzas (estado, reintentar, PDF firmado de 10 minutos, checklist con semáforo) y la lista de facturas del cliente. Hoy NinjaSoft no tiene CUIT.
+
+### Decisión
+
+1. **Lecturas por RPC `stable` security definer**, no por las tablas: `internal_platform_documents(p_tenant, p_status, p_limit)` (con el nombre del negocio, conteos por estado, estado de la emisión y los comprobantes no fiscales de `platform_auto_documents`) e `internal_platform_issuer_checklist()` (los dos ambientes). Staff de Cobranzas, admin o super_admin por `platform_staff_billing_role()` (exige el header interno); nunca `is_internal()`.
+2. **Reintentar** (`internal_platform_doc_retry`, `volatile`, motivo obligatorio): sólo `rejected` o `requires_action` → `pending`, intentos en 0, sin dead-letter ni lease. No toca el número reservado (si quedó uno incierto, FIS-049 lo recupera). Evento `manual_retry` y `audit_logs` antes de responder.
+3. **Cliente:** `my_platform_documents()` (dueño o encargada) devuelve sólo los **aprobados de producción** (los de homologación no tienen validez fiscal aunque la RLS de FIS-048 los deje ver) y si NinjaSoft ya emite en producción, sin datos del emisor ni errores.
+4. **Bucket privado `platform-documents`** (`<tenant_id>/…pdf`, 5 MB, sólo PDF): se crea acá para que la pantalla funcione apenas FIS-049 suba el primer PDF. Escribe sólo `service_role`. Lee el staff de Cobranzas con el header, y el dueño o la encargada sólo si el objeto es el `pdf_path` de un aprobado de producción de su negocio. La URL firmada (10 min) la arma el front.
+5. **Estado vacío de hoy:** sin CUIT, las dos pantallas dicen "Facturación pendiente: NinjaSoft todavía no emite facturas"; el panel interno suma los comprobantes no fiscales y el cliente, que los recibe por email y que sus cargos están en Estado de cuenta.
+
+**Alternativas descartadas.** (a) Leer las tablas directo con PostgREST: el nombre del negocio dependía de la RLS de `tenants` y el estado de la emisión no es legible por el dueño. (b) Firmar el PDF en una Edge con `service_role`: suma una función para algo que la policy del bucket resuelve igual que `platform-payment-proofs`.
+
+### Riesgos y seguimiento
+
+- FIS-049 tiene que subir el PDF a `platform-documents/<tenant_id>/…` y guardar ese nombre exacto en `pdf_path`; si crea el bucket, `on conflict` lo deja igual.
+- El reintento de un rechazado no corrige datos: el staff tiene que arreglar antes el perfil fiscal del negocio, el certificado o el PV.
+- Falta el screenshot de la tarjeta: esta máquina no levanta Supabase local (OPS-42); queda para el e2e nocturno.
+
+### Rollback
+
+`drop policy "platform_documents_pdf_read" on storage.objects;` y `drop function` de las cinco funciones nuevas. El bucket puede quedar (vacío hasta FIS-049).
+
+---
+
+## ADR-252: Worker `platform_invoicing`: emisión con CAE de la plataforma y PDF en el servidor (FIS-049)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207190000_fis049_platform_invoicing.sql` · **Edge:** `platform_invoicing` · **Base:** ADR-250 (FIS-048), ADR-251 (FIS-050, bucket `platform-documents`), ADR-245 (FIS-053), ADR-072 (worker fiscal), ADR-208/242 (URL del cron desde `platform_secrets`), spec `docs/40-cobranza-saas.md` §12.2 y §16
+
+### Contexto
+
+FIS-048 dejó el modelo y las RPC del worker (`platform_doc_claim` / `mark_sending` / `apply_result`), FIS-050 el bucket privado y FIS-053 los documentos programados sin enlace fiscal. Faltaba el worker que emite con CAE, el PDF fiscal y el puente con FIS-053. NinjaSoft todavía no tiene CUIT.
+
+### Decisión
+
+1. **Reutilizar `processDocument`** (`_shared/arca/worker.ts`) con un `WorkerDb` propio (`_shared/platformInvoicing.ts`): la foto de `platform_doc_snapshot` se traduce al `Snapshot` del worker (factura y ND como `sale`, NC como `return` por su propio total, IVA incluido ya congelado, concepto 2, fecha = emisión, sin CAEA) y los resultados al dialecto de `platform_doc_apply_result` (`approved | rejected | retry | requires_action`, `cbte_fch` → `issue_date`). La recuperación de un resultado incierto es la misma de ADR-072: número guardado antes de mandar y `FECompConsultar` antes de reenviar.
+2. **Acceso:** `platformAuth` (certificado de `arca_platform`, ticket cacheado) y `createWsfeClient`; el ambiente es el del emisor activo. Si el certificado no es de la CUIT del emisor → `requires_action` (`issuer_cuit_mismatch`).
+3. **Preflight** antes de ARCA: sin condición del receptor (RG 5616), sin PV, sin CUIT del emisor o con el asociado sin número → `requires_action` (el worker de ARCA asumiría consumidor final).
+4. **Verificaciones del checklist (§16.1)** cada 24 h, marcadas con `platform_issuer_record_check`: WSAA de `wsfe` y `ws_sr_constancia_inscripcion` (`services`), `FEParamGetPtosVenta` con el PV (`pto_vta`) y, en producción, `FEDummy` + `FECompUltimoAutorizado` (`prod_probe`). Corren antes del claim, así producción puede quedar lista en la misma vuelta. En homologación una lista de PV vacía (602) se omite sin error.
+5. **Corrida degradada:** `platform_invoicing_context()` sin CUIT, condición, PV o certificado → 200 `{degraded: true, reason, pending_issuer}` sin llamar a ARCA ni escribir. Con el emisor configurado pero sin el checklist de producción, el claim responde `issuer_not_ready` y tampoco se encola nada. Los documentos esperan en `pending` (no hay un estado `pending_issuer` en el modelo de FIS-048: es el conteo de la respuesta).
+6. **Encolados sólo con el emisor listo:** `platform_doc_consume_fiscal_pending` y el puente nuevo `platform_doc_link_auto_documents` (FIS-053 → `platform_doc_enqueue_for_charge` del cargo o de los cargos que imputó el pago, sin punitorios, también los `failed` de FIS-053 (falló el email no fiscal, no el cobro); lo programado conserva su `scheduled_at`; on_payment pone `FchVtoPago` = fecha del pago, §16.2). Un error queda en `platform_auto_documents.fiscal_link_error` (columna nueva) y en `audit_logs`, y no se reintenta solo.
+7. **PDF** con `pdf-lib` (`_shared/pdf/documentPdf.ts`, que ahora dibuja el QR vectorial con `encodeQr` y zona de silencio de 4 módulos): letra y código, número `PPPPP-NNNNNNNN`, emisor con CUIT, condición, domicilio y PV, receptor, período y vencimiento, comprobante asociado, líneas, neto e IVA (A) o IVA contenido (B), CAE, vencimiento y QR (RG 4892). Homologación lleva "sin validez fiscal". Se sube a `platform-documents/<tenant_id>/<document_id>.pdf` (upsert) y `platform_doc_set_pdf` guarda ese nombre y el SHA-256 (sólo aprobados, sólo la carpeta del negocio). Un PDF que falla se rearma en la vuelta siguiente (aprobados sin `pdf_path`).
+8. **Cron `platform-invoicing`** cada 5 min (`1-56/5`), URL y credenciales desde `platform_secrets('internal_cron')`, sólo si `platform_invoicing_due()` (emisor configurado y cola vencida, lease vencido, pendientes fiscales o programados sin enlazar, aprobados sin PDF o, sólo en producción, verificaciones de más de un día). Hoy nunca llama. `verify_jwt = true` como `platform_auto_invoice`.
+9. **Producción sólo con el secret de Edge `PLATFORM_INVOICING_PRODUCTION=1`** en el proyecto de prod: una base restaurada o un branch con los mismos datos del emisor nunca emite en producción (corrida degradada `production_not_enabled`). Si `platform_doc_mark_sending` devuelve false (el comprobante ya no está en vuelo: otra corrida lo cerró), se corta antes de pedir el CAE. Lote de 3 por corrida para que el lease de 3 min no venza en medio de una corrida.
+10. **Errores:** una excepción del worker libera el comprobante con `retry` y `keep_number` (no traba la serie: un comprobante en vuelo por serie); vencido el presupuesto de 40 s lo reclamado vuelve a la cola sin llamar a ARCA.
+
+**Alternativas descartadas.** (a) Un worker propio en vez de `processDocument`: duplicaba la recuperación y la conciliación de numeración, que es justo el criterio de H130. (b) Armar el snapshot en la Edge con selects sueltos: más viajes y sin la última fecha de la serie de forma atómica.
+
+### Riesgos y seguimiento
+
+- El email del comprobante fiscal (plantilla y adjunto) no está en esta tarjeta: el PDF no fiscal de FIS-053 sigue saliendo; cuando haya CUIT conviene que FIS-053 adjunte el PDF fiscal (`document_id` ya enlazado) en vez del no fiscal.
+- B a consumidor final sobre el tope de identificación (§16.2) y FCE MiPyME (§16.6) no se detectan todavía.
+- En homologación `FEParamGetPtosVenta` suele volver vacío: la marca `pto_vta` sólo se logra en producción (no la exige el emisor de homologación).
+- Un pago que imputa a varios cargos genera una factura por cargo; `document_id` guarda la primera.
+
+### Rollback
+
+`select cron.unschedule('platform-invoicing');`, `drop function` de las cinco funciones nuevas y, si hace falta, `alter table platform_auto_documents drop column fiscal_link_error;` (vacía hasta que haya CUIT). La Edge se puede dejar desplegada: sin el cron no corre.
+
+---
+
+## ADR-253: Cuenta de Mercado Libre nueva en sólo lectura hasta que el dueño habilita la escritura (PLT-55)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207260000_plt55_ml_writes_enabled.sql` · **Edge:** `ml_worker` · **Base:** ADR-104 (integración ML), ADR-132 (Gestor y checklist de puesta en marcha), roadmap H170 P1
+
+### Contexto
+
+Al conectar una cuenta, el worker empuja stock y precio de todo lo vinculado. Si los vínculos o la sucursal del stock están mal, `stock_push` deja publicaciones de ML en 0. `ml_accounts` no tenía un modo de sólo lectura.
+
+### Decisión
+
+1. **`ml_accounts.writes_enabled`**: `add column ... not null default true` (las cuentas existentes quedan en `true` y no cambian) y después `set default false` (una cuenta que se conecta por primera vez arranca en sólo lectura). Una reconexión reutiliza la fila y conserva el valor.
+2. **Corte en el worker**: antes de `stock_push`, `price_push` e `item_status`, `processJob` consulta `ml_account_writes_enabled(p_account)` (service_role; cuenta inexistente o dada de baja = `false`). Sólo `true` habilita; si no, el trabajo termina `done` con la nota `writes_disabled` sin llamar a ML. Lecturas, respuestas a preguntas, subida de facturas y refrescos no cambian.
+3. **`ml_account_set_writes(p_account, p_enabled)`**: sólo el dueño (`stock_my_role() = 'owner'`, además de `ml_assert`); habilitar exige la feature `mercadolibre`, volver a sólo lectura no. Audita `ml_writes_enabled` / `ml_writes_disabled` con lo vinculado y las publicaciones en 0. Al habilitar reencola `stock_push` y `price_push` de lo vinculado (con coalescing), porque lo descartado mientras estaba apagado no se reintenta, y el último `item_status` (pausar/activar) de cada publicación si quedó descartado con `writes_disabled`.
+4. **`ml_writes_preview(p_account)`** (dueño o encargado, STABLE): publicaciones vinculadas, cuántas mandarían algún 0 (algún vínculo o variación con stock publicable 0; sin Full ni multiorigen) y cuántas no tienen vínculo.
+5. **UI**: paso "Escritura en Mercado Libre" en la puesta en marcha del Gestor (`setupSteps`), que se muestra siempre mientras la cuenta esté en sólo lectura (aunque tenga más de 30 días o se haya cerrado), con "Habilitar escritura" → confirmación con la vista previa. Badge "Sólo lectura" junto al estado de la cuenta.
+
+**Alternativas descartadas.** (a) Meter `writes_enabled` en `push_enabled` de los snapshots: no cubre `item_status` y obliga a recrear dos funciones. (b) Bloquear el encolado: el reencolado al habilitar ya resuelve el atraso y la cola queda como historial.
+
+### Riesgos y seguimiento
+
+- Las escrituras que no pasan por la cola (publicar desde el POS con `ml_api`, acciones de posventa del Gestor) son explícitas del usuario y no se cortan.
+- Sólo lectura corta stock, precio y pausar/activar (lo que puede romper el catálogo). Las respuestas a preguntas y la subida de facturas siguen saliendo: son acciones del vendedor o de facturación que no pisan la publicación. El texto del checklist lo aclara.
+- Una reconexión de una cuenta dada de baja conserva su valor (la tarjeta: "las cuentas existentes no cambian").
+- PLT-56 replica `writes_enabled` (default false) en `channel_accounts`.
+
+### Rollback
+
+Redeploy de `ml_worker` anterior; `drop function ml_account_set_writes(uuid, boolean), ml_writes_preview(uuid), ml_account_writes_enabled(uuid);` y `alter table ml_accounts drop column writes_enabled;`.
+
+---
+
+## ADR-254: Nota de crédito financiera: importe o % de la factura, sin stock (PLT-53 · H168)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207270000_plt53_nc_financiera.sql` · **Edge:** `arca_wsfe` (redeploy: `_shared/arca/worker.ts` y `wsfe.ts`) · **Base:** ADR-072 (cola fiscal), ADR-138 (capacidades), ADR-158 (asientos), H160 (cobros), PLT-54 (validación humana en homologación)
+
+### Contexto
+
+Hasta acá la única NC era la de una devolución (mueve stock) o la de una anulación (total). Faltaba la bonificación, el descuento por pronto pago o el ajuste de precio posterior: una NC por importe libre o por un % de la factura, que no toca stock y acredita en la cuenta corriente.
+
+### Decisión
+
+1. **Tabla `financial_credit_notes`** (negocio, cliente, venta opcional, sucursal, importe, %, motivo, desglose prorrateado `tax_lines`, letra, factura asociada, comprobante, movimiento de cuenta, clave de idempotencia, supervisor, autor). RLS por negocio y por la venta (como `fiscal_documents`), `internal_scope()`; sólo lectura por el Data API, se escribe sólo por la RPC.
+2. **RPC `financial_credit_note_create(p_customer, p_sale?, p_amount?, p_pct?, p_reason, p_idempotency_key?, p_store?)`**, SECURITY DEFINER. Orden: miembro que no sea solo lectura → plan `cuenta_corriente` (el crédito siempre va a la cuenta; sin feature nueva de plan) → personal operativo → cliente del negocio (bloqueado `for update`) → venta completada del cliente en una sucursal del usuario → **capacidad nueva `sales.credit_note`** en esa sucursal (`has_capability_at`; Dueño y Encargado, no el Cajero por defecto) → reintento idempotente (misma clave → la misma nota; otro cliente o venta → `idempotency_conflict`) → validaciones → **PIN opcional** (`require_supervisor('credit_note', importe)`, apagado por defecto).
+3. **Importe:** uno solo de `p_amount` o `p_pct`; el % es sobre el total de la factura y redondea a centavos. **Tope:** total de la venta − devoluciones − NC financieras previas (`amount_exceeds_balance`). Sin factura no hay % ni tope, pero sólo para un cliente con cuenta corriente (movimientos o límite de crédito > 0: `customer_without_account`).
+4. **IVA prorrateado** (`_fcn_tax_lines`, espejo en `lib/sales/financialCreditNote.ts`): con factura, las bases de IVA, los importes de cada línea (IVA, internos, percepciones) y lo que el desglose no explica (exento / no gravado) se reparten por resto mayor en centavos; el resto va a la base de la primera línea de IVA. Siempre cierra al centavo. Sin factura (o sin desglose): la alícuota general del negocio (`default_rate_code`); letra C sin IVA.
+5. **Cuenta corriente:** un `adjust_credit` por −importe con `sale_id` y `financial_credit_id`, imputado primero a los cargos abiertos de esa venta y el resto con `account_reconcile`.
+6. **Comprobante:** con factura, como una devolución (`arca_enqueue_financial_credit`): letra, punto de venta, ambiente y receptor de la factura, `assoc_document_id`, espera a que la factura esté aprobada y sale con `CbtesAsoc`; si la venta no tiene factura, no hay comprobante. Sin factura y con ARCA activo: letra de la matriz (`cbte_letter_infer`), receptor de la ficha, punto de venta de la caja abierta del usuario o de la sucursal, `_arca_blocker` decide pendiente o requiere acción, y sale con **`PeriodoAsoc`** (del primer día del mes del comprobante a su fecha). `fiscal_documents.sale_id` deja de ser obligatorio sólo para `origin = 'financial_credit'`; la clave de idempotencia fiscal suma la nota.
+7. **Foto del worker** (`arca_snapshot`): total, fecha y desglose de la nota; `credited_total` cuenta también las NC financieras (la NC de anulación posterior acredita sólo lo que queda). **Libro IVA:** la NC sin venta entra con el importe y el desglose de la nota.
+8. **Asiento** (`acc_sync_cc_movement`, por el trigger diferido de la cuenta): Devoluciones de ventas (neto) + IVA débito fiscal por alícuota + internos + percepciones, contra Deudores por el total.
+9. **Auditoría:** `financial_credit_note_created` (entity `financial_credit_notes`) con cliente, venta, importe, %, letra, movimiento, comprobante y supervisor.
+11. **Coherencia con devoluciones y anulación** (revisión): una venta con NC financiera **no se anula** (`sale_has_credit_notes`, trigger en `sales`): la anulación revierte el cargo entero y dejaría el crédito de la nota como saldo a favor. Una devolución bloquea la venta (serializa con las notas) y, si hay notas, no puede pasar lo que queda de la factura (`return_exceeds_credit_balance`, trigger en `sale_returns`); sin notas no cambia nada. Orden de bloqueo de la RPC: venta → cliente (como `void_sale` y `return_sale_v2`). La RPC respeta `assert_account_active`.
+10. **UI:** "Nota de crédito por importe" en el detalle de la venta (venta completada con cliente) y en la ficha de cuenta corriente (sin factura), sólo con la capacidad; modal con importe o %, motivo, clave de idempotencia por apertura y PIN por `withSupervisor`.
+
+**Alternativas descartadas.** (a) Reutilizar `sale_returns` con líneas en cero: mezcla stock y reintegros con un crédito puramente financiero. (b) Feature de plan nueva: el crédito depende de la cuenta corriente, que ya está gateada. (c) Concepto 2/3 con fechas de servicio para la NC sin factura: `PeriodoAsoc` es lo que pide ARCA para una NC sin comprobante asociado.
+
+### Riesgos y seguimiento
+
+- **A validar en homologación (PLT-54):** `PeriodoAsoc` de la NC sin factura y el concepto (1) que se informa.
+- Si la factura asociada termina `rechazada` o `cancelada`, la NC queda pendiente en la cola (espera la factura aprobada): se cancela a mano. `arca_document_retry` no recalcula receptor ni punto de venta de una NC sin factura. Las pantallas de devolución y anulación muestran los códigos nuevos sin traducción propia.
+- La notificación del PIN muestra la acción como texto crudo `credit_note` si `_pin_notify` no tiene etiqueta.
+- La fecha de la NC es la de la nota, no la de la factura.
+
+### Rollback
+
+Sin datos: `drop function financial_credit_note_create(...)`, `arca_enqueue_financial_credit`, `_fcn_tax_lines`, `_fcn_result`; volver a aplicar las definiciones anteriores de `arca_snapshot`, `acc_sync_cc_movement`, `libro_iva_data` y `security_default_policy`. Con notas emitidas no se borra nada: se apaga la capacidad en los roles.
+
+---
+
+## ADR-255: Capa genérica de conectores de ecommerce: cuentas, vínculos, cola y `ChannelConnector` (PLT-56)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270207290000_plt56_channels_core.sql` · **Edge:** `channel_worker` (nueva), `ml_worker` (sin cambio de comportamiento) · **Base:** ADR-104 (integración ML), ADR-102 (canales de delivery), ADR-253 (sólo lectura), roadmap H170 P1
+
+### Contexto
+
+Cada canal tenía su propio esquema (`ml_*`, `delivery_channel_*`). Antes de sumar Tienda Nube (PLT-57) hace falta una capa común para no copiar por tercera vez cuentas, tokens, vínculos y cola. PLT-55 dejó la regla "una cuenta nueva arranca en sólo lectura" sólo para ML.
+
+### Decisión
+
+1. **Tablas** (`tenant_id`, RLS, baja lógica `deleted_at`, UUID): `channel_accounts` (provider, cuenta externa única por provider mientras esté vigente, estado, `writes_enabled` **default false**, `stock_sync` / `price_sync`, `store_id` / `warehouse_id` del stock que se publica, `price_list_id`), `channel_tokens` (deny-all: ni policies ni grants; los valores llegan sellados con secretBox, ADR-206), `channel_product_links` (producto/variante POS ↔ producto/variante externo) y `channel_jobs` (cola con lease `locked_until` de 3 min, `attempts` / `max_attempts`, dead letter = `status 'dead'`, coalescing con índice único parcial `dedupe_key where status = 'pending'`). Lectura del negocio activo (`tenant_id = current_tenant_id()`, sin `is_internal()`); la cola sólo dueño o encargado; nadie escribe por REST. Triggers de scope: sucursal, depósito, lista, producto y variante tienen que ser del negocio de la cuenta.
+2. **Sólo lectura como propiedad de la capa**: `writeGate(kind, writeKinds, isEnabled)` (`_shared/channels/writeGate.ts`) corta los trabajos que escriben (`stock_push`, `price_push`) si `channel_account_writes_enabled` no devuelve `true` estricto (cuenta inexistente, dada de baja, no activa o en sólo lectura); terminan `done` con `writes_disabled` sin llamar al canal. El worker de ML usa el mismo helper con su conjunto (`stock_push`, `price_push`, `item_status`) y `ml_account_writes_enabled`: mismo orden de evaluación y mismo resultado que PLT-55 (`tests/unit/plt56MlRegresion.test.ts` corre igual contra el worker anterior).
+3. **`ChannelConnector`** (`_shared/channels/types.ts`): `pushStock`, `pushPrice` (valores absolutos calculados al enviar por `channel_link_snapshot`), `fetchOrders`, `ackOrder`; errores como `ChannelApiError`. El conector no toca la base. Registro por provider en `_shared/channels/registry.ts` (vacío hasta PLT-57).
+4. **Worker genérico** puro (`_shared/channels/worker.ts`) y Edge `channel_worker` (cron, `verifyCronSecret`): `channel_jobs_claim` primero cancela lo de cuentas dadas de baja, desconectadas o sin la feature del provider; `channel_job_finish` con el mismo mapeo que `ml_worker` (429 espera sin gastar intento; 5xx backoff 30 s…6 h; credenciales/validación espera de 6 h; al agotar intentos, `dead`). `orders_fetch` ingresa con `ingestOrder` (lo aporta cada provider) y encola un `order_ack` por orden; sin `ingestOrder` queda en error (nunca se dan por leídas). Provider sin conector = error con espera larga.
+5. **Encolado**: triggers en `stock_movements`, `warehouse_stock`, `products.price`, `product_variants.price_override`, `price_list_items` (sólo las cuentas con esa lista) y el alta o reactivación del vínculo; un trabajo por vínculo (`<kind>:<link_id>`), con salida rápida si el producto no tiene vínculos y `exception when others → warning` (nunca frenan al POS).
+6. **Gating**: la feature de cada provider se llama igual que el provider (`tiendanube`, PLT-57, con su checklist). Sin la feature no hay alta (`channel_account_upsert`, service_role), no se habilita la escritura (`channel_account_set_writes`, sólo el dueño, auditado `channel_writes_enabled` / `channel_writes_disabled`, reencola lo vinculado) y el worker cancela. Esta tarjeta no crea features: es infraestructura sin función visible.
+
+**Alternativas descartadas.** (a) Migrar ML a `channel_*` ya: la tarjeta lo deja afuera y ML tiene una cola con tipos propios (facturas, preguntas, reclamos); se hace en una tarjeta aparte con doble escritura. (b) Cortar `order_ack` en sólo lectura: no pisa el catálogo (mismo criterio que ADR-253 con preguntas y facturas); un conector puede hacerlo no-op.
+
+### Riesgos y seguimiento
+
+- Sin cron todavía: PLT-57 suma el job de pg_cron (`where channel_any_due()`, URL desde `internal_cron`, OPS-61) junto con el primer conector.
+- Los triggers suman un `exists` sobre `channel_product_links(product_id)` por movimiento de stock y cambio de precio (índice parcial); con 0 vínculos el costo es mínimo.
+- Migrar ML a la capa (cuentas, vínculos y cola) queda como paso posterior; mientras tanto ML y la capa comparten sólo el `writeGate`.
+- La RLS de `channel_jobs` usa `is_tenant_manager()` como `ml_sync_jobs`.
+- Revisión independiente, corregido en el PR: una orden que no entra corta la página y el `orders_fetch` se reintenta (no se pierde ni avanza el cursor); la paginación usa su propia clave (`orders_fetch:<cuenta>:page`); un trabajo `running` vencido que agotó los intentos va a `dead`; `channel_job_finish` sólo cierra lo que está `running`; la reconexión (`channel_account_upsert`) reencola stock y precio de lo vinculado.
+- Deuda conocida (igual que ML): no hay triggers sobre reservas de stock (`stock_reservations*`) ni sobre la configuración de precios o la cotización; esos cambios se publican en el próximo movimiento o con un barrido periódico (PLT-57/PLT-59). Un 429 permanente no gasta intentos (como `ml_job_finish`). `channel_job_finish` no lleva token de intento: un worker con el lease vencido podría cerrar el trabajo que tomó otro (la Edge corre de a una por cron y el presupuesto, 45 s, es menor que el lease, 3 min). `settings` de la cuenta lo lee todo el negocio: nunca guardar secretos ahí.
+
+### Rollback
+
+Redeploy de `ml_worker` anterior (opcional: el comportamiento es el mismo); `drop table channel_jobs, channel_product_links, channel_tokens, channel_accounts cascade;` y las funciones `channel_*`, `_channel_*`, `trg_channel_*` (los triggers caen con las tablas o con `drop function ... cascade`).
+
+---

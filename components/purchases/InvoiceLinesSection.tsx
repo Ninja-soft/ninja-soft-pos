@@ -12,7 +12,9 @@ import { cn } from "@/lib/utils/cn";
 import { formatCurrency, formatQty } from "@/lib/utils/format";
 import { VAT_RATES } from "@/lib/purchases/invoices";
 import { lineNet, type InvoiceLineDraft } from "@/lib/purchases/invoiceLines";
+import { packLabel, packToUnits } from "@/lib/purchases/packs";
 import { variantLabel } from "@/modules/products/api";
+import { usePurchasePacks } from "@/modules/products/hooks";
 import { useAccAccounts, useAccountingAccess } from "@/modules/accounting/hooks";
 import { useStores } from "@/modules/stock/hooks";
 import type { InvoiceLineRow } from "@/modules/purchases/pro";
@@ -31,6 +33,8 @@ export interface LineState {
   vatRate: number;
   net: string;
   accountId: string;
+  /** PLT-61: bulto del renglón (cantidad y costo son por bulto). */
+  pack?: { id: string; label: string; units: number } | null;
 }
 
 let seq = 1;
@@ -57,6 +61,7 @@ export function toDraft(l: LineState): InvoiceLineDraft {
         qty: parseNum(l.qty),
         unit_cost: parseNum(l.unitCost),
         vat_rate: l.vatRate,
+        sale_unit_id: l.pack?.id ?? null,
       }
     : {
         kind: "expense",
@@ -85,6 +90,7 @@ export function InvoiceLinesSection({
   open: boolean;
 }) {
   const [picking, setPicking] = useState(false);
+  const [packError, setPackError] = useState<string | null>(null);
   const acc = useAccountingAccess();
   const { data: accounts = [] } = useAccAccounts(open && acc.enabled);
   const imputable = accounts.filter((a) => a.imputable && a.is_active);
@@ -93,9 +99,37 @@ export function InvoiceLinesSection({
   const savedItems = saved.filter((l) => l.kind === "item");
   const patch = (key: number, p: Partial<LineState>) =>
     setLines((prev) => prev.map((x) => (x.key === key ? { ...x, ...p } : x)));
+  // PLT-61: comprar por bulto. Cambiar la unidad convierte cantidad y costo.
+  const { data: packsByProduct } = usePurchasePacks(open);
+  const setPack = (l: LineState, packId: string) => {
+    const next = packId ? ((packsByProduct?.get(l.product_id ?? "") ?? []).find((u) => u.id === packId) ?? null) : null;
+    const cur = l.pack?.units ?? 1;
+    const nu = next?.units ?? 1;
+    const units = parseNum(l.qty) * cur;
+    const unitCost = parseNum(l.unitCost) / cur;
+    const str = (n: number) => String(n).replace(".", ",");
+    // Bultos enteros: si las unidades no llenan bultos, se sube al bulto
+    // siguiente y se avisa (nada de redondeos silenciosos).
+    const packs = next ? Math.max(1, Math.ceil(Math.round((units / nu) * 1000) / 1000)) : units;
+    setPackError(
+      next && units > 1 && packs * nu !== units
+        ? `${formatQty(units)} u no llenan bultos: quedan ${formatQty(packs)} ${packLabel(next)} (${formatQty(packs * nu)} u).`
+        : null,
+    );
+    patch(l.key, {
+      pack: next ? { id: next.id, label: next.label, units: next.units } : null,
+      qty: str(packs),
+      unitCost: l.unitCost.trim() === "" ? "" : str(Math.round(unitCost * nu * 10000) / 10000),
+    });
+  };
 
   return (
     <section className="space-y-2">
+      {packError && (
+        <p role="status" className="text-xs text-warning">
+          {packError}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Renglones (opcional)
@@ -119,7 +153,14 @@ export function InvoiceLinesSection({
       {savedItems.length > 0 && (
         <div className="rounded-md bg-muted p-2.5 text-xs text-muted-foreground">
           Artículos recibidos con esta factura:{" "}
-          {savedItems.map((l) => `${formatQty(Number(l.qty))} × ${formatCurrency(Number(l.unit_cost))}`).join(" · ")}.
+          {savedItems
+            .map((l) =>
+              l.sale_unit_label && l.sale_unit_qty != null
+                ? `${formatQty(l.sale_unit_qty)} ${l.sale_unit_label} × ${formatCurrency(Number(l.sale_unit_cost ?? 0))} (${formatQty(Number(l.qty))} u)`
+                : `${formatQty(Number(l.qty))} × ${formatCurrency(Number(l.unit_cost))}`,
+            )
+            .join(" · ")}
+          .
           Para cambiarlos, anulá la recepción.
         </div>
       )}
@@ -142,6 +183,7 @@ export function InvoiceLinesSection({
                 vatRate: Number(p.tax_rate ?? 21) || 21,
                 net: "",
                 accountId: "",
+                pack: null,
               },
             ]);
             setPicking(false);
@@ -163,9 +205,9 @@ export function InvoiceLinesSection({
                 onChange={(e) => patch(l.key, { qty: e.target.value })}
               />
               <input
-                aria-label="Costo unitario sin IVA"
+                aria-label={l.pack ? "Costo del bulto sin IVA" : "Costo unitario sin IVA"}
                 inputMode="decimal"
-                placeholder="Costo s/IVA"
+                placeholder={l.pack ? "Costo bulto" : "Costo s/IVA"}
                 className={cn(inputCls, "text-right")}
                 value={l.unitCost}
                 onChange={(e) => patch(l.key, { unitCost: e.target.value })}
@@ -179,6 +221,30 @@ export function InvoiceLinesSection({
               >
                 <Trash2 size={14} />
               </Button>
+              {((packsByProduct?.get(l.product_id ?? "") ?? []).length > 0 || l.pack) && (
+                <div className="col-span-2 flex items-center gap-2 sm:col-span-5">
+                  <select
+                    aria-label="Unidad de compra"
+                    className={cn(selectCls, "h-9 max-w-[14rem] px-2 text-xs")}
+                    value={l.pack?.id ?? ""}
+                    onChange={(e) => setPack(l, e.target.value)}
+                  >
+                    <option value="" className="bg-popover text-popover-foreground">
+                      Por unidad
+                    </option>
+                    {(packsByProduct?.get(l.product_id ?? "") ?? []).map((u) => (
+                      <option key={u.id} value={u.id} className="bg-popover text-popover-foreground">
+                        {packLabel(u)}
+                      </option>
+                    ))}
+                  </select>
+                  {l.pack && parseNum(l.qty) > 0 && (
+                    <span className="text-xs text-muted-foreground">
+                      Ingresan {formatQty(packToUnits(parseNum(l.qty), l.pack.units))} u
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-[1fr_8rem_6rem_auto]">

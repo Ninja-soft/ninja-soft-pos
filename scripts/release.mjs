@@ -664,8 +664,11 @@ export async function collectRelease(root, opts) {
       const [sha, parents, date, ...s] = l.split("\t");
       return { sha: sha ?? "", parents: (parents ?? "").split(" ").filter(Boolean), date: date ?? "", subject: s.join("\t") };
     });
+  // `^from`: un merge de sincronización (main → tanda) trae como segundo padre
+  // commits que ya salieron en un deploy anterior; lo alcanzable desde `from`
+  // ya está publicado y no entra en este registro.
   const commitsOf = (a, b) =>
-    git(["log", "--no-merges", "--reverse", "--format=%H%x09%P%x09%cs%x09%s", `${a}..${b}`])
+    git(["log", "--no-merges", "--reverse", "--format=%H%x09%P%x09%cs%x09%s", `${a}..${b}`, `^${from}`])
       .split("\n")
       .filter(Boolean)
       .map((l) => {

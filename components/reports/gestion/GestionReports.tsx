@@ -2,8 +2,9 @@
 
 // F24 · H161 (ADR-174): Reportes > Gestión. Rentabilidad mes a mes con el
 // costo guardado en cada venta, cobranzas de cuenta corriente, movimientos de
-// stock de todo el catálogo (kardex de un producto) y mercadería parada. Cada
-// reporte lo controla el servidor (capacidad, plan y sucursales).
+// stock de todo el catálogo (kardex de un producto), mercadería parada y
+// pendientes de cuenta corriente a una fecha de corte (PLT-50). Cada reporte lo
+// controla el servidor (capacidad, plan y sucursales).
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -14,6 +15,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Segmented } from "@/components/ui/Segmented";
 import { SpinnerBlock } from "@/components/ui/Spinner";
 import { Badge } from "@/components/ui/Badge";
+import { Input } from "@/components/ui/Input";
 import { DateRangePicker, type DateRange } from "@/components/ui/DateRangePicker";
 import { GatedButton } from "@/components/saas/GatedAction";
 import { FeatureGate } from "@/components/saas/FeatureGate";
@@ -24,17 +26,29 @@ import { useCan } from "@/modules/logistics/api";
 import {
   useCollectionsReport,
   useDeadStockReport,
+  usePendingAtReport,
   useProfitabilityReport,
   useStockMovementsReport,
   type ProfitRow,
 } from "@/modules/reports/gestion";
-import { deltaPct, marginPct, monthLabel, rangeToInstants, stockReasonLabel, STOCK_REASON_LABEL, ymd } from "@/lib/reports/gestion";
+import {
+  deltaPct,
+  dmy,
+  localDate,
+  marginPct,
+  monthLabel,
+  pendingKindLabel,
+  rangeToInstants,
+  stockReasonLabel,
+  STOCK_REASON_LABEL,
+  ymd,
+} from "@/lib/reports/gestion";
 import { PAYMENT_METHOD_LABELS } from "@/lib/utils/paymentMethods";
 import { exportXlsx } from "@/lib/utils/xlsx";
 import { formatCurrency, formatQty } from "@/lib/utils/format";
 import { cn } from "@/lib/utils/cn";
 
-type Tab = "rentabilidad" | "cobranzas" | "stock" | "parada";
+type Tab = "rentabilidad" | "cobranzas" | "pendientes" | "stock" | "parada";
 
 const TH = "whitespace-nowrap px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground";
 const TD = "whitespace-nowrap px-3 py-2 text-sm";
@@ -45,6 +59,7 @@ function errorText(e: unknown): string {
   if (/forbidden|42501/.test(m)) return "Tu usuario no tiene permiso para ver este reporte.";
   if (/feature_not_in_plan/.test(m)) return "Este reporte no está incluido en tu plan.";
   if (/invalid_range/.test(m)) return "Elegí un período de hasta 400 días.";
+  if (/invalid_date/.test(m)) return "La fecha de corte no puede ser posterior a hoy.";
   return "No se pudo cargar el reporte. Probá de nuevo.";
 }
 
@@ -83,7 +98,7 @@ export function GestionReports() {
         eyebrow="Reportes"
         title="Gestión"
         icon={BarChart3}
-        description="Rentabilidad con el costo de cada venta, cobranzas, movimientos de stock y mercadería parada."
+        description="Rentabilidad con el costo de cada venta, cobranzas, pendientes a fecha, movimientos de stock y mercadería parada."
       />
       <div className="mt-5 flex flex-wrap items-center gap-2">
         <Link href="/reportes" className={cn(buttonVariants({ variant: "ghost", size: "sm" }))}>
@@ -97,6 +112,7 @@ export function GestionReports() {
           options={[
             { value: "rentabilidad", label: "Rentabilidad" },
             { value: "cobranzas", label: "Cobranzas" },
+            { value: "pendientes", label: "Pendientes a fecha" },
             { value: "stock", label: "Movimientos de stock" },
             { value: "parada", label: "Mercadería parada" },
           ]}
@@ -105,6 +121,7 @@ export function GestionReports() {
       <div className="mt-5">
         {tab === "rentabilidad" && <ProfitTab storeId={storeId} />}
         {tab === "cobranzas" && <CollectionsTab storeId={storeId} />}
+        {tab === "pendientes" && <PendingTab storeId={storeId} />}
         {tab === "stock" && <StockTab storeId={storeId} />}
         {tab === "parada" && <DeadTab storeId={storeId} />}
       </div>
@@ -364,6 +381,204 @@ function GroupTable({ title, rows }: { title: string; rows: { key: string; name:
         </ul>
       )}
     </div>
+  );
+}
+
+// ── Pendientes a fecha (PLT-50) ─────────────────────────────────────────────
+
+function PendingTab({ storeId }: { storeId: string | null }) {
+  const feature = useFeature("cuenta_corriente");
+  const [asOf, setAsOf] = useState<string>("");
+  const [today, setToday] = useState<string>("");
+  useEffect(() => {
+    const t = ymd(new Date());
+    setToday(t);
+    setAsOf(t);
+  }, []);
+  const [customer, setCustomer] = useState<string | null>(null);
+  useEffect(() => setCustomer(null), [asOf, storeId]);
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(asOf);
+  const q = usePendingAtReport(valid ? asOf : null, storeId, feature !== false);
+  const r = q.data;
+  const rows = useMemo(() => (r ? (customer ? r.rows.filter((x) => x.customer_id === customer) : r.rows) : []), [r, customer]);
+  const customerName = customer ? (r?.by_customer.find((c) => c.customer_id === customer)?.name ?? "Cliente") : null;
+
+  return (
+    <FeatureGate feature="cuenta_corriente" featureLabel="Cuenta corriente">
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="w-44">
+            <Input label="Fecha de corte" type="date" value={asOf} max={today || undefined} onChange={(e) => setAsOf(e.target.value)} />
+          </div>
+          <GatedButton
+            feature="export_xlsx"
+            featureLabel="Exportar a Excel"
+            variant="secondary"
+            size="sm"
+            disabled={!r}
+            onClick={() =>
+              r &&
+              void exportXlsx(`pendientes-${r.as_of}`, [
+                {
+                  name: "Por cliente",
+                  title: "Pendientes de cuenta corriente por cliente",
+                  subtitle: `Al ${dmy(r.as_of)}`,
+                  columns: [
+                    { header: "Cliente", key: "name" },
+                    { header: "Comprobantes", key: "documents", type: "number" },
+                    { header: "Debe", key: "debit", type: "money" },
+                    { header: "A favor", key: "credit", type: "money" },
+                    { header: "Vencido", key: "overdue", type: "money" },
+                    { header: "Días de mora", key: "max_days_overdue", type: "number" },
+                    { header: "Saldo", key: "pending", type: "money" },
+                  ],
+                  rows: r.by_customer.map((c) => ({ ...c, name: c.name ?? "Cliente", credit: Math.abs(c.credit) })),
+                  totals: { debit: r.totals.debit, credit: Math.abs(r.totals.credit), overdue: r.totals.overdue, pending: r.totals.pending },
+                },
+                {
+                  name: "Comprobantes",
+                  title: "Comprobantes pendientes",
+                  subtitle: `Al ${dmy(r.as_of)}${r.truncated ? " (primeros 5000)" : ""}`,
+                  columns: [
+                    { header: "Cliente", key: "customer_name" },
+                    { header: "Fecha", key: "date_d", type: "date" },
+                    { header: "Comprobante", key: "kind_label" },
+                    { header: "Recibo", key: "receipt_no", type: "number" },
+                    { header: "Vence", key: "due_d", type: "date" },
+                    { header: "Días de mora", key: "days_overdue", type: "number" },
+                    { header: "Importe", key: "amount", type: "money" },
+                    { header: "Saldo", key: "pending", type: "money" },
+                  ],
+                  rows: r.rows.map((x) => ({
+                    ...x,
+                    customer_name: x.customer_name ?? "Cliente",
+                    date_d: localDate(x.date),
+                    due_d: localDate(x.due_date),
+                    kind_label: pendingKindLabel(x.kind),
+                  })),
+                },
+              ])
+            }
+          >
+            <Download size={15} /> XLSX
+          </GatedButton>
+        </div>
+        {!valid && <p className="text-sm text-muted-foreground">Elegí la fecha de corte.</p>}
+        {q.isLoading && <SpinnerBlock label="Calculando" />}
+        {q.error && <Callout tone="danger" title={errorText(q.error)} />}
+        {r && (
+          <>
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Kpi label="Saldo a la fecha" value={formatCurrency(r.totals.pending)} hint={`${r.totals.customers} cliente${r.totals.customers === 1 ? "" : "s"}`} />
+              <Kpi label="Debe" value={formatCurrency(r.totals.debit)} hint={`${r.totals.documents} comprobante${r.totals.documents === 1 ? "" : "s"}`} />
+              <Kpi label="Vencido" value={formatCurrency(r.totals.overdue)} tone={r.totals.overdue > 0 ? "danger" : undefined} />
+              <Kpi label="A favor sin imputar" value={formatCurrency(Math.abs(r.totals.credit))} />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Cada comprobante con lo que debía al {dmy(r.as_of)}: cuenta la fecha del comprobante y la del cobro que lo imputa. Los anulados no
+              cuentan.
+            </p>
+            {r.truncated && (
+              <Callout tone="warning" title="Hay más de 5000 comprobantes">
+                Los totales por cliente están completos; el detalle muestra los primeros 5000.
+              </Callout>
+            )}
+            {r.by_customer.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No había saldos pendientes al {dmy(r.as_of)}.</p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-border">
+                <table className="w-full">
+                  <thead className="bg-muted">
+                    <tr>
+                      <th className={TH}>Cliente</th>
+                      <th className={cn(TH, "text-right")}>Comprobantes</th>
+                      <th className={cn(TH, "text-right")}>Debe</th>
+                      <th className={cn(TH, "text-right")}>A favor</th>
+                      <th className={cn(TH, "text-right")}>Vencido</th>
+                      <th className={cn(TH, "text-right")}>Mora</th>
+                      <th className={cn(TH, "text-right")}>Saldo</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {r.by_customer.map((c) => (
+                      <tr key={c.customer_id} className={cn(customer === c.customer_id && "bg-muted/60")}>
+                        <td className={TD}>
+                          <button
+                            className="hover:underline"
+                            aria-pressed={customer === c.customer_id}
+                            onClick={() => setCustomer((cur) => (cur === c.customer_id ? null : c.customer_id))}
+                          >
+                            {c.name ?? "Cliente"}
+                          </button>
+                        </td>
+                        <td className={cn(TD, NUM)}>{c.documents}</td>
+                        <td className={cn(TD, NUM)}>{formatCurrency(c.debit)}</td>
+                        <td className={cn(TD, NUM)}>{c.credit ? formatCurrency(Math.abs(c.credit)) : ""}</td>
+                        <td className={cn(TD, NUM, c.overdue > 0 && "text-danger")}>{c.overdue ? formatCurrency(c.overdue) : ""}</td>
+                        <td className={cn(TD, NUM)}>{c.max_days_overdue ? `${c.max_days_overdue} d` : ""}</td>
+                        <td className={cn(TD, NUM, "font-semibold")}>{formatCurrency(c.pending)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {rows.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold">Comprobantes</p>
+                  {customerName && (
+                    <Badge tone="neutral" className="gap-1">
+                      {customerName}
+                      <button aria-label="Ver todos los clientes" onClick={() => setCustomer(null)}>
+                        <X size={12} />
+                      </button>
+                    </Badge>
+                  )}
+                </div>
+                <div className="overflow-x-auto rounded-xl border border-border">
+                  <table className="w-full">
+                    <thead className="bg-muted">
+                      <tr>
+                        {!customer && <th className={TH}>Cliente</th>}
+                        <th className={TH}>Fecha</th>
+                        <th className={TH}>Comprobante</th>
+                        <th className={TH}>Vence</th>
+                        <th className={cn(TH, "text-right")}>Mora</th>
+                        <th className={cn(TH, "text-right")}>Importe</th>
+                        <th className={cn(TH, "text-right")}>Saldo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {rows.map((x) => (
+                        <tr key={x.id}>
+                          {!customer && (
+                            <td className={TD}>
+                              <Link href={`/clientes/${x.customer_id}`} className="hover:underline">
+                                {x.customer_name ?? "Cliente"}
+                              </Link>
+                            </td>
+                          )}
+                          <td className={TD}>{dmy(x.date)}</td>
+                          <td className={TD}>
+                            {pendingKindLabel(x.kind)}
+                            {x.receipt_no != null && <span className="ml-1 text-xs text-muted-foreground">#{x.receipt_no}</span>}
+                          </td>
+                          <td className={TD}>{dmy(x.due_date)}</td>
+                          <td className={cn(TD, NUM, x.days_overdue > 0 && "text-danger")}>{x.days_overdue ? `${x.days_overdue} d` : ""}</td>
+                          <td className={cn(TD, NUM)}>{formatCurrency(x.amount)}</td>
+                          <td className={cn(TD, NUM, "font-semibold")}>{formatCurrency(x.pending)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </FeatureGate>
   );
 }
 

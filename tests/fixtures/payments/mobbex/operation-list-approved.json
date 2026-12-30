@@ -1,0 +1,34 @@
+{
+  "_source": "inferido: campos que lee pickOperationFromList + decideMobbex (supabase/functions/_shared/mobbex.ts); datos sintéticos, sin datos personales; forma de GET /p/entity/operations?reference=",
+  "description": "Listado por referencia (docs[] planos): elige la operación aprobada.",
+  "kind": "mobbex.operation_list",
+  "webhookType": "checkout",
+  "intent": {
+    "id": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+    "amount": 12500
+  },
+  "payload": {
+    "result": true,
+    "data": {
+      "docs": [
+        {
+          "uid": "op_fail0001",
+          "reference": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+          "status": "400",
+          "total": 12500
+        },
+        {
+          "uid": "op_ok00002",
+          "reference": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+          "status": "200",
+          "total": 12500,
+          "requestedTotal": 12500
+        }
+      ]
+    }
+  },
+  "expect": {
+    "status": "approved",
+    "amountCents": 1250000
+  }
+}

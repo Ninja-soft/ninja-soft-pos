@@ -13,6 +13,7 @@ import {
   Mail,
   NotebookPen,
   SlidersHorizontal,
+  TicketPercent,
   Trash2,
 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/Button";
@@ -29,6 +30,8 @@ import { exportXlsx } from "@/lib/utils/xlsx";
 import { downloadCustomerStatement, movementConcept as concept, statementRows } from "@/components/account/statementExport";
 import { todayIso } from "@/lib/account/terms";
 import { interestConcept } from "@/lib/account/interest";
+import { ccMovementHasEntry } from "@/lib/accounting/sources";
+import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { parseOverride, type AccountConfig } from "@/lib/account/config";
 import { useFeature } from "@/modules/saas/gating";
 import { useMyTenant } from "@/modules/tenants/hooks";
@@ -47,6 +50,8 @@ import {
 import { AccountLocked } from "@/components/account/AccountLocked";
 import { CollectModal } from "@/components/account/CollectModal";
 import { AccountActionModal, type AccountAction } from "@/components/account/AccountActionModal";
+import { FinancialCreditNoteModal, type FinancialCreditTarget } from "@/components/sales/FinancialCreditNoteModal";
+import { useRolePermissions } from "@/lib/permissions/useRole";
 import { CollectionItemModal, type CollectionItemType } from "@/components/account/CollectionItemModal";
 import { AccountConfigForm, isConfigValid } from "@/components/account/AccountConfigForm";
 import { InheritBadge } from "@/components/account/GroupAccountTermsCard";
@@ -123,6 +128,9 @@ export default function CustomerAccountPage() {
   const m = useAccountMutations();
   const [collectOpen, setCollectOpen] = useState(false);
   const [action, setAction] = useState<AccountAction | null>(null);
+  // PLT-53: nota de crédito por importe sin factura asociada.
+  const perms = useRolePermissions();
+  const [creditTarget, setCreditTarget] = useState<FinancialCreditTarget | null>(null);
   const [itemType, setItemType] = useState<CollectionItemType | null>(null);
 
   const openById = useMemo(() => new Map((st?.open_items ?? []).map((i) => [i.id, i])), [st]);
@@ -218,6 +226,15 @@ export default function CustomerAccountPage() {
                 {canManage && (
                   <Button variant="secondary" onClick={() => setAction({ type: "adjust", customerId: st.customer.id })}>
                     <SlidersHorizontal size={16} /> Ajuste
+                  </Button>
+                )}
+                {perms.allows("sales.credit_note") && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => setCreditTarget({ customerId: st.customer.id, customerName: st.customer.name })}
+                    title="Nota de crédito por un importe, sin factura asociada y sin tocar stock"
+                  >
+                    <TicketPercent size={16} /> Nota de crédito por importe
                   </Button>
                 )}
               </div>
@@ -325,9 +342,17 @@ export default function CustomerAccountPage() {
                               </div>
                             </div>
                           </div>
-                          {canManage && !x.voided_at && (
-                            <div className="mt-1 flex gap-3">
-                              {x.kind === "payment" && (
+                          {canManage && (!x.voided_at || ccMovementHasEntry(x.kind, x.sale_id)) && (
+                            <div className="mt-1 flex items-center gap-3">
+                              {/* H172: el asiento del recibo, ajuste o punitorio (sin contabilidad no se ve). */}
+                              {ccMovementHasEntry(x.kind, x.sale_id) && (
+                                <ViewEntryButton
+                                  sourceType="cc_movement"
+                                  sourceId={x.id}
+                                  className="h-auto px-0 py-0 text-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground"
+                                />
+                              )}
+                              {x.kind === "payment" && !x.voided_at && (
                                 <button
                                   className="text-xs font-medium text-muted-foreground hover:text-danger"
                                   onClick={() =>
@@ -342,7 +367,7 @@ export default function CustomerAccountPage() {
                                   Anular cobro
                                 </button>
                               )}
-                              {x.kind === "interest" && open && punitorios && (
+                              {x.kind === "interest" && !x.voided_at && open && punitorios && (
                                 <button
                                   className="text-xs font-medium text-muted-foreground hover:text-foreground"
                                   onClick={() => setAction({ type: "waive", movementId: x.id, open: Number(open.open) })}
@@ -488,6 +513,7 @@ export default function CustomerAccountPage() {
         customerName={st?.customer.name ?? ""}
       />
       <AccountActionModal action={action} onOpenChange={(o) => !o && setAction(null)} />
+      <FinancialCreditNoteModal target={creditTarget} onOpenChange={(o) => !o && setCreditTarget(null)} />
       <CollectionItemModal
         type={itemType}
         customerId={st?.customer.id ?? null}

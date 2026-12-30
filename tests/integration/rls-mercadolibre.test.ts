@@ -34,6 +34,7 @@ type Ctx = {
   tC: string;
   ownerA: User;
   viewerA: User;
+  managerA: User;
   ownerB: User;
   ownerC: User;
   userIds: string[];
@@ -142,7 +143,8 @@ describe.skipIf(!enabled)("Mercado Libre · aislamiento, ventas idempotentes y g
     ctx.viewerA = await makeUser(admin, `mlvwa-${STAMP}@test.local`, ctx.tA, "viewer");
     ctx.ownerB = await makeUser(admin, `mlowb-${STAMP}@test.local`, ctx.tB, "owner");
     ctx.ownerC = await makeUser(admin, `mlowc-${STAMP}@test.local`, ctx.tC, "owner");
-    ctx.userIds.push(ctx.ownerA.id, ctx.viewerA.id, ctx.ownerB.id, ctx.ownerC.id);
+    ctx.managerA = await makeUser(admin, `mlmga-${STAMP}@test.local`, ctx.tA, "manager");
+    ctx.userIds.push(ctx.ownerA.id, ctx.viewerA.id, ctx.managerA.id, ctx.ownerB.id, ctx.ownerC.id);
 
     const sA = await ctx.ownerA.client.from("stores").insert({ name: "Centro ML" } as never).select("id").single();
     if (sA.error || !sA.data) throw sA.error ?? new Error("store A");
@@ -325,6 +327,68 @@ describe.skipIf(!enabled)("Mercado Libre · aislamiento, ventas idempotentes y g
     await rpc(ctx.admin, "ml_rate_block", { p_account: ctx.accA, p_family: "stock", p_ms: 5000 });
     const w = await rpc(ctx.admin, "ml_rate_take", { p_account: ctx.accA, p_family: "stock", p_cost: 1 });
     expect(Number(w.data)).toBeGreaterThan(1000);
+  });
+
+  it("PLT-55: la cuenta nueva arranca en sólo lectura y sólo el dueño habilita la escritura (auditado)", async () => {
+    // La cuenta se creó sin mencionar la columna: el default de una cuenta nueva es false.
+    const { data: before } = await ctx.ownerA.client.from("ml_accounts").select("writes_enabled").eq("id", ctx.accA).single();
+    expect(before).toEqual({ writes_enabled: false });
+    expect((await rpc(ctx.admin, "ml_account_writes_enabled", { p_account: ctx.accA })).data).toBe(false);
+    // El cliente no lo consulta por la RPC del worker ni lo cambia por REST.
+    expect((await rpc(ctx.ownerA.client, "ml_account_writes_enabled", { p_account: ctx.accA })).error).not.toBeNull();
+    const rest = await ctx.ownerA.client.from("ml_accounts").update({ writes_enabled: true } as never).eq("id", ctx.accA);
+    expect(rest.error).not.toBeNull();
+    expect((await rpc(ctx.admin, "ml_account_writes_enabled", { p_account: ctx.accA })).data).toBe(false);
+
+    // Vista previa: la publicación vinculada y cuántas quedarían con 0.
+    const pv = await rpc(ctx.ownerA.client, "ml_writes_preview", { p_account: ctx.accA });
+    expect(pv.error).toBeNull();
+    expect(pv.data).toMatchObject({ writes_enabled: false, linked: 1, unlinked: 0 });
+    expect((await rpc(ctx.viewerA.client, "ml_writes_preview", { p_account: ctx.accA })).error?.message).toMatch(/forbidden/);
+    expect((await rpc(ctx.ownerB.client, "ml_writes_preview", { p_account: ctx.accA })).error?.message).toMatch(/not_found/);
+
+    // Solo lectura, encargado y otro negocio: no.
+    for (const u of [ctx.viewerA, ctx.managerA]) {
+      const r = await rpc(u.client, "ml_account_set_writes", { p_account: ctx.accA, p_enabled: true });
+      expect(r.error?.message).toMatch(/forbidden/);
+    }
+    expect((await rpc(ctx.ownerB.client, "ml_account_set_writes", { p_account: ctx.accA, p_enabled: true })).error?.message).toMatch(/not_found/);
+    expect((await rpc(ctx.admin, "ml_account_writes_enabled", { p_account: ctx.accA })).data).toBe(false);
+
+    // Un pausar descartado mientras estaba en sólo lectura (lo que deja el worker).
+    const dropped = await ctx.admin.from("ml_sync_jobs").insert({
+      tenant_id: ctx.tA, account_id: ctx.accA, kind: "item_status", dedupe_key: `item_status:${ctx.itemA}`,
+      ref: `MLA${ML_USER_A}`, payload: { status: "paused" }, status: "done", result: { note: "writes_disabled" },
+    } as never);
+    expect(dropped.error).toBeNull();
+
+    // El dueño sí: queda auditado y se reencola lo vinculado y el pausar descartado.
+    const ok = await rpc(ctx.ownerA.client, "ml_account_set_writes", { p_account: ctx.accA, p_enabled: true });
+    expect(ok.error).toBeNull();
+    expect(ok.data).toMatchObject({ ok: true, changed: true, writes_enabled: true });
+    expect((await rpc(ctx.admin, "ml_account_writes_enabled", { p_account: ctx.accA })).data).toBe(true);
+    const { data: logs } = await ctx.admin
+      .from("audit_logs")
+      .select("action, actor_user_id, after_data")
+      .eq("entity_id", ctx.accA)
+      .eq("action", "ml_writes_enabled");
+    expect(logs).toHaveLength(1);
+    expect((logs as { actor_user_id: string }[])[0]!.actor_user_id).toBe(ctx.ownerA.id);
+    const { count: pend } = await ctx.admin
+      .from("ml_sync_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("dedupe_key", `stock_push:${ctx.itemA}`)
+      .eq("status", "pending");
+    expect(pend).toBe(1);
+    const { data: st } = await ctx.admin
+      .from("ml_sync_jobs")
+      .select("payload")
+      .eq("dedupe_key", `item_status:${ctx.itemA}`)
+      .eq("status", "pending");
+    expect(st).toEqual([{ payload: { status: "paused" } }]);
+    // Repetir no cambia nada ni vuelve a auditar.
+    const again = await rpc(ctx.ownerA.client, "ml_account_set_writes", { p_account: ctx.accA, p_enabled: true });
+    expect(again.data).toMatchObject({ changed: false });
   });
 
   it("los clientes no ejecutan las RPC del worker", async () => {

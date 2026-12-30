@@ -1,0 +1,22 @@
+{
+  "_source": "docs.clover.com \"REST Pay Display API\" (Cloud Pay Display: POST/GET /connect/v1/payments y webhooks de app); inferido: campos que leen evaluateCloverPayment / payErrorOutcome / parseCloverWebhook (supabase/functions/_shared/clover.ts); datos sintéticos, sin datos personales",
+  "description": "AUTH (autorizado sin capturar): sigue pendiente.",
+  "kind": "clover.payment",
+  "intent": {
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    "amount": 15750.5
+  },
+  "payload": {
+    "payment": {
+      "id": "PAYCLV7Q2X",
+      "amount": 1575050,
+      "tipAmount": 0,
+      "result": "AUTH",
+      "externalPaymentId": "a1b2c3d4e5f64a7b8c9d0e1f2a3b4c5d"
+    }
+  },
+  "expect": {
+    "status": "pending",
+    "amountCents": 1575050
+  }
+}

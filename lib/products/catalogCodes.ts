@@ -145,6 +145,22 @@ export function saleUnitPrice(
   return Math.max(0, Math.min(full, wanted));
 }
 
+/**
+ * PLT-61: precio del bulto en la lista resuelta. Si la lista tiene un precio
+ * para ese bulto, pasa a ser el precio propio del bulto (pisa el de la ficha
+ * y el descuento %); si no, el bulto queda como está (derivado como siempre).
+ * El tope de saleUnitPrice sigue: nunca más que las unidades sueltas.
+ */
+export function withListPackPrice<T extends { id: string | null; price: number | null }>(
+  u: T,
+  listId: string | null | undefined,
+  prices: ReadonlyMap<string, number> | null | undefined,
+): T {
+  if (!u.id || !listId || !prices) return u;
+  const p = prices.get(`${listId}|${u.id}`);
+  return p != null && p > 0 ? { ...u, price: p } : u;
+}
+
 /** "Caja x 12". */
 export function saleUnitLabel(u: Pick<SaleUnit, "label" | "units">): string {
   return `${(u.label || "Bulto").trim()} x ${u.units}`;

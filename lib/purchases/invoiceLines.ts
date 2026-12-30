@@ -7,6 +7,7 @@
 
 import { round } from "./costs";
 import { vatFor, type VatLine } from "./invoices";
+import { validPackQty } from "./packs";
 
 export type InvoiceLineKind = "item" | "expense";
 
@@ -21,6 +22,8 @@ export interface InvoiceLineDraft {
   /** Sólo gastos (en los artículos es qty × costo). */
   net?: number | null;
   account_id?: string | null;
+  /** PLT-61: con bulto, qty son bultos (enteros) y unit_cost el costo del bulto. */
+  sale_unit_id?: string | null;
 }
 
 export function lineNet(l: InvoiceLineDraft): number {
@@ -47,6 +50,7 @@ export function validateLines(
     if (l.kind === "item") {
       if (!l.product_id) errors.push("Elegí el artículo de cada renglón.");
       if (!((Number(l.qty) || 0) > 0)) errors.push("La cantidad de cada artículo tiene que ser mayor a cero.");
+      else if (l.sale_unit_id && !validPackQty(Number(l.qty))) errors.push("Por bulto la cantidad va en bultos enteros.");
       if ((Number(l.unit_cost) || 0) < 0) errors.push("El costo no puede ser negativo.");
     } else {
       if (!String(l.description ?? "").trim()) errors.push("Escribí el detalle de cada gasto.");

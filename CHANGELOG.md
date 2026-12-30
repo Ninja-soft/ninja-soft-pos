@@ -19,6 +19,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 ### Security
 
 - **Tope de emails de confirmación de pedidos del catálogo (SEC-52 · ADR-256).** `public_catalog_order_create` limita en el servidor las confirmaciones que encola: por destinatario y negocio en 24 h y por negocio por hora. Pasado el tope el pedido se crea igual, el email no sale y el motivo queda en la columna nueva `sale_orders.confirmation_email` (no expuesta al Data API). Migración `20270208100000_sec52_tope_email_pedidos.sql`. Sin Edges para redeployar.
+- **API pública y ficha del QR: tres endurecimientos menores (SEC-57 · ADR-259).** El endpoint de token responde lo mismo (401 o 429, sin cabeceras `RateLimit-*`) para cualquier credencial inválida, con un límite de intentos por `client_id`; el límite por minuto de la credencial se cuenta sólo con credenciales válidas, así que un secreto equivocado ya no gasta la cuota de la API del cliente. Los errores de datos de la API devuelven `validation_error` con mensaje fijo y `details {reason, sqlstate}`, sin el texto interno de la base. La ficha pública del QR exige también la función `catalogo_publico` y no muestra artículos de compra (insumos). Migración `20270208140000_sec57_api_menores.sql`. Sin Edges para redeployar.
 
 ---
 

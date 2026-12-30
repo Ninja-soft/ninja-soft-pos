@@ -2,6 +2,7 @@
 // no consultan nada, sólo reacomodan lo que ya devolvieron las RPCs/consultas.
 import { addDays, differenceInCalendarDays, format, startOfDay } from "date-fns";
 import { es } from "date-fns/locale";
+import { arDayKey, arWeekdayHour } from "@/lib/reports/localDay";
 
 export interface DayPoint {
   key: string; // yyyy-MM-dd
@@ -55,7 +56,7 @@ export function weekdayIndex(d: Date): number {
   return (d.getDay() + 6) % 7;
 }
 
-/** Matriz día de semana × hora (hora local del navegador). */
+/** Matriz día de semana × hora (hora de Argentina, PRD-72). */
 export function hourMatrix(sales: { created_at: string; total: number }[]): {
   totals: number[][];
   counts: number[][];
@@ -63,10 +64,10 @@ export function hourMatrix(sales: { created_at: string; total: number }[]): {
   const totals = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
   const counts = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
   for (const s of sales) {
-    const d = new Date(s.created_at);
-    if (Number.isNaN(d.getTime())) continue;
-    const w = weekdayIndex(d);
-    const h = d.getHours();
+    const at = arWeekdayHour(s.created_at);
+    if (!at) continue;
+    const w = at.weekday;
+    const h = at.hour;
     totals[w]![h]! += Number(s.total) || 0;
     counts[w]![h]! += 1;
   }
@@ -83,7 +84,7 @@ export function byHour(totals: number[][]): number[] {
 export type CashMovementLite = { type: string; amount: number; created_at: string; payment_method?: string | null };
 
 /**
- * Flujo de caja diario a partir de cash_movements:
+ * Flujo de caja diario (día de Argentina) a partir de cash_movements:
  * ingresos = ventas + ingresos manuales; egresos = gastos + anulaciones.
  */
 export function cashFlowByDay(
@@ -96,7 +97,7 @@ export function cashFlowByDay(
   const inflow = new Array<number>(days.length).fill(0);
   const outflow = new Array<number>(days.length).fill(0);
   for (const m of movements) {
-    const key = format(new Date(m.created_at), "yyyy-MM-dd");
+    const key = arDayKey(m.created_at); // PRD-72: día de Argentina
     const i = idx.get(key);
     if (i == null) continue;
     const amt = Number(m.amount) || 0;

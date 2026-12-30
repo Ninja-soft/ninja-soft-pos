@@ -9567,3 +9567,32 @@ Ningún reporte operativo ni comercial agrupa hoy por `offline_sold_at`: el ries
 ### Rollback
 
 Revertir el PR (sólo UI, consultas de lectura y tests; sin migración).
+
+---
+
+## ADR-264: Los reportes agrupan por día y hora de Argentina, no por UTC (PRD-72)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208180000_prd72_reportes_dia_local.sql` · **Edge:** ninguna · **Base:** PRD-70 (ADR-261, inventario de fechas de los reportes)
+
+### Contexto
+
+En el inventario de PRD-70 apareció que `sales_report.by_day` agrupaba con `date_trunc('day', created_at)` sobre `timestamptz`. La sesión de la base corre en UTC, así que una venta de las 22:30 de Argentina (01:30 UTC del día siguiente) caía en el día siguiente en "Evolución de ventas", mientras `branch_compare_report` y `owner_dashboard_stats` ya usaban el día local. En el cliente, el heatmap día × hora y el flujo de caja por día usaban la zona del navegador.
+
+No existe una zona horaria por negocio: todo el sistema usa la zona fija `America/Argentina/Buenos_Aires` (más de 200 usos en migraciones; `AR_TZ` en `lib/sales/salesList.ts`).
+
+### Decisión
+
+1. **Zona de los reportes: `America/Argentina/Buenos_Aires`**, la misma que el resto del sistema. No se crea un concepto de zona por negocio (no hay clientes fuera de Argentina; si aparecen, es una feature propia).
+2. **Servidor:** `sales_report.by_day` usa `(created_at at time zone 'America/Argentina/Buenos_Aires')::date`. `internal_tenant_360` ("ventas de hoy" de la ficha 360 interna) cuenta desde las 00:00 de Argentina. Copias exactas de su última definición con las líneas marcadas (`tests/unit/prd72Migration.test.ts`); grants iguales.
+3. **Cliente:** `lib/reports/localDay.ts` (`arDayKey`, `arWeekdayHour`, `arDayStartIso`). El heatmap (`hourMatrix`) y el flujo de caja (`cashFlowByDay`) agrupan por día y hora de Argentina; los límites del rango de Reportes (y del período anterior) son la medianoche de Argentina del día elegido en el calendario. Con el navegador en Argentina no cambia nada; en otra zona, el cliente coincide con el servidor.
+4. **Auditoría sin cambios** (ya usan el día local o no agrupan por fecha): `branch_compare_report`, `owner_dashboard_stats.by_hour`, `report_profitability`, `report_dead_stock`, `ai_sales_summary`, `customer_360_*`, `staff_productivity`, `gastro_*_report`.
+5. **Fecha fiscal fuera de alcance:** `report_iva_ventas`, `libro_iva_data` y `cbte_fch` de ARCA ya usan el día de Argentina; no se tocan.
+
+### Riesgos y seguimiento
+
+- Los días históricos de "Evolución de ventas" cambian para las ventas de 21:00 a 24:00 (pasan a su día real). Los totales del período no cambian.
+- Quedan pantallas fuera de Reportes que arman el día con la zona del navegador o con `-3 h` fijo (p. ej. tesorería, impuestos, logística). En Argentina dan lo mismo; si se quiere unificar, usar `lib/reports/localDay.ts`.
+
+### Rollback
+
+Revertir el PR y aplicar una migración que recree `sales_report` (copia de `20270202160000`) e `internal_tenant_360` (copia de `20261107100200`).

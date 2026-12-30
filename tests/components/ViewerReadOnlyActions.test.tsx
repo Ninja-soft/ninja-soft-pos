@@ -4,8 +4,11 @@ import { HINT_READ_ONLY, navItemAllowed } from "@/lib/permissions/roles";
 
 // PRD-73: el solo lectura no ve acciones que la base le rechaza (Configuración
 // en el menú, "Nueva lista" en Listas de precios, abrir caja / cobrar en el POS).
+// PRD-74: en Listas de precios también Importar, Actualizar precios, el switch
+// "Activa" y editar / eliminar por fila.
 
 let role: string | null = "viewer";
+let priceLists: unknown[] = [];
 vi.mock("@/modules/tenants/hooks", () => ({
   useMyTenant: () => ({ data: { tenantId: "t1", role, canManage: role === "owner" || role === "manager" } }),
 }));
@@ -15,7 +18,7 @@ vi.mock("@/modules/saas/gating", () => ({ useFeature: () => true, useGating: () 
 vi.mock("@/modules/prices/proHooks", () => ({
   useApplyDuePrices: () => undefined,
   usePriceSettings: () => ({ data: { pro: false, mode: "simple", usd: false, require_approval: false } }),
-  usePriceProLists: () => ({ data: [] }),
+  usePriceProLists: () => ({ data: priceLists }),
   usePriceAssignments: () => ({ data: [] }),
   usePriceProMutations: () => ({
     saveSettings: { mutate: vi.fn() },
@@ -68,6 +71,55 @@ describe("PriceListsCard · Nueva lista", () => {
     const add = screen.getByRole("button", { name: "Nueva lista" });
     expect(add).not.toHaveAttribute("aria-disabled");
     expect(add).toBeEnabled();
+  });
+});
+
+describe("PriceListsCard · acciones de escritura (PRD-74)", () => {
+  const list = {
+    id: "l1",
+    name: "Mayorista",
+    channel: "pos",
+    kind: "fixed",
+    adjustment_pct: -10,
+    is_active: true,
+    pos_selectable: false,
+    base_list_id: null,
+    valid_from: null,
+    valid_to: null,
+  };
+  const buttons = () => [
+    screen.getByRole("button", { name: /Importar/ }),
+    screen.getByRole("button", { name: /Actualizar precios/ }),
+    screen.getByRole("button", { name: "Configurar lista" }),
+    screen.getByRole("button", { name: "Eliminar" }),
+  ];
+
+  it("solo lectura: Importar, Actualizar precios, editar y eliminar deshabilitados; Activa también", () => {
+    role = "viewer";
+    priceLists = [list];
+    render(<PriceListsCard />);
+    for (const b of buttons()) {
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      expect(b).toHaveAttribute("title", HINT_READ_ONLY);
+    }
+    const active = screen.getByRole("switch", { name: "Activa" });
+    expect(active).toBeDisabled();
+    expect(active).toHaveAttribute("title", HINT_READ_ONLY);
+    priceLists = [];
+  });
+
+  it("encargado: todo habilitado", () => {
+    role = "manager";
+    priceLists = [list];
+    render(<PriceListsCard />);
+    for (const b of buttons()) {
+      expect(b).not.toHaveAttribute("aria-disabled");
+      expect(b).toBeEnabled();
+    }
+    const active = screen.getByRole("switch", { name: "Activa" });
+    expect(active).toBeEnabled();
+    expect(active).not.toHaveAttribute("title");
+    priceLists = [];
   });
 });
 

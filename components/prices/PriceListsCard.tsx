@@ -32,7 +32,7 @@ import { PriceListEditorModal } from "@/components/prices/PriceListEditorModal";
 import { PriceListFormModal } from "@/components/prices/PriceListFormModal";
 import { BulkUpdateWizard, type WizardMode } from "@/components/prices/BulkUpdateWizard";
 import { FxDollarPanel } from "@/components/prices/FxDollarPanel";
-import { RoleButton } from "@/components/permissions/RoleGate";
+import { RoleButton, RoleIconButton } from "@/components/permissions/RoleGate";
 import { useRolePermissions } from "@/lib/permissions/useRole";
 import {
   FxIndexPanel,
@@ -55,7 +55,8 @@ export function PriceListsCard() {
   const { data: myTenant } = useMyTenant();
   const tenantId = myTenant?.tenantId;
   const isOwner = myTenant?.role === "owner";
-  // PRD-73: el solo lectura no crea listas (price_can_write lo rechaza).
+  // PRD-73/PRD-74: el solo lectura no crea, importa, actualiza, activa, edita
+  // ni elimina listas (price_can_write lo rechaza).
   const writeDenied = useRolePermissions().denied("operate");
   useApplyDuePrices();
   const { data: settings } = usePriceSettings();
@@ -133,18 +134,25 @@ export function PriceListsCard() {
               <Download size={15} /> Exportar
             </Button>
             {/* Importación con el asistente único (TX-4): revisión en el servidor y confirmación. */}
-            <GatedButton
-              feature="importacion_excel"
-              featureLabel="Importación Excel"
-              variant="secondary"
-              size="sm"
-              onClick={() => setImportOpen(true)}
-              disabled={busy}
-            >
-              <Upload size={15} /> Importar
-            </GatedButton>
+            {writeDenied ? (
+              <RoleButton denied={writeDenied} variant="secondary" size="sm">
+                <Upload size={15} /> Importar
+              </RoleButton>
+            ) : (
+              <GatedButton
+                feature="importacion_excel"
+                featureLabel="Importación Excel"
+                variant="secondary"
+                size="sm"
+                onClick={() => setImportOpen(true)}
+                disabled={busy}
+              >
+                <Upload size={15} /> Importar
+              </GatedButton>
+            )}
             {hasUsd && (
-              <Button
+              <RoleButton
+                denied={writeDenied}
                 variant="secondary"
                 size="sm"
                 onClick={() => {
@@ -153,9 +161,10 @@ export function PriceListsCard() {
                 }}
               >
                 <DollarSign size={15} /> Actualizar por dólar
-              </Button>
+              </RoleButton>
             )}
-            <Button
+            <RoleButton
+              denied={writeDenied}
               size="sm"
               onClick={() => {
                 setBulkMode(undefined);
@@ -163,7 +172,7 @@ export function PriceListsCard() {
               }}
             >
               <TrendingUp size={15} /> Actualizar precios
-            </Button>
+            </RoleButton>
           </div>
         </div>
 
@@ -318,11 +327,13 @@ export function PriceListsCard() {
                 <div className="flex shrink-0 items-center gap-2">
                   <Switch
                     checked={l.is_active !== false}
+                    disabled={writeDenied !== null}
+                    title={writeDenied ?? undefined}
                     onCheckedChange={(v) => m.updateList.mutate({ id: l.id, patch: { is_active: v } })}
                     label="Activa"
                   />
-                  <button
-                    type="button"
+                  <RoleIconButton
+                    denied={writeDenied}
                     title="Configurar lista"
                     aria-label="Configurar lista"
                     onClick={() => {
@@ -332,7 +343,7 @@ export function PriceListsCard() {
                     className="rounded p-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground"
                   >
                     <Pencil size={15} />
-                  </button>
+                  </RoleIconButton>
                   <button
                     type="button"
                     title="Precios por producto"
@@ -342,15 +353,15 @@ export function PriceListsCard() {
                   >
                     <Tags size={15} />
                   </button>
-                  <button
-                    type="button"
+                  <RoleIconButton
+                    denied={writeDenied}
                     title="Eliminar"
                     aria-label="Eliminar"
                     onClick={() => setToDelete(l)}
                     className="rounded p-1.5 text-muted-foreground transition hover:bg-muted hover:text-destructive"
                   >
                     <Trash2 size={15} />
-                  </button>
+                  </RoleIconButton>
                 </div>
               </div>
               );

@@ -67,6 +67,15 @@ export function useTenant360(tenantId: string) {
   });
 }
 
+// SEC-41: es mutación porque deja un audit_chain_verified; refresca el timeline.
+export function useVerifyAuditChain(tenantId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (fromSeq?: number | null) => opsApi.verifyAuditChain(tenantId, fromSeq),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["internal", "audit"] }),
+  });
+}
+
 export function useNotifySegment() {
   const qc = useQueryClient();
   return useMutation({

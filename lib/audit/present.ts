@@ -237,6 +237,7 @@ const ENTITIES: Record<string, EntityDef> = {
   supplier_invoices: { one: "Factura de proveedor", g: "f" },
   supplier_payments: { one: "Pago a proveedor", g: "m" },
   impersonation: { one: "Acceso como el negocio", g: "m" },
+  audit_chain: { one: "Cadena de auditoría", g: "f" },
 };
 
 /** Etiqueta singular de una entidad, con respaldo humanizado. */
@@ -302,6 +303,7 @@ const NAMED: Record<string, string> = {
   staff_permission_granted: "Permiso otorgado",
   staff_permission_revoked: "Permiso quitado",
   staff_level_set: "Nivel de staff cambiado",
+  audit_chain_verified: "Cadena de auditoría verificada",
   permission_role_created: "Rol creado",
   permission_role_updated: "Rol editado",
   permission_role_deleted: "Rol eliminado",

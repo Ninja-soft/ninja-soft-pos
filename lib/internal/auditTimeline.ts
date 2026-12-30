@@ -64,6 +64,7 @@ const KNOWN: Record<string, { label: string; category: AuditCategory }> = {
   member_reactivated_internal: { label: "Miembro reactivado (panel interno)", category: "access" },
   member_access_reset_internal: { label: "Acceso del miembro reseteado", category: "access" },
   staff_level_set: { label: "Nivel de staff cambiado", category: "access" },
+  audit_chain_verified: { label: "Cadena de auditoría verificada", category: "access" },
   flag_changed: { label: "Feature flag cambiada", category: "config" },
   industry_changed: { label: "Rubro cambiado", category: "config" },
   industry_preset_applied: { label: "Preset de rubro aplicado", category: "config" },

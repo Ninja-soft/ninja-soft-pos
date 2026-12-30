@@ -24,7 +24,7 @@
 --   * El cliente "E2E Cliente QA" con cuenta corriente (límite $100.000) y
 --     saldo: una venta a cuenta corriente con create_sale en un turno que se
 --     cierra contando lo esperado (todo por RPC, como el owner).
---   * OPS-28: una venta en efectivo a "E2E Cliente QA" de "QA Venta de días
+--   * OPS-28: una venta con débito a "E2E Cliente QA" de "QA Venta de días
 --     anteriores", en ese mismo turno, con la fecha movida 2 días atrás: el
 --     encargado la anula en permisos-roles.spec.ts (sales.void.past_days).
 --   * Un catálogo de Tiendita de regalo ("Catálogo QA local", tienda E2EQA,
@@ -285,10 +285,13 @@ begin
 end
 $e2e$;
 
--- 2b2) OPS-28: venta en efectivo a "E2E Cliente QA" de "QA Venta de días
+-- 2b2) OPS-28: venta con débito a "E2E Cliente QA" de "QA Venta de días
 --      anteriores" en el mismo turno, sólo si el turno abierto ya tiene la
 --      venta de 2b y esta venta no existe. Después se le mueve la fecha 2 días
---      atrás (como service_role): void_sale mira el día de created_at.
+--      atrás (como service_role): void_sale mira el día de created_at. Con
+--      débito y no en efectivo: el cierre de 2c tiene que dejar $0 en el
+--      cajón (si no, el POS pide confirmar la apertura en $0 y los specs que
+--      abren caja quedan trabados).
 do $e2e$
 declare
   v_shift uuid;
@@ -313,7 +316,7 @@ begin
     p_items => jsonb_build_array(jsonb_build_object(
       'product_id', 'e2e00000-0000-4000-8001-000000000004', 'quantity', 1,
       'unit_price', 700, 'discount', 0)),
-    p_payments => jsonb_build_array(jsonb_build_object('method', 'cash', 'amount', 700)),
+    p_payments => jsonb_build_array(jsonb_build_object('method', 'debit', 'amount', 700)),
     p_customer_id => 'e2e00000-0000-4000-8002-000000000001',
     p_cash_shift_id => v_shift
   );

@@ -125,7 +125,7 @@ test.describe("permisos por rol · solo lectura (viewer)", () => {
     // y la base rechaza open_cash_shift / create_sale al solo lectura.
     test.fail(true, "UX OPS-28: el POS ofrece abrir caja y cobrar al solo lectura");
     await gotoClean(page, "/pos");
-    await shellReady(page, "viewer");
+    // En el POS el menú lateral arranca oculto: el rol se ve por el aviso.
     await expect(readOnlyBanner(page)).toBeVisible();
     await expect(
       page.getByLabel("Buscar producto").or(page.getByPlaceholder("Escaneá o tipeá PLU, código o nombre")).first(),
@@ -146,7 +146,7 @@ test.describe("permisos por rol · encargado (manager)", () => {
   test("anula una venta de un día anterior", async ({ page }) => {
     await gotoClean(page, "/ventas");
     await shellReady(page, "manager");
-    // seed-e2e.sql (2b2): venta en efectivo a "E2E Cliente QA" de "QA Venta de
+    // seed-e2e.sql (2b2): venta con débito a "E2E Cliente QA" de "QA Venta de
     // días anteriores" con la fecha 2 días atrás.
     await page.getByPlaceholder("N°, ticket o cliente").fill(QA_CUSTOMER);
     const card = page

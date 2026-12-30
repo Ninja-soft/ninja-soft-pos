@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/client";
 import { appOrigin } from "@/lib/site";
 import type { MemberRole, MemberRow } from "@/supabase/functions/_shared/tenantMembers";
 import { parseTenant360, type Tenant360 } from "@/lib/internal/tenant360";
+import { parseAuditChainResult, type AuditChainResult } from "@/lib/internal/auditChain";
 import type { NotificationSeverity, NotificationType } from "@/modules/notifications/api";
 
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -180,6 +181,17 @@ export const opsApi = {
     const { data, error } = await rpc("internal_tenant_360", { p_tenant: tenantId });
     if (error) throw new Error(error.message);
     return parseTenant360(data);
+  },
+
+  // ── Verificación de la cadena de auditoría (SEC-41) ──────────────────────
+  // Cadena + ancla más reciente; la RPC lo registra como audit_chain_verified.
+  verifyAuditChain: async (tenantId: string, fromSeq?: number | null): Promise<AuditChainResult> => {
+    const { data, error } = await rpc("internal_audit_chain_verify", {
+      p_tenant: tenantId,
+      p_from_seq: fromSeq ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return parseAuditChainResult(data);
   },
 
   // ── Anuncios por segmento ─────────────────────────────────────────────────

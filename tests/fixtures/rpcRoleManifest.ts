@@ -232,7 +232,6 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "internal_clone_plan(p_tenant_id uuid, p_base_plan_key text, p_name text, p_monthly_price numeric)": { min: "internal" },
   "internal_collection_note_add(p_tenant uuid, p_kind text, p_outcome text, p_body text, p_next_action_at date)": { min: "internal" },
   "internal_collection_note_void(p_note uuid, p_reason text)": { min: "internal" },
-  "internal_cron_status()": { min: "internal" },
   "internal_delete_notification(p_id uuid)": { min: "internal" },
   "internal_delete_notification_batch(p_batch uuid)": { min: "internal" },
   "internal_dunning_ladder_archive(p_id uuid, p_reason text)": { min: "internal" },

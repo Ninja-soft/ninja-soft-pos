@@ -32,6 +32,7 @@ import {
   Store,
   Sun,
   Tag,
+  Timer,
   UserCog,
   Users,
   Webhook,
@@ -86,6 +87,8 @@ const NAV = [
   { href: "/internal/webhooks", label: "Webhooks", icon: Webhook },
   // Incidentes de operación y alertas por email (OPS-36 · ADR-230).
   { href: "/internal/ops", label: "Incidentes", icon: Siren },
+  // Estado de los jobs de pg_cron, sólo lectura (OPS-37 · ADR-265).
+  { href: "/internal/ops/crons", label: "Crons", icon: Timer },
   { href: "/internal/arca", label: "ARCA", icon: FileCheck2 },
   // Runbooks de soporte (F16 · H85, ADR-091).
   { href: "/internal/runbooks", label: "Runbooks", icon: BookOpenCheck },
@@ -116,6 +119,12 @@ export function InternalShell({
   const [pwOpen, setPwOpen] = useState(false);
   const [pfOpen, setPfOpen] = useState(false);
   const isDark = theme === "ninja-dark" || theme === "ninja-noir";
+  // La sección más específica que contiene la ruta (/internal/ops/crons no marca también Incidentes).
+  const activeHref =
+    pathname === "/internal"
+      ? "/internal"
+      : NAV.filter((it) => it.href !== "/internal" && (pathname === it.href || pathname.startsWith(it.href + "/")))
+          .sort((a, b) => b.href.length - a.href.length)[0]?.href ?? null;
 
   const { data: me, isLoading: meLoading } = useQuery({
     queryKey: ["internal-shell-profile"],
@@ -167,10 +176,7 @@ export function InternalShell({
       <div className="slim-scrollbar -mx-1 mt-2 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1">
         {NAV.map((it) => {
           const Icon = it.icon;
-          const active =
-            it.href === "/internal"
-              ? pathname === "/internal"
-              : pathname === it.href || pathname.startsWith(it.href + "/");
+          const active = it.href === activeHref;
           return (
             <Link
               key={it.href}

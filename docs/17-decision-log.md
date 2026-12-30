@@ -9374,3 +9374,38 @@ Redeploy de `ml_worker` anterior (opcional: el comportamiento es el mismo); `dro
 ### Rollback
 
 Re-aplicar `public_catalog_order_create` de `20270202190000_sec51_trusted_client_ip.sql`; la columna y el índice pueden quedar (o `alter table sale_orders drop column confirmation_email;`).
+
+---
+
+## ADR-257: Links públicos de presupuestos y seguimiento de pedidos: estado del negocio, feature y vencimiento (SEC-54 · SEC-55)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208130000_sec54_presupuesto_publico_estado.sql` · **Edge:** ninguna · **Base:** ADR-122/123 (presupuestos), ADR-130 (pedidos del catálogo), ADR-205 (SEC-34)
+
+### Contexto
+
+`quote_public_get`, `quote_public_respond` y `public_catalog_order_status` (anon, por token) no miraban si el negocio seguía activo ni si su plan incluía la función: un negocio suspendido o dado de baja, o que bajó de plan, seguía exponiendo presupuestos (con datos del cliente) y pedidos. El link de un presupuesto se podía leer para siempre, y `quote_public_respond` aceptaba presupuestos en borrador (con token generado por un envío por email fallido, o vueltos a borrador al editarlos después de enviarlos).
+
+### Decisión
+
+1. **Negocio:** `tenants.deleted_at is null` y `status in ('trial', 'active')`, el mismo criterio inline que `public_catalog` y `public_catalog_order_create` (no hay helper compartido; agregar uno sumaba una función SECURITY DEFINER con `p_tenant` a la superficie).
+2. **Feature:** `tenant_has_feature_for(tenant, 'presupuestos')` en los dos RPC de presupuestos y `'catalogo_pedidos'` en el seguimiento (la feature que crea esos pedidos).
+3. **Vencimiento de lectura del presupuesto** (columnas existentes, sin esquema nuevo):
+   - con validez: el link abre hasta `valid_until + 30 días` (en ese margen se ve como vencido y no se responde, como antes);
+   - sin vencimiento (`valid_until` null): hasta 180 días desde `updated_at` (editarlo, enviarlo o responderlo lo renueva).
+4. **Respuesta genérica:** cualquier bloqueo devuelve lo mismo que un token inexistente: `null` en las lecturas y `quote_not_found` en `quote_public_respond`, para no revelar el estado del negocio.
+5. **SEC-55:** `quote_public_respond` responde sólo presupuestos en `sent`; un borrador da `quote_not_found`. `quote_share` ya pasa `draft → sent` y `quote_email_finish` lo hace con al menos un envío bueno; no cambian.
+6. La página pública `/presupuesto/[token]` muestra un mensaje claro cuando el link no abre (no válido, vencido o no disponible) y, para un borrador, avisa que el negocio lo está actualizando sin mostrar los botones.
+
+Cuerpos copiados de `20270201100000_sec34_public_rpc_rate_limit.sql` con los bloques marcados (`tests/unit/sec54Migration.test.ts` compara la copia). Firma, volatilidad, `search_path` y grants no cambian.
+
+**Alternativas descartadas.** (a) Vencer el link N días después de `sent_at`: `sent_at` no se renueva al reenviar (`coalesce`), así que cortaba presupuestos reeditados y reenviados. (b) Bloquear también la lectura de borradores: el cliente que abre el link mientras el negocio edita vería "no disponible"; mostrarlo sin botones es más claro. (c) Incluir `past_due` como activo: se siguió el criterio del catálogo; si molesta en la gracia de cobro, se amplía en las tres funciones a la vez.
+
+### Riesgos y seguimiento
+
+- Un negocio moroso (`past_due`) deja de exponer sus links mientras regulariza (igual que el catálogo).
+- Un presupuesto aceptado o convertido deja de verse 30 días después de su validez; si el negocio lo necesita, lo reenvía editado o lo descarga.
+- El token sigue en texto plano (SEC-53, aparte).
+
+### Rollback
+
+Re-aplicar las tres funciones de `20270201100000_sec34_public_rpc_rate_limit.sql`.

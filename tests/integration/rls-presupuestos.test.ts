@@ -241,6 +241,83 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
     expect(helper.error).not.toBeNull();
   }, 90_000);
 
+  // SEC-54 / SEC-55 (ADR-257): el link responde sólo con el negocio activo, la
+  // feature en el plan y el link vigente; si no, igual que un token inexistente.
+  // Sólo se responde un presupuesto enviado.
+  it("SEC-54/55: negocio suspendido, feature apagada, link vencido y borrador", async () => {
+    const mk = async () => {
+      const r = await rpc(ctx.cashierA, "quote_save", {
+        p_quote: { validity_days: 10, customer_name: "Cliente SEC-54" },
+        p_items: [{ name: "Servicio", quantity: 1, unit_price: 1000 }],
+      });
+      expect(r.error).toBeNull();
+      const id = (r.data as { id: string }).id;
+      const sh = await rpc(ctx.ownerA, "quote_share", { p_id: id });
+      expect(sh.error).toBeNull();
+      return { id, token: (sh.data as { token: string }).token };
+    };
+    const get = (token: string) => rpc(ctx.anon, "quote_public_get", { p_token: token });
+    const respond = (token: string) =>
+      rpc(ctx.anon, "quote_public_respond", { p_token: token, p_accept: true, p_name: "María Pérez" });
+
+    // Enviado y en regla: se ve.
+    const ok = await mk();
+    const seen = await get(ok.token);
+    expect(seen.error).toBeNull();
+    expect((seen.data as { status: string }).status).toBe("sent");
+
+    // Negocio suspendido: lectura null y respuesta genérica.
+    await ctx.admin.from("tenants").update({ status: "suspended" }).eq("id", ctx.tenantA);
+    try {
+      const g = await get(ok.token);
+      expect(g.error).toBeNull();
+      expect(g.data).toBeNull();
+      expect((await respond(ok.token)).error?.message).toMatch(/^quote_not_found$/);
+    } finally {
+      await ctx.admin.from("tenants").update({ status: "active" }).eq("id", ctx.tenantA);
+    }
+
+    // Feature apagada: lo mismo.
+    const { data: flag } = await ctx.admin.from("feature_flags").select("id").eq("key", "presupuestos").single();
+    const flagId = (flag as { id: string }).id;
+    await ctx.admin.from("tenant_feature_flags").update({ enabled: false } as never).eq("tenant_id", ctx.tenantA).eq("feature_flag_id", flagId);
+    try {
+      expect((await get(ok.token)).data).toBeNull();
+      expect((await respond(ok.token)).error?.message).toMatch(/^quote_not_found$/);
+    } finally {
+      await ctx.admin.from("tenant_feature_flags").update({ enabled: true } as never).eq("tenant_id", ctx.tenantA).eq("feature_flag_id", flagId);
+    }
+    expect((await get(ok.token)).data).not.toBeNull();
+
+    // Vencido hace más de 30 días: el link ya no abre.
+    const old = await mk();
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const upd = await ctx.admin
+      .from("quotes" as never)
+      .update({ issue_date: day(-60), valid_until: day(-40) } as never)
+      .eq("id", old.id);
+    expect(upd.error).toBeNull();
+    expect((await get(old.token)).data).toBeNull();
+    expect((await respond(old.token)).error?.message).toMatch(/^quote_not_found$/);
+    // Vencido hace menos de 30 días: se ve como vencido y no se responde.
+    await ctx.admin.from("quotes" as never).update({ valid_until: day(-5) } as never).eq("id", old.id);
+    expect((await get(old.token)).data).toMatchObject({ status: "expired" });
+    expect((await respond(old.token)).error?.message).toMatch(/quote_expired/);
+
+    // Borrador con token (p. ej. editado después de enviarlo): se ve, no se responde.
+    const draft = await mk();
+    await ctx.admin.from("quotes" as never).update({ status: "draft" } as never).eq("id", draft.id);
+    expect((await get(draft.token)).data).toMatchObject({ status: "draft" });
+    expect((await respond(draft.token)).error?.message).toMatch(/^quote_not_found$/);
+    const still = await ctx.admin.from("quotes" as never).select("status").eq("id", draft.id).single();
+    expect((still.data as unknown as { status: string }).status).toBe("draft");
+
+    // El enviado en regla se sigue respondiendo.
+    const acc = await respond(ok.token);
+    expect(acc.error).toBeNull();
+    expect((acc.data as { status: string }).status).toBe("accepted");
+  }, 90_000);
+
   it("conversión: la venta normal + quote_link_sale; el tipo llega al renglón vendido", async () => {
     const sale = await rpc(ctx.cashierA, "create_sale", {
       p_items: [{ product_id: ctx.service, quantity: 2, unit_price: 20000, discount: 0 }],

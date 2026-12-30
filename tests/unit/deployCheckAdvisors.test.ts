@@ -92,6 +92,15 @@ describe("deploy-check · advisors", () => {
     expect(f[0]?.detail).toMatch(/^3 > umbral 2: public\.public_catalog, public\.api_token_issue, public\.secreta$/);
   });
 
+  it("extension_in_public: pg_net y pg_trgm entran en el umbral, una tercera da A1", () => {
+    const ext = (name: string) => ({ ...lint("extension_in_public", "WARN", name, "extension"), cache_key: `extension_in_public_${name}` });
+    const rules: Baseline = { advisors: { extension_in_public: { max: 2, severity: "error" } } };
+    expect(mod.checkAdvisors(mod.parseAdvisors({ lints: [ext("pg_net"), ext("pg_trgm")] }), rules)).toEqual([]);
+    const f = mod.checkAdvisors(mod.parseAdvisors({ lints: [ext("pg_net"), ext("pg_trgm"), ext("unaccent")] }), rules);
+    expect(f.map((x) => `${x.code}:${x.severity}:${x.object}`)).toEqual(["A1:error:extension_in_public"]);
+    expect(f[0]?.detail).toMatch(/public\.unaccent/);
+  });
+
   it("en el umbral no hay hallazgos", () => {
     const p = mod.parseAdvisors({ lints: FIXTURE.lints.slice(0, 2) });
     expect(mod.checkAdvisors(p, BASELINE, ["public_catalog", "api_token_issue"])).toEqual([]);
@@ -102,6 +111,8 @@ describe("deploy-check · advisors", () => {
     const baseline = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "security-baseline.json"), "utf8")) as Baseline;
     expect(baseline.advisors.anon_security_definer_function_executable).toMatchObject({ max: 20, severity: "error" });
     expect(baseline.advisors.function_search_path_mutable).toMatchObject({ max: 0, severity: "error" });
+    // SEC-18 (ADR-263): pg_net y pg_trgm aceptadas en public; una tercera corta.
+    expect(baseline.advisors.extension_in_public).toMatchObject({ max: 2, severity: "error" });
     const allow = mod.allowlistNames(
       JSON.parse(fs.readFileSync(path.join(ROOT, "supabase", "security", "anon-allowlist.json"), "utf8")),
     );

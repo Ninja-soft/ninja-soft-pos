@@ -9570,6 +9570,87 @@ Revertir el PR (sólo UI, consultas de lectura y tests; sin migración).
 
 ---
 
+## ADR-262: "Verificar cadena" en el panel interno con una RPC envoltorio que audita (SEC-41)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208170000_sec41_audit_chain_verified.sql` · **Edge:** ninguna · **Base:** ADR-083 (cadena), ADR-207 (ancla, SEC-40), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+`audit_chain_verify(tenant)` y `audit_chain_verify_anchor(fecha)` existían sólo para SQL: no había botón en `/internal` y ninguna dejaba rastro, así que el staff podía revisar la cadena de un negocio sin que quedara en `audit_logs` (principio 3). Además `audit_chain_verify_anchor` pide una fecha y la tabla `audit_anchors` no tiene acceso para `authenticated`, así que el front no podía saber cuál es la última ancla.
+
+### Decisión
+
+1. **RPC nueva `internal_audit_chain_verify(p_tenant, p_from_seq default null)`**, SECURITY DEFINER, mismo guard que las otras dos (staff en `internal_scope()` o `service_role`; todos los niveles internos leen auditoría cross-tenant, docs/06 §3). No se redefine `audit_chain_verify` (no hay cuerpos copiados): llamarla desde SQL o desde la Edge del ancla sigue sin escribir nada.
+2. Devuelve `{ ok, chain, anchor, verified_at }`: `chain` es el resultado de `audit_chain_verify` con cada problema enriquecido con su fila (`row`: id, seq, created_at, action, entity_type; `null` si no existe, p. ej. `tail_missing`); `anchor` es la última fila de `audit_anchors` verificada con `audit_chain_verify_anchor`, con la cabeza anclada del negocio, `tenant_ok` (sin problemas de ese negocio ni `digest_mismatch`) y el total de problemas del ancla. `ok` = cadena ok y ancla del negocio ok; un negocio sin cabeza anclada (sin filas selladas ese día) no es un problema.
+3. **Auditoría:** inserta `audit_chain_verified` (`entity_type = 'audit_chain'`, `entity_id` = negocio, actor = el staff, `after_data` con el resumen: ok, checked, seqs, tipos de problema, fecha del ancla) en la cadena del propio negocio, después de verificar y antes de responder. Queda visible en el visor del dueño como acción del staff, igual que los accesos como el negocio.
+4. **UI:** tarjeta "Integridad de la cadena" arriba del timeline de la pestaña Auditoría (`components/internal/AuditChainVerifyCard.tsx`, mutación de TanStack Query que refresca el timeline). Con 20.000 filas o más la verificación es parcial y ofrece "Seguir desde #N" (`p_from_seq`).
+
+### Riesgos y seguimiento
+
+- Verificar el ancla recorre todas las cabezas del día (un index lookup por negocio): barato hoy; si crece mucho, filtrar por negocio en una variante de `audit_chain_verify_anchor`.
+- Cada clic suma una fila a la cadena del negocio. Sin tope: es una acción manual del staff.
+- Sin screenshots: el repo no tiene un harness visual local sin credenciales de producción (la receta `/verify` usa prod).
+
+### Rollback
+
+`drop function public.internal_audit_chain_verify(uuid, bigint);` y sacar la tarjeta de la pestaña. Las filas `audit_chain_verified` quedan (la auditoría es inmutable).
+
+---
+
+## ADR-263: Extensiones en public aceptadas (pg_net, pg_trgm) (SEC-18)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** SEC-04 (`deploy-check --advisors`, `scripts/security-baseline.json`), PLT-49 (`20270207220000_plt49_busqueda_sin_acentos`, `unaccent` en `extensions`)
+
+### Contexto
+
+El advisor de seguridad de Supabase `extension_in_public` (WARN) marca dos extensiones instaladas en el schema `public`: `pg_net` (`20260608420000_email_autosend.sql`) y `pg_trgm` (`20260608380000_tiendita_catalogs.sql`, repetida sin schema en `20270207220000_plt49_busqueda_sin_acentos.sql`). Las dos se crearon con `create extension if not exists …` sin `with schema`. El resto ya está fuera de `public`: `pgcrypto` en `extensions` (default de Supabase), `pg_cron` en `pg_catalog`/`cron`, `unaccent` en `extensions` (PLT-49, explícito).
+
+Inventario de índices que usan las clases de operadores de `pg_trgm`, sacado de `supabase/migrations/` (grep de `gin_trgm_ops`, `gist_trgm_ops`, `similarity(`, `word_similarity`, `%`, `<%`, `%>`, `<->`):
+
+| Índice | Tabla | Expresión | Migración |
+|---|---|---|---|
+| `catalog_products_titulo_trgm_idx` | `public.catalog_products` | `gin (titulo gin_trgm_ops)` | `20260608380000_tiendita_catalogs.sql` |
+| `catalog_items_titulo_trgm_idx` | `public.catalog_items` | `gin (titulo gin_trgm_ops)` | `20261111200000_catalogo_maestro_ean.sql` |
+| `products_search_text_trgm_idx` | `public.products` | `gin (public.product_search_text(name, sku, barcode, plu, tags) gin_trgm_ops)` | `20270207220000_plt49_busqueda_sin_acentos.sql` |
+| `customers_search_text_trgm_idx` | `public.customers` | `gin (public.customer_search_text(name, document_number, phone) gin_trgm_ops)` | `20270207220000_plt49_busqueda_sin_acentos.sql` |
+
+No hay índices `gist_trgm_ops` ni llamadas a `similarity()` / `word_similarity()` ni a los operadores trigram (`%`, `<%`, `%>`, `<->`): los cuatro índices sirven a `ilike` / `like` (catálogo maestro, Tiendita, `product_search`, `customer_search`). `gin_trgm_ops` aparece sin calificar en las cuatro definiciones.
+
+`pg_net` deja sus objetos en el schema `net` (`net.http_post`, `net.http_get`, colas `net.http_request_queue` / `net._http_response`); lo que queda en `public` es sólo el registro de la extensión. Lo usan unas 25 migraciones (crons de ARCA, Mercado Libre, envíos, delivery, cotización, NubCeo, billing, alertas, backups, emails automáticos y otros) vía `net.http_*`.
+
+### Decisión
+
+1. No se mueve ninguna de las dos. Quedan aceptadas en `public`.
+2. `scripts/security-baseline.json` suma `extension_in_public` con `max: 2` y severidad `error`: si aparece una tercera extensión en `public`, `deploy-check --advisors` (drift nocturno) da A1. El test `tests/unit/deployCheckAdvisors.test.ts` fija el umbral y el caso de la tercera extensión.
+3. Regla para migraciones nuevas: toda extensión nueva va con `create extension if not exists <x> with schema extensions` (como `unaccent` en PLT-49).
+4. Se revisa si Supabase ofrece un camino soportado para mover `pg_net`, o si se rehace la búsqueda del catálogo por otro motivo (ahí se aprovecha para mover `pg_trgm`).
+
+### Por qué no se mueven
+
+**`pg_trgm`.** Es relocatable (`alter extension pg_trgm set schema extensions`), pero el cambio no es gratis:
+- Los cuatro índices quedan atados por OID a la opclass y sobreviven el `set schema`, pero su definición pasa a deparsearse como `extensions.gin_trgm_ops`. Si en cambio se mueve con drop/create (la otra vía), los cuatro índices se caen y hay que reconstruirlos; `products` y `customers` son tablas calientes y, como ya advierte PLT-49, un `create index` sin `CONCURRENTLY` frena las escrituras (ventas) mientras se arma.
+- Las migraciones ya aplicadas son inmutables: siguen diciendo `create extension if not exists pg_trgm` (sin schema) y `gin_trgm_ops` sin calificar. En una base nueva (local, CI, restore) se crearía en `public` y los índices resolverían la opclass por `search_path`; producción quedaría distinta del repo (drift) salvo con una migración correctiva que haga el `set schema` en todos los entornos, y cualquier índice nuevo tendría que calificar `extensions.gin_trgm_ops`.
+- Las funciones fijan `search_path = public, pg_temp` (SEC-15/SEC-16): una función que use `similarity()` o `%` dejaría de encontrarlos con la extensión en `extensions`. Hoy ninguna los usa, pero sería una trampa para la próxima.
+- PostgREST no expone nada de `pg_trgm` que el front use; moverla no cambia el Data API, pero tampoco gana nada visible: el riesgo que marca el advisor (objetos de la extensión expuestos en el schema de la API) es bajo para `pg_trgm`, cuyas funciones son de cálculo puro sobre texto.
+
+**`pg_net`.** No es relocatable (`alter extension pg_net set schema` falla). Moverla obliga a `drop extension pg_net` + `create extension pg_net with schema extensions`, lo que borra la cola y las respuestas pendientes de `net` y, en la ventana, rompe todos los crons y triggers que llaman `net.http_*`. Supabase la gestiona como extensión de plataforma (Database Webhooks la usa) y esa operación no se puede hacer de forma segura desde una migración versionada. Sus funciones viven en `net`, no en `public`, así que el registro en `public` no expone nada nuevo por PostgREST.
+
+### Alternativas descartadas
+
+- Mover `pg_trgm` con una migración `alter extension … set schema extensions`: posible, pero deja migraciones viejas y nuevas con supuestos distintos sobre dónde está la opclass, sin una mejora de seguridad concreta. Se reconsidera junto con un rediseño de la búsqueda.
+- Silenciar el lint sin umbral: no avisaría si alguien agrega una extensión nueva en `public`.
+
+### Riesgos y seguimiento
+
+- Si Supabase cambia el nivel del lint a ERROR, el umbral lo cubre igual (no da A3 porque está en el baseline).
+- Si se instala otra extensión sin `with schema`, el drift nocturno corta con A1: corregir la migración, no subir el umbral.
+
+### Rollback
+
+Revertir el PR (sólo docs, baseline y test; sin migración).
+
+---
+
 ## ADR-264: Los reportes agrupan por día y hora de Argentina, no por UTC (PRD-72)
 
 **Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208180000_prd72_reportes_dia_local.sql` · **Edge:** ninguna · **Base:** PRD-70 (ADR-261, inventario de fechas de los reportes)

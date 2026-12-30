@@ -32,6 +32,7 @@ import { ImpersonationCard } from "@/components/internal/ImpersonationCard";
 import { Tenant360Card } from "@/components/internal/Tenant360Card";
 import { TenantMembersCard } from "@/components/internal/TenantMembersCard";
 import { TenantAuditTimeline } from "@/components/internal/TenantAuditTimeline";
+import { AuditChainVerifyCard } from "@/components/internal/AuditChainVerifyCard";
 import { TenantLifecycleCard } from "@/components/internal/TenantLifecycleCard";
 import { ActivationCard } from "@/components/internal/ActivationCard";
 import { Card, CardContent } from "@/components/ui/Card";
@@ -683,6 +684,7 @@ export default function InternalTenantDetail({
         {tab === "auditoria" && (
           <section>
             <SectionHeader title="Auditoría" description="Todo lo que pasó en este negocio, filtrable." />
+            <AuditChainVerifyCard tenantId={params.id} />
             <TenantAuditTimeline tenantId={params.id} />
           </section>
         )}

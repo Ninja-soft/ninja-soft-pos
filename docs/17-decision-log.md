@@ -8562,6 +8562,18 @@ La NC de una devolución ya escalaba los `Tributos` al total devuelto (`scaleBre
 
 `drop trigger sale_return_tax_lines_sync on public.sale_returns;` y restaurar `report_iva_ventas` (20261028100200) y `acc_sync_sale_return` (20270112100000). La tabla puede quedar.
 
+### Adenda FIS-070 (2026-12-29)
+
+**Migración:** `20270208110000_fis070_nc_parciales_centavos.sql` · **Edge:** `arca_wsfe` (redeploy: `_shared/arca/comprobante.ts` y `worker.ts`).
+
+Resuelve los tres seguimientos de arriba:
+
+1. **NC parciales sobre lo que queda.** `scaleBreakdown(full, total, prior)` repite las NC anteriores de la misma factura (los totales de las devoluciones previas, orden `created_at, id`) sobre lo que quedaba y reparte la NC actual sobre lo que queda. Como el resto mayor con total ≤ Σ restos nunca da más que el resto de un componente, la suma de las NC no pasa la factura en ningún componente y la que la completa lleva justo el resto. La NC de anulación usa todas las devoluciones. Sin anteriores, o si no cierran con esta NC (suman más que la factura), el cálculo es el de siempre. La lista sale de `_sale_return_prior_totals` / `_arca_prior_credits` (sólo `service_role`) y viaja en `arca_snapshot.prior_credits` y en cada comprobante de `libro_iva_data` (el Libro recalcula la NC como el worker). `_sale_return_perception_split` hace el mismo recorrido en SQL, así la reversa registrada coincide al centavo con el `Tributos` de cada NC. Descartado: escalar por el acumulado (`alloc(prev + esta) − alloc(prev)`), porque el resto mayor no es monótono (paradoja de Alabama) y podía dar un componente negativo.
+2. **`allocate` en BigInt** (comprobante y NC financiera, que ahora usa el de `lib/tax/engine`), igual que `_tax_allocate`.
+3. **`by_store[].perceptions` neto** de las reversas de devoluciones del período (una sucursal con sólo devoluciones en el período aparece con ventas en cero).
+
+Sin backfill: las reversas ya registradas coinciden con las NC ya emitidas. Queda afuera: las NC financieras (PLT-53) no entran en el recorrido (traen su propio desglose prorrateado); una devolución posterior a una NC financiera sigue escalando sin contarla.
+
 ---
 
 ## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)
@@ -9377,6 +9389,38 @@ Re-aplicar `public_catalog_order_create` de `20270202190000_sec51_trusted_client
 
 ---
 
+## ADR-257: Barrido del reenvío del comprobante con CAE: reintentos, lease, guarda contra `send_receipt_email` y CAEA (FIS-071)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208120000_fis071_reenvio_cae_barrido.sql` · **Edges:** `arca_wsfe`, `send_receipt_email` · **Base:** ADR-244 (FIS-003), ADR-243 (FIS-009, `arca_any_due`)
+
+### Contexto
+
+ADR-244 dejó cinco huecos en "Riesgos y seguimiento": un envío fallido no se reintentaba; si la Edge moría entre el encolado y el cierre, el email quedaba `pending` para siempre; carrera con `send_receipt_email` (grababa `receipt_emailed_at` después del SMTP: si el CAE llegaba mientras salía el provisorio, el reenvío no salía; y un reenvío en cola podía salir aunque el cajero ya hubiera mandado el comprobante con CAE); un CAEA no disparaba el reenvío; y el envío corría dentro del procesamiento del comprobante (hasta 25 s por un SMTP colgado).
+
+### Decisión
+
+1. **El worker sólo encola.** `afterApproved` llama a `arca_cae_email_enqueue` (una RPC) y nada más; también después de emitir con CAEA (`tryCaea`, después de `setQr`). `arca_cae_email_enqueue` acepta `emission_type` `CAE` o `CAEA` y devuelve `emission_type`; el email dice "CAEA" en ese caso.
+2. **Barrido al final del tick del cron** (`sweepCaeEmails`, `_shared/arca/caeEmail.ts`): después de la cola fiscal y la conciliación de series, de a un email, sólo si queda presupuesto para un envío completo (no toma uno que no llegue a cerrar), con **8 s de timeout** por envío. Sin cron nuevo: `arca_any_due()` (copia de FIS-009 + `_arca_cae_email_due()`) despierta el job `arca-wsfe` si hay un reenvío vencido o un aprobado sin encolar.
+3. **`arca_cae_email_claim(p_limit, p_lease_seconds)`** (sólo `service_role`): (a) encola los aprobados de producción (CAE o CAEA, últimos 3 días, flag prendido, provisorio anterior a `approved_at`) sin evento `encolado` (`_arca_cae_email_missing`), con la misma idempotencia `cae:{doc}`; (b) cierra como `failed` definitivo los leases vencidos que ya gastaron los 5 intentos; (c) toma con **lease** (`status pending`, `next_attempt_at = now() + 120 s`, `attempts + 1`, `FOR UPDATE SKIP LOCKED`) los `pending` nuevos o con lease vencido y los `failed` con backoff cumplido. Sólo filas de reenvío (unidas al evento `email_cae` `encolado`): los `receipt` de `send_receipt_email` nunca se tocan.
+4. **Guarda contra `send_receipt_email`**, al tomar (no al encolar): si la venta se anuló, el flag se apagó, el documento dejó de estar aprobado o el cliente ya recibió un comprobante enviado después del CAE (`receipt_emailed_at >= approved_at`), se cierra como omitido (evento `email_cae` `omitido`, `error_message = 'omitido: <motivo>'`). Si hay un `send_receipt_email` en curso al mismo destinatario (fila `receipt` `pending` de los últimos 2 min que no es un reenvío) se corre 1 minuto sin gastar intento. `send_receipt_email` ahora graba en `receipt_emailed_at` la hora en que **empezó** el envío.
+5. **`arca_cae_email_finish(p_email, p_attempt, p_ok, p_error, p_subject)`**: cierra sólo el intento que reservó el claim (si el lease se perdió, `lease_perdido` y no pisa). OK → `sent`; falla → `failed` con backoff **2, 10, 30, 120 min** o definitivo al 5.º. Evento `email_cae` por intento; `audit_logs` `receipt_cae_emailed` o `receipt_cae_email_failed` (sólo el definitivo). Todo en una transacción (antes eran tres escrituras sueltas desde la Edge).
+6. Constantes en SQL (`c_max = 5`, ventana 3 días) con espejo TS (`CAE_EMAIL_MAX_ATTEMPTS`, `caeEmailBackoffMinutes`), verificado por `tests/unit/fis071Migration.test.ts`. Backfill: los `failed` de FIS-003 de los últimos 3 días quedan para reintentar.
+
+**Alternativas descartadas.** (a) Despachar por `process_pending_emails`: manda con los proveedores de la plataforma, no con el email del negocio (mismo motivo que ADR-244). (b) Cron propio del barrido: `arca-wsfe` ya corre cada minuto y `arca_any_due()` es el punto de enganche (como FIS-009); un job más es otra URL y otro secreto. (c) Columna `sale_id` en `system_emails` para la guarda: cambio de esquema en una tabla compartida para una ventana de segundos; alcanza con el destinatario y la ventana de 2 min. (d) Mandar el adjunto en el mismo cambio: sigue siendo FIS-053 (TODO en `caeEmail.ts`).
+
+### Riesgos y seguimiento
+
+- Un timeout no prueba que el email no salió: si el SMTP sólo era lento, el reintento puede duplicarlo. Se prefiere un duplicado de un email informativo a que el cliente no reciba el CAE.
+- La guarda de envío en curso es por destinatario: otra venta al mismo cliente en esos 2 min demora el reenvío 1 minuto (nunca lo omite).
+- "Enviado después del CAE" supone que el PDF que mandó el cajero ya tenía el CAE (mismo supuesto que ADR-244).
+- Con la migración aplicada y la Edge vieja, los `failed` reactivados mantienen `arca_any_due()` en true sin que nadie los tome: desplegar `arca_wsfe` enseguida (o antes) de la migración. La Edge nueva sin la migración registra el error del claim y sigue.
+- El reenvío sale con hasta ~1 min de demora (el próximo tick), también en `emitir_venta`.
+
+### Rollback
+
+`drop function public.arca_cae_email_claim(integer, integer); drop function public.arca_cae_email_finish(uuid, integer, boolean, text, text);` recrear `arca_any_due` desde `20270205130000_fis009_arca_series_checks.sql`; `drop function public._arca_cae_email_due(); drop function public._arca_cae_email_missing(integer);` recrear `arca_cae_email_enqueue` desde `20270205140000_fis003_cae_email_resend.sql`; `drop index if exists public.fiscal_document_events_cae_email_recent_idx;` y redeploy de las Edges anteriores.
+
+---
 ## ADR-258: Links públicos de presupuestos y seguimiento de pedidos: estado del negocio, feature y vencimiento (SEC-54 · SEC-55)
 
 **Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208130000_sec54_presupuesto_publico_estado.sql` · **Edge:** ninguna · **Base:** ADR-122/123 (presupuestos), ADR-130 (pedidos del catálogo), ADR-205 (SEC-34)

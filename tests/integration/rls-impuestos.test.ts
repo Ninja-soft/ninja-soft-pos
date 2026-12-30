@@ -419,6 +419,9 @@ describe.skipIf(!enabled)("impuestos · motor, padrones, percepciones y RLS", ()
     expect(Number(iibb.amount)).toBe(75);
     expect(Number(iibb.returned)).toBe(-75);
     expect(Number(d.perceptions.find((p) => p.tax === "iva")!.amount)).toBe(150);
+    // FIS-070: by_store[].perceptions también neto de las reversas.
+    const byStore = (rep.data as { by_store: { perceptions: number }[] }).by_store;
+    expect(byStore.reduce((t, x) => t + Number(x.perceptions), 0)).toBe(225);
 
     // Asiento de la devolución: debita "Percepciones practicadas a depositar".
     const { data: accs } = await ctx.owner.client
@@ -445,5 +448,34 @@ describe.skipIf(!enabled)("impuestos · motor, padrones, percepciones y RLS", ()
     const cr = lines.reduce((t, l) => t + l.credit, 0);
     expect(Math.round(dr * 100)).toBe(Math.round(cr * 100));
     expect(Math.round(cr * 100)).toBe(627500);
+  });
+
+  // FIS-070: las devoluciones siguientes se reparten sobre lo que queda; al
+  // devolver todo, Σ reversas = percepción facturada exacta y el reporte por
+  // sucursal queda en cero.
+  it("devoluciones parciales hasta el total: Σ reversas = percepciones de la factura", async () => {
+    const { data: items } = await ctx.owner.client.from("sale_items").select("id").eq("sale_id", ctx.saleId);
+    const it0 = (items as { id: string }[])[0]!;
+    for (const quantity of [2, 3]) {
+      const ret = await rpc(ctx.owner.client, "return_sale", {
+        p_sale_id: ctx.saleId,
+        p_items: [{ sale_item_id: it0.id, quantity, restock: "stock" }],
+        p_refund: "store_credit",
+      });
+      expect(ret.error).toBeNull();
+    }
+    const { data: rl } = await ctx.owner.client
+      .from("sale_return_tax_lines" as never)
+      .select("tax, amount")
+      .eq("sale_id", ctx.saleId);
+    const sum = (tax: string) =>
+      Math.round(((rl ?? []) as { tax: string; amount: number }[]).filter((x) => x.tax === tax).reduce((t, x) => t + Number(x.amount), 0) * 100);
+    expect(sum("iibb")).toBe(-15000);
+    expect(sum("iva")).toBe(-30000);
+    const rep = await rpc(ctx.owner.client, "report_iva_ventas", { p_from: shift(-1), p_to: shift(1) });
+    expect(rep.error).toBeNull();
+    const d = rep.data as { perception_total: number; by_store: { perceptions: number }[] };
+    expect(Number(d.perception_total)).toBe(0);
+    expect(d.by_store.reduce((t, x) => t + Number(x.perceptions), 0)).toBe(0);
   });
 });

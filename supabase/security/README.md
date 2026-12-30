@@ -21,3 +21,7 @@ Codificación de privilegios de tablas: `s` SELECT, `i` INSERT, `u` UPDATE, `d` 
 # Helpers `info` del barrido
 
 - `sweep-info-functions.json` (SEC-49d · ADR-212): funciones SECURITY INVOKER que la fase 3 del barrido (ownerA con IDs del negocio B) reporta como `info` y no como `review` cuando responden con datos, por firma, con clase (`pure_formatter`: arma el resultado sólo con sus args; `invoker_rls_check`: lee con RLS del que llama) y motivo. `tests/unit/surfaceSweep.test.ts` exige que cada una exista en `grants.expected.json` con `secdef: false`; el barrido además ignora la entrada si la función es DEFINER. La marca de B siempre es `high`.
+
+# Tablas service_role only
+
+- `service-role-tables.json` (SEC-17 · ADR-269): tablas de `public` con RLS activa y sin policies a propósito (secretos, tokens, rate limits, caches, auditoría, operación), con grupo y motivo. `tests/unit/sec17ServiceRoleTables.test.ts` exige que sean exactamente las de `grants.expected.json` con RLS y 0 policies, sin grants para anon/authenticated; `tests/integration/sec17-service-role-tables.test.ts` lo mismo contra el catálogo local en el job `rls`. Tabla nueva en ese estado → entra acá o lleva policies; nunca una policy "deny all" para callar el advisor. Detalle en `docs/05-security.md` §15.

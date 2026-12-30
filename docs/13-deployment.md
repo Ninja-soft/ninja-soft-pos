@@ -215,9 +215,10 @@ npx supabase functions deploy <nombre> --project-ref hrkditzrsavehnhngakb
 
 `.github/workflows/ci.yml`, en cada PR y push a `main`:
 
-- **quality:** install → lint → typecheck → **deploy check** (`scripts/deploy-check.mjs --base=origin/<rama base>`: nombres y timestamps de migraciones, migraciones existentes sin tocar, lista exacta de Edge públicas) → test → build (heap de 6 GB + chequeo de `BUILD_ID`, §3.1.1).
+- **quality:** install → lint → **audit** (`pnpm audit --prod --audit-level=critical`, §6.3; hoy informativo) → roadmap progress → typecheck → **deploy check** (`scripts/deploy-check.mjs --base=origin/<rama base>`: nombres y timestamps de migraciones, migraciones existentes sin tocar, lista exacta de Edge públicas) → test → build (heap de 6 GB + chequeo de `BUILD_ID`, §3.1.1).
 - **rls:** `supabase start` aplica todas las migraciones en orden y corre `pnpm test:rls`. Si falla, hay fuga entre tenants, una policy rota o una migración que no aplica desde cero: no mergear.
 - **e2e-smoke:** Playwright (`pnpm test:e2e --project=chrome`) contra un build local con Supabase dummy (modo público): no habla con ningún Supabase real.
+- **deps-report** (informativo, `continue-on-error`, §6.3): `pnpm audit --audit-level=high` (también devDependencies) y `node scripts/edge-deps-report.mjs` al resumen del job.
 - **e2e-changes → e2e-full:** `e2e-changes` mira el diff del PR (`app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`, `supabase/`, `tests/e2e/`, scripts de E2E/seed, config); si toca algo de eso (o en push a `main`), `e2e-full` corre la suite con sesión del owner QA contra un Supabase local (`seed-e2e.sql`, Edges mockeadas). Todavía no es check requerido.
 
 Otros workflows: `restore-drill.yml` (job `restore-drill`: en PRs que tocan migraciones, seed demo o el simulacro, el día 3 de cada mes y a mano; dump y restore del Supabase local), `drift.yml` y `nightly.yml` (§6.1, §6.2, sólo desde `main`) y `ci-cli-canary.yml` (`rls-latest`, los lunes, no bloquea).
@@ -276,6 +277,23 @@ Con `gh`: `gh secret set SUPABASE_ACCESS_TOKEN` y `gh secret set SUPABASE_PROJEC
 4. Variable del repo (*Variables → New repository variable*): `NIGHTLY_PROD_SMOKE` = `1` para prender el smoke. Para apagarlo sin tocar secrets, borrarla o ponerle `0`. Opcional `PROD_BASE_URL` si el dominio cambia.
 
 **Prueba manual con secrets:** *Run workflow* desde `main`. Esperado: `prod-health` verde con `"status":"ok"` en el resumen; `prod-smoke` muestra `[e2e] sesión inyectada (…)` y los 2 tests del smoke en verde (`healthcheck responde sin sesión` y el recorrido completo) y `logout: HTTP 204`; `prod-drift` con la salida de `deploy-check --remote --advisors` y código 0. En el tenant QA queda un turno cerrado, una venta anulada y un producto `E2E-<run> smoke` dado de baja. Si `prod-smoke` falla con "la sesión no pertenece al tenant QA", `E2E_EMAIL` no es el owner del tenant QA o su `current_tenant_id` es otro.
+
+### 6.3 Auditoría de dependencias y Dependabot (OPS-50)
+
+**Gate de `quality`.** El paso *Audit (prod, critical)* corre `pnpm audit --prod --audit-level=critical` (sólo `dependencies`, lee el lockfile). La regla es que **bloquee**, pero hoy está con `continue-on-error: true`: al agregarlo (2026-12-30) había **3 críticas**, todas de `next@14.2.35` (RCE en el optimizador de imágenes con AVIF/SVG y en servidores Windows; arreglo en `next >= 15.5.28`, upgrade mayor). En total, `--prod` daba 3 critical / 29 high / 19 moderate / 2 low. Cuando `pnpm audit --prod --audit-level=critical` salga 0 (upgrade de Next o advisory resuelto), **sacar el `continue-on-error`** en el mismo PR. Una crítica nueva sin arreglo se acepta sólo con ADR y su `pnpm.auditConfig.ignoreCves` en `package.json` (el ignore va en el PR, con la justificación).
+
+**Job `deps-report` (informativo).** `continue-on-error: true` en el job y en el audit: nunca pone el PR en rojo.
+
+- `pnpm audit --audit-level=high`: todo el árbol, devDependencies incluidas (al agregarlo: 8 critical / 44 high; las críticas fuera de prod son de `vitest`/`vite`/`tinypool`/`cross-spawn`, sólo dev/test).
+- `node scripts/edge-deps-report.mjs` (también `--json`): las Edge Functions no pasan por `package.json` ni por `pnpm audit`. El script recorre `supabase/functions/**` (código y `deno.json` / `import_map.json`; no los comentarios ni `deno.lock`), junta los imports `npm:`, `jsr:`, `https://esm.sh/` y `https://deno.land/`, los agrupa por paquete con conteo y archivos, marca los que se importan en más de una versión o sin versión fijada y muestra la versión del front si el paquete está en `package.json`. Va al resumen del job. Hoy: `@supabase/supabase-js` 2.47.10 en 85 archivos (front `^2.106.2`), `nodemailer` 6.9.16, `node-forge` 1.5.0, `pdf-lib` 1.17.1 (npm y esm.sh), `imagescript` 1.3.0 (deno.land) y `fflate` 0.8.2; ninguno en más de una versión. Subir supabase-js en las Edge es una tarea aparte (hay que redesplegar todas las Edge que lo importan).
+
+**Dependabot** (`.github/dependabot.yml`):
+
+- `npm` semanal (lunes 09:00 ART), hasta 5 PR abiertos: minor + patch juntos en un PR (`npm-minor-patch`); cada major llega en su propio PR.
+- `github-actions` mensual, minor + patch agrupados.
+- No toca las Edge (Deno no es un ecosistema de Dependabot): para eso está `edge-deps-report`.
+
+**Quién mergea y a dónde (regla).** Dependabot abre los PR contra `main` (no puede apuntar a una tanda: cambia de nombre cada vez). **Nunca se mergean en `main`**: `main` sólo recibe el merge de una tanda cuando se despliega (§8, [`workflows/release-workflow.md`](./workflows/release-workflow.md)). El maintainer de la tanda en curso (hoy Lucas o el PM que la arma) los **retargetea a la tanda en curso** (`gh pr edit <n> --base tanda/<fecha>-<n>`) o los junta en un PR de la tanda (cherry-pick de los commits de lockfile; cerrar los de Dependabot con un comentario apuntando al PR). Pasan por el CI normal (`quality`, `rls`, `e2e-*`) como cualquier PR; los PR de Dependabot no ven los secrets de Actions del repo (sólo los de Dependabot, hoy ninguno). Un major (Next, React, supabase-js) no se mergea sin su tarjeta: se cierra el PR y se abre la tarea.
 
 ## 7. Rollback
 

@@ -1,0 +1,38 @@
+# Dependabot (OPS-50). Política en docs/13-deployment.md §6.3: los PR de
+# Dependabot apuntan a `main` (no se puede apuntar a una rama que cambia cada
+# tanda), pero NO se mergean ahí: se retargetean a la tanda en curso o se juntan
+# en un PR de tanda. Pasan por el CI normal como cualquier otro PR.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/Argentina/Buenos_Aires
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      # minor + patch en un solo PR; los major quedan fuera del grupo y llegan
+      # de a uno (cada uno se revisa por separado).
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions-minor-patch:
+        update-types:
+          - minor
+          - patch

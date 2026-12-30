@@ -1,5 +1,24 @@
 [
   {
+    "version": "0.2.12",
+    "date": "2026-12-29",
+    "time": "22:26",
+    "title": "Cobros en el reparto, compras por bulto y devoluciones por el medio original",
+    "changes": [
+      "El repartidor puede cobrar en la parada (también sin conexión) y el encargado rinde la hoja de ruta al volver.",
+      "Corregimos un permiso del reparto: cada repartidor ve sólo sus propias hojas de ruta.",
+      "Podés comprar por bulto o caja: el stock y el costo se calculan solos por unidad.",
+      "Precio por bulto en cada lista de precios y en las etiquetas.",
+      "Las devoluciones se pueden reintegrar por el mismo medio con el que se cobró (Talo, Ualá Bis, dLocal Go y Payway).",
+      "Notas de crédito financieras para ajustes de precio sin mover stock.",
+      "La búsqueda de productos y clientes ya no distingue acentos.",
+      "Nuevo reporte de saldos pendientes a una fecha de corte.",
+      "Importación de proveedores desde planilla.",
+      "Botón \"Ver asiento\" en todos los movimientos con asiento contable.",
+      "Cobro con QR más estable y avisos de pago verificados."
+    ]
+  },
+  {
     "version": "0.2.11",
     "date": "2026-12-29",
     "time": "12:30",

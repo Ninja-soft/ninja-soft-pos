@@ -241,7 +241,7 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
     expect(helper.error).not.toBeNull();
   }, 90_000);
 
-  // SEC-54 / SEC-55 (ADR-257): el link responde sólo con el negocio activo, la
+  // SEC-54 / SEC-55 (ADR-258): el link responde sólo con el negocio activo, la
   // feature en el plan y el link vigente; si no, igual que un token inexistente.
   // Sólo se responde un presupuesto enviado.
   it("SEC-54/55: negocio suspendido, feature apagada, link vencido y borrador", async () => {

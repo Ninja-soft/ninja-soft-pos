@@ -215,7 +215,7 @@ describe.skipIf(!enabled)("H10 · pedidos desde el catálogo público (anon + RL
     ctx.orderToken = o.token;
   });
 
-  // SEC-54 (ADR-257): el seguimiento responde sólo con el negocio activo y la
+  // SEC-54 (ADR-258): el seguimiento responde sólo con el negocio activo y la
   // feature catalogo_pedidos; si no, igual que un token inexistente (null).
   it("SEC-54: seguimiento con negocio suspendido o sin catalogo_pedidos", async () => {
     const status = () => rpc(ctx.anon, "public_catalog_order_status", { p_token: ctx.orderToken });

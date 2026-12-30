@@ -1,5 +1,5 @@
 // @vitest-environment node
-// SEC-54 / SEC-55 (ADR-257): la migración 20270208130000 recrea quote_public_get,
+// SEC-54 / SEC-55 (ADR-258): la migración 20270208130000 recrea quote_public_get,
 // quote_public_respond y public_catalog_order_status con el chequeo del negocio,
 // la feature y el vencimiento del link. Cada copia tiene que ser la última
 // definición (SEC-34) + sólo lo marcado.

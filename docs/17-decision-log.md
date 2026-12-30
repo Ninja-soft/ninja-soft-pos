@@ -9377,7 +9377,7 @@ Re-aplicar `public_catalog_order_create` de `20270202190000_sec51_trusted_client
 
 ---
 
-## ADR-257: Links públicos de presupuestos y seguimiento de pedidos: estado del negocio, feature y vencimiento (SEC-54 · SEC-55)
+## ADR-258: Links públicos de presupuestos y seguimiento de pedidos: estado del negocio, feature y vencimiento (SEC-54 · SEC-55)
 
 **Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208130000_sec54_presupuesto_publico_estado.sql` · **Edge:** ninguna · **Base:** ADR-122/123 (presupuestos), ADR-130 (pedidos del catálogo), ADR-205 (SEC-34)
 

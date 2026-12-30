@@ -1,5 +1,5 @@
 -- =============================================================================
--- SEC-54 / SEC-55 · Links públicos de presupuestos y seguimiento de pedidos (ADR-257)
+-- SEC-54 / SEC-55 · Links públicos de presupuestos y seguimiento de pedidos (ADR-258)
 -- =============================================================================
 -- quote_public_get / quote_public_respond y public_catalog_order_status
 -- (anon) respondían con sólo el token: no miraban el estado del negocio ni la

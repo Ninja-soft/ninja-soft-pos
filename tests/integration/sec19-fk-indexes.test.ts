@@ -3,10 +3,12 @@
 // SEC-19 · ninguna FK de public queda sin índice que la cubra.
 //
 // Corre con psql contra DB_URL (lo exporta `supabase status -o env` en el job
-// `rls`), después de aplicar todas las migraciones. Misma regla que
-// perf_fk_without_index (ADR-090) pero sobre TODAS las tablas de public: las
-// columnas de la FK tienen que ser las columnas iniciales de algún índice (un
-// parcial `col is not null` cuenta para FKs de una columna).
+// `rls`), después de aplicar todas las migraciones. Misma regla que el lint
+// `unindexed_foreign_keys` del advisor de Supabase, sobre TODAS las tablas de
+// public: las columnas de la FK tienen que ser las columnas iniciales de algún
+// índice. Como el advisor, cuenta cualquier índice, también los parciales
+// (`… where deleted_at is null`); perf_fk_without_index (ADR-090) es más
+// estricto para las tablas grandes de perf-f4-indices.test.ts.
 // Tabla nueva con FK → su índice en la misma migración (docs/04-database.md).
 // Sin DB_URL local o sin psql, se salta. NUNCA apuntar DB_URL a producción.
 // =============================================================================
@@ -53,14 +55,6 @@ select concat_ws('|', t.relname, c.conname,
       where i.indrelid = c.conrelid
         and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey
         and (i.indkey::int2[])[0:cardinality(c.conkey) - 1] <@ c.conkey
-        and (
-          i.indpred is null
-          or (cardinality(c.conkey) = 1
-              and pg_catalog.pg_get_expr(i.indpred, i.indrelid) = format(
-                    '(%s IS NOT NULL)',
-                    (select quote_ident(a.attname) from pg_catalog.pg_attribute a
-                      where a.attrelid = c.conrelid and a.attnum = c.conkey[1])))
-        )
    )
  order by 1;`;
 

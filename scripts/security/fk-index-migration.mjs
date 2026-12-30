@@ -15,8 +15,9 @@
 //      column) o un `foreign key (<col>)` sin nombre. Lo que no se resuelve
 //      con seguridad queda en `skipped` y no genera índice.
 //   2. Se saltea si un índice de las migraciones (create index, PK o unique)
-//      ya tiene esas columnas como prefijo inicial (los parciales cuentan sólo
-//      si el predicado es `<col> is not null`, igual que perf_fk_without_index).
+//      ya tiene esas columnas como prefijo inicial. Como el advisor, un índice
+//      parcial también cuenta (`{ strictPartial: true }` lo limita a
+//      `<col> is not null`, la regla de perf_fk_without_index).
 //   3. Genera `create index if not exists <tabla>_<cols>_fk_idx on public.<tabla> (<cols>);`
 //      con el nombre recortado a 63 caracteres + hash corto si hace falta.
 // Las dos migraciones de salida (operación / finanzas) se ignoran al leer las
@@ -246,11 +247,11 @@ const notNullPred = (col, where) =>
   where != null && where.replace(/[()\s"]/g, "").toLowerCase() === `${col}isnotnull`;
 
 /** Índice/PK/unique de las migraciones que cubre `cols` como prefijo inicial, o null. */
-export function coveringIndex(model, table, cols) {
+export function coveringIndex(model, table, cols, { strictPartial = false } = {}) {
   const covers = (icols) => cols.length <= icols.length && cols.every((c, i) => icols[i] === c);
   for (const [name, ix] of model.indexes) {
     if (ix.table !== table || !covers(ix.cols)) continue;
-    if (ix.partial && !(cols.length === 1 && notNullPred(cols[0], ix.where))) continue;
+    if (strictPartial && ix.partial && !(cols.length === 1 && notNullPred(cols[0], ix.where))) continue;
     return name;
   }
   for (const k of model.keys) if (k.table === table && covers(k.cols)) return `${k.kind}(${k.cols.join(", ")})`;

@@ -12,7 +12,7 @@ type Model = unknown;
 type Mod = {
   parseMigrations: (texts: string[]) => Model;
   resolveFk: (m: Model, fk: Fk) => { cols?: string[]; reason?: string };
-  coveringIndex: (m: Model, table: string, cols: string[]) => string | null;
+  coveringIndex: (m: Model, table: string, cols: string[], opts?: { strictPartial?: boolean }) => string | null;
   indexName: (table: string, cols: string[]) => string;
   domainOf: (table: string) => "operacion" | "finanzas";
   plan: (fks: Fk[], m: Model) => Plan;
@@ -57,16 +57,18 @@ describe("fk-index-migration · modelo de migraciones", () => {
     expect(mod.resolveFk(m, fk("other", "orders_parent_link")).reason).toBeTruthy();
   });
 
-  it("cobertura por prefijo inicial: índices, PK y unique; parcial sólo con is not null; drop index", () => {
+  it("cobertura por prefijo inicial: índices, PK y unique; parciales como el advisor; drop index", () => {
     const m = mod.parseMigrations(MIGS);
     expect(mod.coveringIndex(m, "orders", ["store_id"])).toBe("orders_store_idx");
     expect(mod.coveringIndex(m, "orders", ["tenant_id"])).toBe("unique(tenant_id, note)");
     expect(mod.coveringIndex(m, "orders", ["id"])).toBe("pk(id)");
     // No es prefijo inicial.
     expect(mod.coveringIndex(m, "orders", ["note"])).toBeNull();
-    // Parcial con otro predicado no cubre.
-    expect(mod.coveringIndex(m, "orders", ["customer_id"])).toBeNull();
-    expect(mod.coveringIndex(mod.parseMigrations([...MIGS, "create index x_idx on orders (customer_id) where customer_id is not null;"]), "orders", ["customer_id"])).toBe("x_idx");
+    // Parcial: cuenta como en el advisor; en modo estricto sólo con `<col> is not null`.
+    expect(mod.coveringIndex(m, "orders", ["customer_id"])).toBe("orders_customer_partial_idx");
+    expect(mod.coveringIndex(m, "orders", ["customer_id"], { strictPartial: true })).toBeNull();
+    const nn = mod.parseMigrations([...MIGS, "create index x_idx on orders (customer_id) where customer_id is not null;"]);
+    expect(mod.coveringIndex(nn, "orders", ["customer_id"], { strictPartial: true })).toBe("x_idx");
     // Borrado después.
     expect(mod.coveringIndex(m, "orders", ["voided_by"])).toBeNull();
   });
@@ -77,8 +79,8 @@ describe("fk-index-migration · modelo de migraciones", () => {
       [fk("orders", "orders_store_id_fkey"), fk("orders", "orders_customer_id_fkey"), fk("orders", "orders_voided_by_fkey"), fk("orders", "nope")],
       m,
     );
-    expect(p.create.operacion.map((i) => i.name)).toEqual(["orders_customer_id_fk_idx", "orders_voided_by_fk_idx"]);
-    expect(p.skipped.map((s) => s.fkey).sort()).toEqual(["nope", "orders_store_id_fkey"]);
+    expect(p.create.operacion.map((i) => i.name)).toEqual(["orders_voided_by_fk_idx"]);
+    expect(p.skipped.map((s) => s.fkey).sort()).toEqual(["nope", "orders_customer_id_fkey", "orders_store_id_fkey"]);
     expect(p.skipped.find((s) => s.fkey === "orders_store_id_fkey")?.reason).toMatch(/orders_store_idx/);
   });
 });
@@ -98,7 +100,7 @@ describe("fk-index-migration · nombres y determinismo", () => {
 
   it("mismo input → mismo SQL, sin importar el orden de entrada", () => {
     const m = mod.parseMigrations(MIGS);
-    const fks = [fk("orders", "orders_voided_by_fkey"), fk("orders", "orders_customer_id_fkey")];
+    const fks = [fk("orders", "orders_voided_by_fkey"), fk("orders", "orders_seller_id_fkey")];
     const a = mod.migrationSql("operacion", mod.plan(fks, m).create.operacion);
     const b = mod.migrationSql("operacion", mod.plan([...fks].reverse(), mod.parseMigrations(MIGS)).create.operacion);
     expect(a).toBe(b);

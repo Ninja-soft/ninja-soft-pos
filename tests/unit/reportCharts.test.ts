@@ -35,9 +35,10 @@ describe("derive · horas y caja", () => {
   it("arma la matriz día × hora (lunes = 0)", () => {
     // 2026-10-05 es lunes.
     const m = hourMatrix([
-      { created_at: new Date(2026, 9, 5, 13, 10).toISOString(), total: 100 },
-      { created_at: new Date(2026, 9, 5, 13, 40).toISOString(), total: 50 },
-      { created_at: new Date(2026, 9, 11, 20, 0).toISOString(), total: 300 },
+      // PRD-72: hora de Argentina, no la del navegador ni UTC.
+      { created_at: "2026-10-05T13:10:00-03:00", total: 100 },
+      { created_at: "2026-10-05T13:40:00-03:00", total: 50 },
+      { created_at: "2026-10-11T20:00:00-03:00", total: 300 },
     ]);
     expect(m.totals[0]?.[13]).toBe(150);
     expect(m.counts[0]?.[13]).toBe(2);
@@ -48,10 +49,10 @@ describe("derive · horas y caja", () => {
 
   it("separa ingresos y egresos por día", () => {
     const flow = cashFlowByDay(d("2026-10-01"), d("2026-10-02"), [
-      { type: "sale", amount: 1000, created_at: new Date(2026, 9, 1, 10).toISOString() },
-      { type: "income", amount: 200, created_at: new Date(2026, 9, 1, 11).toISOString() },
-      { type: "expense", amount: 300, created_at: new Date(2026, 9, 2, 9).toISOString() },
-      { type: "sale_void", amount: 100, created_at: new Date(2026, 9, 2, 9).toISOString() },
+      { type: "sale", amount: 1000, created_at: "2026-10-01T10:00:00-03:00" },
+      { type: "income", amount: 200, created_at: "2026-10-01T11:00:00-03:00" },
+      { type: "expense", amount: 300, created_at: "2026-10-02T09:00:00-03:00" },
+      { type: "sale_void", amount: 100, created_at: "2026-10-02T09:00:00-03:00" },
     ]);
     expect(flow.map((x) => [x.inflow, x.outflow])).toEqual([
       [1200, 0],

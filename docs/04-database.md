@@ -970,3 +970,4 @@ Cada una a entregar por el agente `supabase-architect`.
 - Estados: columna `status` con `CHECK` constraint, valores en minúsculas y `snake_case`.
 - Dinero: `numeric(12,2)` para ARS, `numeric(12,3)` para cantidades fraccionarias.
 - Fechas: `timestamptz` siempre (UTC).
+- Día y hora para mostrar o agrupar (reportes, "hoy"): siempre en `America/Argentina/Buenos_Aires`, nunca `date_trunc('day', ts)` ni `ts::date` a secas (la sesión corre en UTC y las ventas de 21 a 24 h caen al día siguiente). Usar `(ts at time zone 'America/Argentina/Buenos_Aires')::date`; en el cliente, `lib/reports/localDay.ts` (PRD-72, ADR-264).

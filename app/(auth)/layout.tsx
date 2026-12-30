@@ -9,7 +9,7 @@ import { LogoNinjaPos, LogoNinjaSoft } from "@/components/brand/Logo";
 import { ValuePanel } from "@/components/auth/ValuePanel";
 import { RememberedBusinessChip } from "@/components/auth/RememberedBusinessChip";
 import { cn } from "@/lib/utils/cn";
-import { LAST_BUSINESS_KEY } from "@/lib/auth/rememberedBusiness";
+import { LAST_BUSINESS_SCRIPT } from "@/lib/auth/rememberedBusiness";
 import { WITHDRAWAL_LINK_LABEL, WITHDRAWAL_PATH } from "@/lib/legal/arrepentimiento";
 
 // Layout de auth (login, signup, recuperar, blanquear, login interno).
@@ -21,9 +21,6 @@ import { WITHDRAWAL_LINK_LABEL, WITHDRAWAL_PATH } from "@/lib/legal/arrepentimie
 // Sigue el tema del usuario (ninja-dark por defecto, ver ThemeProvider): el
 // fondo de la columna del formulario es el plano del tema, sin manchas ni
 // degradados (los destellos son sólo del panel de marca, ADR-247).
-const LAST_BUSINESS_SCRIPT = `try{var v=JSON.parse(localStorage.getItem(${JSON.stringify(
-  LAST_BUSINESS_KEY,
-)})||"null");var d=document.documentElement;if(location.pathname==="/login"&&v&&typeof v.name==="string"&&v.name.trim()&&typeof v.logoUrl==="string"&&/^(https?:|data:image\\/)/i.test(v.logoUrl)){d.setAttribute("data-last-business","")}else{d.removeAttribute("data-last-business")}}catch(e){}`;
 
 /** "Ingreso staff": el login propio del panel interno (/login-internal). */
 const STAFF_LOGIN_HREF = "/login-internal";
@@ -52,6 +49,7 @@ export default function AuthLayout({
           muestre desde el primer cuadro el skeleton y el titular correctos.
           Sólo lee localStorage; la validación real está en
           lib/auth/rememberedBusiness.ts. */}
+      {/* eslint-disable-next-line react/no-danger -- script inline constante; logoUrl sólo se testea con regex, nunca se inyecta (SEC-45) */}
       <script dangerouslySetInnerHTML={{ __html: LAST_BUSINESS_SCRIPT }} />
       <ValuePanel />
 

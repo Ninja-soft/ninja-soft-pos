@@ -50,6 +50,17 @@ export function useCashFlow(
   });
 }
 
+// PRD-70 (ADR-261): ventas offline cuya hora real cae en otro día o período
+// que su registro. Sólo para el aviso del reporte.
+export function useOfflineInPeriod(fromISO: string, toISO: string, storeId: string | null = null, enabled = true) {
+  return useQuery({
+    queryKey: ["reports", "offline-in-period", fromISO, toISO, storeId],
+    queryFn: () => reportsApi.offlineInPeriod(fromISO, toISO, storeId),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
 export function useWarrantyReport(fromISO: string, toISO: string, storeId: string | null = null) {
   return useQuery({
     queryKey: ["reports", "warranties", fromISO, toISO, storeId],

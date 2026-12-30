@@ -9523,6 +9523,53 @@ Re-aplicar `quote_share` de `20261120100100_presupuestos.sql`, `quote_email_prep
 
 ---
 
+## ADR-261: Venta offline sincronizada en otro turno: la fecha de registro manda en todos los reportes (PRD-70)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** ADR-077 (venta offline), OPS-26 (`tests/integration/flujo-offline-z.test.ts`), FIS-001 (fecha fiscal del comprobante offline), PRD-69 (aviso de offline en revisión)
+
+### Contexto
+
+OPS-26 dejó fijado que una venta hecha sin conexión durante el turno A, que no llegó a sincronizarse antes del cierre, queda en revisión y el dueño la puede registrar en un turno abierto B. Esa venta conserva `sales.offline_sold_at` (la hora real, dentro de A y anterior a la apertura de B) y tiene `created_at` (sincronización) y `cash_shift_id` de B. La duda era qué fecha manda en cada reporte: si un reporte agrupara por `offline_sold_at` la pondría en el período de A mientras el Z la cuenta en B, y los números no cuadrarían.
+
+Inventario (definiciones vigentes):
+
+| Reporte | Fecha / turno |
+|---|---|
+| Z (`close_cash_shift` → `cash_z_closures`) | `sales.cash_shift_id` y `cash_movements` del turno |
+| `sales_report` (total, por día, medio, categoría, cajero, producto, cliente; Reportes y resumen de /ventas) | `sales.created_at` |
+| Heatmap día × hora (`reportsApi.saleTimes`), flujo de caja (`cash_movements.created_at`), garantías | `created_at` |
+| `branch_compare_report`, `staff_productivity`, `gastro_*_report`, gestión | `created_at` |
+| Listado de ventas (/ventas, filtros y export) | `created_at` |
+| Fecha del comprobante ARCA (FIS-001) y Libro IVA | `offline_sold_at ?? created_at` (regla fiscal propia) |
+| Promociones al registrar la venta offline | hora real (`ninja.offline_sold_at`) |
+
+Ningún reporte operativo ni comercial agrupa hoy por `offline_sold_at`: el riesgo era partir la regla (comerciales por hora real, caja por registro), como se había propuesto.
+
+### Decisión
+
+1. **Una sola regla para todos los reportes operativos y comerciales: la fecha de registro** (`sales.created_at`, momento de la sincronización) **y su turno** (`sales.cash_shift_id`). No se parte la regla.
+2. `offline_sold_at` queda **informativo**: se muestra en la venta y alimenta los avisos. Las promociones siguen evaluándose a la hora real y la **fecha fiscal (FIS-001) no cambia**: el comprobante y el Libro IVA siguen la fecha de la venta real por norma de ARCA y pueden caer en otro día o mes que el reporte comercial; es intencional.
+3. **UI:**
+   - Cada venta offline muestra en el listado y en el detalle "Venta offline del dd/mm/aaaa hh:mm · sincronizada el …" (`OfflineSaleDateMark`).
+   - Reportes muestra un aviso si en el período hay ventas offline que se vendieron antes del período, otro día dentro del período, o que se vendieron en el período y se sincronizaron después (`OfflinePeriodNotice`, `reportsApi.offlineInPeriod`). Sólo cuenta: no cambia ningún número.
+   - El detalle del Z avisa cuántas ventas del turno se vendieron offline antes de su apertura (`OfflineShiftEarlierNotice`, dueño y encargado, como el aviso de PRD-69).
+4. Lógica pura en `lib/sales/offlineDate.ts` (`tests/unit/offlineDate.test.ts`); el escenario A → revisión → B se fija en `tests/integration/prd70-fecha-venta-offline.test.ts` (Z de A y B, `sales_report` por la ventana de cada turno y juntos contra la suma de los Z, caja y pagos, y las consultas de los avisos).
+
+**Por qué una sola regla y no la partida.** Los pagos (`payments.created_at`) y los movimientos de caja (`cash_movements.created_at`, `cash_shift_id`) de la venta offline nacen al sincronizar. `sales_report.by_method` suma pagos de las ventas del período: si las ventas fueran por hora real y la caja por registro, "Ventas del día" y "Caja del día" (y la suma de los Z de un día) dejarían de coincidir justo en los días con offline, y habría que cambiar unas diez RPC y consultas del cliente para mantener cada reporte coherente consigo mismo. La política offline limita la antigüedad (`max_hours`, 48 h por defecto), así que el corrimiento es acotado y el aviso lo hace visible.
+
+**Alternativas descartadas.** (a) Regla partida (comerciales por `offline_sold_at`, caja y Z por turno): ver arriba. (b) Reescribir `created_at` con la hora real al sincronizar: rompe la auditoría de cuándo entró la venta, los movimientos de caja quedarían fuera de su turno y el Z de A (foto) no la incluye. (c) Agregar los conteos de offline dentro de `sales_report`: obliga a una migración para un dato que sólo usa un aviso; la consulta aparte usa la RLS de `sales` y respeta la sucursal.
+
+### Riesgos y seguimiento
+
+- El aviso de Reportes respeta sucursal pero no los filtros de medio y categoría (es informativo); trae hasta 1000 ventas offline del período.
+- Si un día se quiere un reporte "por fecha real de venta", debe ser uno nuevo y explícito, no un cambio de los existentes.
+
+### Rollback
+
+Revertir el PR (sólo UI, consultas de lectura y tests; sin migración).
+
+---
+
 ## ADR-262: "Verificar cadena" en el panel interno con una RPC envoltorio que audita (SEC-41)
 
 **Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208170000_sec41_audit_chain_verified.sql` · **Edge:** ninguna · **Base:** ADR-083 (cadena), ADR-207 (ancla, SEC-40), ADR-052 (`internal_scope()`)

@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { normalizeCompareReport, type BranchCompareReport } from "@/lib/reports/branchCompare";
 
 export interface SalesReport {
@@ -360,6 +361,35 @@ export const reportsApi = {
       if (!data || data.length < PAGE) break;
     }
     return out;
+  },
+
+  /**
+   * PRD-70 (ADR-261): ventas offline que tocan el período, por fecha de registro
+   * (created_at, la que usan los reportes) o por la hora real (offline_sold_at).
+   * Sólo alimenta el aviso del reporte: no cambia ningún número. Tope de una
+   * página (las offline son pocas; el aviso cuenta, no lista).
+   */
+  offlineInPeriod: async (
+    fromISO: string,
+    toISO: string,
+    storeId: string | null = null,
+  ): Promise<{ created_at: string; offline_sold_at: string | null }[]> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const supabase = createClient();
+    let q = supabase
+      .from("sales")
+      .select("created_at, offline_sold_at")
+      .eq("tenant_id", tenantId)
+      .eq("status", "completed")
+      .not("offline_sold_at", "is", null)
+      .or(
+        `and(created_at.gte.${fromISO},created_at.lt.${toISO}),and(offline_sold_at.gte.${fromISO},offline_sold_at.lt.${toISO})`,
+      );
+    if (storeId) q = q.eq("store_id", storeId);
+    const { data, error } = await q.limit(1000);
+    if (error) throw error;
+    return (data ?? []) as unknown as { created_at: string; offline_sold_at: string | null }[];
   },
 
   /** Movimientos de caja del período (flujo de caja diario). */

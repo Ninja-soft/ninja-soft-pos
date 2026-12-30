@@ -98,7 +98,9 @@ export default function RootLayout({
   return (
     <html lang="es" suppressHydrationWarning className={fontVars}>
       <head>
+        {/* eslint-disable-next-line react/no-danger -- script inline constante (lib/theme/ThemeProvider), sin datos del usuario (SEC-45) */}
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+        {/* eslint-disable-next-line react/no-danger -- script inline constante (lib/theme/AppearanceProvider), sin datos del usuario (SEC-45) */}
         <script dangerouslySetInnerHTML={{ __html: appearanceInitScript }} />
       </head>
       <body className="font-sans antialiased">

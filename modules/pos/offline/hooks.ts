@@ -16,3 +16,13 @@ export function useShiftOfflineReview(shiftId: string | null) {
     staleTime: 30_000,
   });
 }
+
+/** PRD-70 (ADR-261): ventas del turno vendidas offline antes de su apertura. */
+export function useShiftOfflineEarlier(shiftId: string | null, openedAt: string | null) {
+  return useQuery({
+    queryKey: ["offline-sales", "shift-earlier", shiftId, openedAt],
+    queryFn: () => offlineApi.shiftSoldBeforeOpening(shiftId!, openedAt!),
+    enabled: Boolean(shiftId && openedAt),
+    staleTime: 30_000,
+  });
+}

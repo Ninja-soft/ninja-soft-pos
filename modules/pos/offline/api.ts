@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import type { Product } from "@/modules/products/api";
 import { offlinePolicyToRaw, type OfflinePolicy } from "@/lib/pos/offline/policy";
 import { SNAPSHOT_MAX_PRODUCTS } from "@/lib/pos/offline/snapshot";
@@ -117,6 +118,25 @@ export const offlineApi = {
       .select("id", { count: "exact", head: true })
       .eq("cash_shift_id", shiftId)
       .eq("status", "needs_review");
+    if (error) throw error;
+    return count ?? 0;
+  },
+
+  /**
+   * PRD-70 (ADR-261): ventas del turno hechas offline ANTES de su apertura
+   * (se sincronizaron en este turno y cuentan en su Z). Sólo para el aviso.
+   */
+  shiftSoldBeforeOpening: async (shiftId: string, openedAt: string): Promise<number> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return 0;
+    const supabase = createClient();
+    const { count, error } = await supabase
+      .from("sales")
+      .select("id", { count: "exact", head: true })
+      .eq("tenant_id", tenantId)
+      .eq("cash_shift_id", shiftId)
+      .not("offline_sold_at", "is", null)
+      .lt("offline_sold_at", openedAt);
     if (error) throw error;
     return count ?? 0;
   },

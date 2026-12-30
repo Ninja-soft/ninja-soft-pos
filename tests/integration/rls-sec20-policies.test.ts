@@ -106,14 +106,12 @@ async function makeUser(
       .update({ internal_level: level })
       .eq("id", id);
   if (membership) {
-    const { error: mErr } = await ctx.admin
-      .from("tenant_users")
-      .insert({
-        tenant_id: membership.tenantId,
-        user_id: id,
-        role: membership.role,
-        status: "active",
-      });
+    const { error: mErr } = await ctx.admin.from("tenant_users").insert({
+      tenant_id: membership.tenantId,
+      user_id: id,
+      role: membership.role,
+      status: "active",
+    });
     if (mErr) throw mErr;
   }
   ctx.userIds.push(id);
@@ -138,14 +136,15 @@ async function makeTenant(suffix: string): Promise<string> {
 async function insertRow(
   table: string,
   row: Record<string, unknown>,
+  key = "id",
 ): Promise<string> {
   const { data, error } = await ctx.admin
     .from(table as never)
     .insert(row as never)
-    .select("id")
+    .select(key)
     .single();
   if (error) throw new Error(`${table}: ${error.message}`);
-  return (data as { id: string }).id;
+  return (data as unknown as Record<string, string>)[key]!;
 }
 
 async function makeCharge(tenant: string, key: string): Promise<string> {
@@ -286,11 +285,12 @@ describe.skipIf(!enabled)("SEC-20 · policies PERMISSIVE consolidadas", () => {
           start_min: 720,
           end_min: 900,
         }),
-        product_menus: await insertRow("product_menus", {
-          tenant_id: t,
-          product_id: product,
-          menu_id: menu,
-        }),
+        // PK compuesta (product_id, menu_id): se identifica por el producto.
+        product_menus: await insertRow(
+          "product_menus",
+          { tenant_id: t, product_id: product, menu_id: menu },
+          "product_id",
+        ),
       };
       for (const [table, id] of Object.entries(rows)) {
         ctx.rows[table] = {
@@ -384,13 +384,14 @@ describe.skipIf(!enabled)("SEC-20 · policies PERMISSIVE consolidadas", () => {
     "product_menus",
   ])("%s: cada negocio lee lo suyo; staff interno y anon, nada", async (t) => {
     const ids = both(t);
-    expect(await visible(ctx.ownerA, t, ids)).toEqual([ctx.rows[t]!.a]);
-    expect(await visible(ctx.cashierA, t, ids)).toEqual([ctx.rows[t]!.a]);
-    expect(await visible(ctx.ownerB, t, ids)).toEqual([ctx.rows[t]!.b]);
-    expect(await visible(ctx.support, t, ids)).toEqual([]);
-    expect(await visible(ctx.supportPlain, t, ids)).toEqual([]);
-    expect(await visible(ctx.noTenant, t, ids)).toEqual([]);
-    expect(await visible(ctx.anon, t, ids)).toEqual([]);
+    const col = t === "product_menus" ? "product_id" : "id";
+    expect(await visible(ctx.ownerA, t, ids, col)).toEqual([ctx.rows[t]!.a]);
+    expect(await visible(ctx.cashierA, t, ids, col)).toEqual([ctx.rows[t]!.a]);
+    expect(await visible(ctx.ownerB, t, ids, col)).toEqual([ctx.rows[t]!.b]);
+    expect(await visible(ctx.support, t, ids, col)).toEqual([]);
+    expect(await visible(ctx.supportPlain, t, ids, col)).toEqual([]);
+    expect(await visible(ctx.noTenant, t, ids, col)).toEqual([]);
+    expect(await visible(ctx.anon, t, ids, col)).toEqual([]);
   });
 
   it("delivery_zones: el dueño escribe en su negocio; el cajero y el otro negocio no", async () => {

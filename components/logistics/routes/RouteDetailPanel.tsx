@@ -39,6 +39,7 @@ import { SignedImage } from "@/components/logistics/SignedImage";
 import { AddDispatchesModal } from "@/components/logistics/routes/AddDispatchesModal";
 import { RouteFormModal } from "@/components/logistics/routes/RouteFormModal";
 import { RouteSheetPrint } from "@/components/logistics/routes/RouteSheetPrint";
+import { RouteCollectionsCard } from "@/components/logistics/routes/RouteCollectionsCard";
 import { RouteLoadScanModal } from "@/components/logistics/expedition/ScanModal";
 import { RouteMap } from "@/components/logistics/map/RouteMap";
 import { routePath } from "@/lib/logistics/tracking";
@@ -430,6 +431,8 @@ export function RouteDetailPanel({ routeId, onClosed }: { routeId: string; onClo
           ))}
         </ol>
       )}
+
+      <RouteCollectionsCard routeId={routeId} routeNumber={r.number} status={r.status} />
 
       {r.status === "cerrada" && r.summary && (
         <p className="rounded-lg bg-muted/40 p-3 text-sm">

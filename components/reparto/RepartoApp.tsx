@@ -9,6 +9,7 @@
 import { useMemo, useState } from "react";
 import {
   ArrowLeft,
+  Banknote,
   CheckCircle2,
   ChevronRight,
   CloudOff,
@@ -33,6 +34,8 @@ import { useToast } from "@/components/ui/Toast";
 import { DeliverSheet, type DeliverResult } from "@/components/reparto/DeliverSheet";
 import { TrackingBanner } from "@/components/reparto/TrackingBanner";
 import { FailSheet, type FailResult } from "@/components/reparto/FailSheet";
+import { CollectSheet, type CollectResult } from "@/components/reparto/CollectSheet";
+import { applyPendingCollections, moneyLabel, stopPending } from "@/lib/logistics/collections";
 import { ItemsSheet, type ItemsResult } from "@/components/reparto/ItemsSheet";
 import { RouteLoadScanModal } from "@/components/logistics/expedition/ScanModal";
 import { DEFAULT_EXPEDITION_SETTINGS } from "@/lib/logistics/expedition";
@@ -51,7 +54,17 @@ import {
 } from "@/lib/logistics/logic";
 import { applyPending, pendingLabel, routeMediaPath, type QueuedAction, type QueuedMedia } from "@/lib/logistics/offline";
 import { useRouteTracking } from "@/modules/logistics/tracking";
-import { currentPosition, currentTenantId, deviceId, newId, useActionQueue, useDriverRoute, useDriverRouteItems, useMyRoutes } from "@/modules/logistics/reparto";
+import {
+  currentPosition,
+  currentTenantId,
+  deviceId,
+  newId,
+  useActionQueue,
+  useDriverRoute,
+  useDriverRouteCollections,
+  useDriverRouteItems,
+  useMyRoutes,
+} from "@/modules/logistics/reparto";
 import type { RouteDetail, RouteStop } from "@/modules/logistics/api";
 import { createClient } from "@/lib/supabase/client";
 
@@ -140,7 +153,7 @@ function MyRoutesScreen({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-function StopCard({ s, onOpen }: { s: RouteStop; onOpen: () => void }) {
+function StopCard({ s, pending, onOpen }: { s: RouteStop; pending: number; onOpen: () => void }) {
   const final = stopIsFinal(s.status);
   return (
     <button type="button" onClick={onOpen} className={cn("flex w-full items-start gap-3 rounded-lg p-4 text-left ring-1 ring-border", final ? "bg-muted/30" : "bg-card active:bg-muted/50")}>
@@ -155,6 +168,7 @@ function StopCard({ s, onOpen }: { s: RouteStop; onOpen: () => void }) {
           {s.dispatches.length === 1 ? "1 entrega" : `${s.dispatches.length} entregas`} ·{" "}
           {s.dispatches.reduce((a, d) => a + d.items.length, 0)} productos
         </span>
+        {pending > 0 && <span className="mt-1 block text-sm font-semibold text-warning">A cobrar {moneyLabel(pending)}</span>}
       </span>
       <ChevronRight size={18} className="mt-2 shrink-0 text-muted-foreground" aria-hidden />
     </button>
@@ -169,9 +183,14 @@ function StopScreen({
   onDeliver,
   onFail,
   onPartial,
+  pending,
+  onCollect,
 }: {
   detail: RouteDetail;
   stop: RouteStop;
+  /** PLT-60 (H171): lo que falta cobrar en la parada y la acción (null si no se puede cobrar). */
+  pending: number;
+  onCollect: (() => void) | null;
   onBack: () => void;
   onArrive: () => void;
   onDeliver: () => void;
@@ -219,6 +238,20 @@ function StopScreen({
         <a href={nav.waze} target="_blank" rel="noreferrer" className="block text-center text-sm font-medium text-ninja-flameSoft">
           Abrir en Waze
         </a>
+      )}
+
+      {pending > 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-warning/10 p-3">
+          <span className="text-sm">
+            <span className="block text-muted-foreground">Cobro contra entrega</span>
+            <span className="text-lg font-semibold tabular-nums">{moneyLabel(pending)}</span>
+          </span>
+          {onCollect && (
+            <Button className="h-12 text-base" onClick={onCollect}>
+              <Banknote size={18} /> Cobrar {moneyLabel(pending)}
+            </Button>
+          )}
+        </div>
       )}
 
       <div className="space-y-3">
@@ -302,6 +335,10 @@ function RouteScreen({ routeId, onBack, q }: { routeId: string; onBack: () => vo
   const [loadScan, setLoadScan] = useState(false);
 
   const detail = useMemo(() => (data ? applyPending(data.data, q.items) : null), [data, q.items]);
+  // PLT-60 (H171): cobro contra entrega, con los cobros que siguen en la cola.
+  const colQ = useDriverRouteCollections(routeId);
+  const cod = useMemo(() => (colQ.data ? applyPendingCollections(colQ.data.data, q.items) : null), [colQ.data, q.items]);
+  const [collecting, setCollecting] = useState(false);
   if (isLoading) return <div className="space-y-3 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 rounded-lg" />)}</div>;
   if (error || !detail) {
     return (
@@ -526,6 +563,14 @@ function RouteScreen({ routeId, onBack, q }: { routeId: string; onBack: () => vo
     setStopId(next?.id ?? null);
   }
 
+  async function collect(res: CollectResult) {
+    if (!stop) return;
+    const id = newId();
+    await base("collect", { stopId: stop.id }, { id, event_id: id, stop_id: stop.id, amount: res.amount, method: res.method });
+    setCollecting(false);
+    toast({ title: "Cobro guardado", description: moneyLabel(res.amount), variant: "success" });
+  }
+
   async function close() {
     const pos = await currentPosition(5000);
     await base("close", {}, { lat: pos?.lat, lng: pos?.lng, accuracy_m: pos?.accuracy });
@@ -533,6 +578,15 @@ function RouteScreen({ routeId, onBack, q }: { routeId: string; onBack: () => vo
     toast({ title: "Hoja cerrada", description: "Lo que no se entregó vuelve a Expedición.", variant: "success" });
     onBack();
   }
+
+  // Se cobra en la calle o con la hoja cerrada mientras no se rindió.
+  const canCollect =
+    stop !== null &&
+    stopPending(cod, stop.id) > 0 &&
+    !cod?.settled_at &&
+    (r.status === "en_curso" || r.status === "cerrada") &&
+    stop.status !== "no_entregada" &&
+    stop.status !== "saltada";
 
   if (stop) {
     return (
@@ -545,6 +599,15 @@ function RouteScreen({ routeId, onBack, q }: { routeId: string; onBack: () => vo
           onDeliver={() => (exp.scan_on_deliver !== "no" && itemsQ.data ? setItemsMode("full") : setDelivering(true))}
           onFail={() => setFailing(true)}
           onPartial={itemsQ.data ? () => setItemsMode("partial") : null}
+          pending={stopPending(cod, stop.id)}
+          onCollect={canCollect ? () => setCollecting(true) : null}
+        />
+        <CollectSheet
+          open={collecting}
+          title={`${stop.contact_name ?? ""} · ${stop.address_text ?? ""}`}
+          pending={stopPending(cod, stop.id)}
+          onClose={() => setCollecting(false)}
+          onConfirm={collect}
         />
         <ItemsSheet
           open={itemsMode !== null}
@@ -596,9 +659,27 @@ function RouteScreen({ routeId, onBack, q }: { routeId: string; onBack: () => vo
         {data?.cached && <p className="mt-2 text-xs text-warning">Sin señal: ves lo último que se cargó.</p>}
       </div>
 
+      {cod && cod.total > 0 && (
+        <div className="grid grid-cols-3 gap-2 rounded-lg bg-card p-3 text-center ring-1 ring-border" aria-label="Cobro contra entrega">
+          <span>
+            <span className="block text-xs text-muted-foreground">A cobrar</span>
+            <span className="font-semibold tabular-nums">{moneyLabel(cod.total)}</span>
+          </span>
+          <span>
+            <span className="block text-xs text-muted-foreground">Cobrado</span>
+            <span className="font-semibold tabular-nums text-success">{moneyLabel(cod.collected)}</span>
+          </span>
+          <span>
+            <span className="block text-xs text-muted-foreground">Pendiente</span>
+            <span className="font-semibold tabular-nums text-warning">{moneyLabel(cod.pending)}</span>
+          </span>
+          {cod.settled_at && <span className="col-span-3 text-xs text-muted-foreground">Hoja rendida.</span>}
+        </div>
+      )}
+
       <div className="space-y-2">
         {detail.stops.map((s) => (
-          <StopCard key={s.id} s={s} onOpen={() => setStopId(s.id)} />
+          <StopCard key={s.id} s={s} pending={stopPending(cod, s.id)} onOpen={() => setStopId(s.id)} />
         ))}
       </div>
 

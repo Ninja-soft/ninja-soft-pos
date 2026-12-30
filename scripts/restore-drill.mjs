@@ -55,6 +55,9 @@ export const EXPECTED_RESTORE_ERRORS = [
   /ERROR: {2}can only create extension in database postgres[\s\S]*pg_cron/,
   /ERROR: {2}schema "cron" does not exist/,
   /ERROR: {2}extension "pg_cron" does not exist/,
+  // OPS-52: desde Postgres 17 pg_dump también emite el setval() de las
+  // secuencias de pg_cron (cron.jobid_seq, cron.runid_seq).
+  /ERROR: {2}relation "cron\.[a-z_]+" does not exist/,
 ];
 
 /** Separa los errores de pg_restore en esperados e inesperados. */

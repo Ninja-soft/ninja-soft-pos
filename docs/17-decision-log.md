@@ -9809,3 +9809,22 @@ Edge envueltas (jobname → carpeta): account-reminders → `account_reminders`,
 ### Rollback
 
 Revertir el PR y redesplegar las 15 Edge; `drop function public.internal_job_runs_last(); drop function public.ops_job_run_record(text, timestamptz, integer, text, integer, integer, integer, text); drop table public.ops_job_runs;`.
+
+## ADR-269: Tablas con RLS sin policies quedan así, documentadas y bajo control (SEC-17)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208240000_sec17_tablas_service_role.sql` · **Edge:** no · **Base:** SEC
+
+### Contexto
+
+El advisor `rls_enabled_no_policy` marca 52 tablas en producción (54 en el repo con `ops_job_runs` y `quote_public_links`). Son tablas de secretos, tokens, rate limits, caches, auditoría y operación que sólo usan Edge Functions, crons y RPC `SECURITY DEFINER`. En producción ninguna tiene grants para anon o authenticated (relevado 2026-12-30), y en una base nueva tampoco (`grants.expected.json`, paridad estricta).
+
+### Decisión
+
+1. Se quedan con RLS y sin policies. **No** se agregan policies "deny all" para callar el advisor.
+2. Cada una lleva en su comentario la marca `service_role only (RLS sin policy a propósito, SEC-17)`; si ya tenía comentario, la marca se agrega al final.
+3. Lista con grupo y motivo en `supabase/security/service-role-tables.json`. Tests en `quality` (contra `grants.expected.json`) y en `rls` (contra el catálogo local): toda tabla en ese estado está en la lista, sin privilegios de tabla ni de columna para anon/authenticated, y la lista no tiene sobras. Una tabla nueva así obliga a decidir.
+4. Sin revokes: no hacen falta (ver contexto).
+
+### Rollback
+
+Revertir el PR. Los comentarios quedan (son inocuos); para quitar la marca, `comment on table public.<t> is <texto anterior>`.

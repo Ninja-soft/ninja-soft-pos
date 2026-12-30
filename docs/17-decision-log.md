@@ -9358,3 +9358,31 @@ Cada canal tenía su propio esquema (`ml_*`, `delivery_channel_*`). Antes de sum
 Redeploy de `ml_worker` anterior (opcional: el comportamiento es el mismo); `drop table channel_jobs, channel_product_links, channel_tokens, channel_accounts cascade;` y las funciones `channel_*`, `_channel_*`, `trg_channel_*` (los triggers caen con las tablas o con `drop function ... cascade`).
 
 ---
+
+## ADR-256: Tope de emails de confirmación de pedidos del catálogo público (SEC-52)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208100000_sec52_tope_email_pedidos.sql` · **Edge:** ninguna · **Base:** ADR-130 (pedidos del catálogo), ADR-216 (SEC-51, IP confiable)
+
+### Contexto
+
+`public_catalog_order_create` (anon) encola por `enqueue_system_email` una confirmación a la dirección que escribe el visitante. El único freno era el rate limit de pedidos (5 por IP cada 10 min, 60 por negocio por hora), así que el mailer de la plataforma podía usarse para mandar emails a terceros desde cualquier catálogo.
+
+### Decisión
+
+1. **Tope en el servidor, donde se encola el email**, dentro de la misma función y bajo el advisory lock por negocio que ya toma para el rate limit de pedidos (sin carreras):
+   - por destinatario: **3 confirmaciones por dirección y negocio cada 24 h**; la dirección se compara sin la `+etiqueta` de la parte local;
+   - por negocio: **20 confirmaciones por hora** (un tercio del tope de pedidos).
+2. Pasado cualquiera, **el pedido se crea igual** (stock, reserva, aviso al negocio) y el email no se encola. El resultado queda en la columna nueva `sale_orders.confirmation_email` (`queued` | `skipped_recipient_cap` | `skipped_business_cap` | `failed`; `null` = sin email). Los conteos salen de esa columna con un índice parcial `(tenant_id, created_at) where confirmation_email = 'queued'`.
+3. La columna no se expone al Data API (sale_orders tiene grants por columna): la escribe sólo la función SECURITY DEFINER. Firma, grants y respuesta de la RPC no cambian; la tiendita no se toca.
+
+**Alternativas descartadas.** (a) Mandar la confirmación recién cuando el negocio toma el pedido: cambia la experiencia del cliente (hoy recibe el código de retiro y el link de seguimiento al instante) y obliga a tocar `sale_order_take` y el front; el tope resuelve el abuso sin eso. (b) Trigger sobre `system_emails`: la fila no guarda la plantilla (`kind = 'system'` para todo), no se puede distinguir la confirmación de otros emails. (c) `_public_rate_hit` (SEC-34): sus ventanas son de hasta 10 minutos y se purgan a los 20; no sirve para 24 h. (d) Auditar cada salto en `audit_logs`: un atacante sumaría filas inmutables; la columna alcanza.
+
+### Riesgos y seguimiento
+
+- No hay tope global por destinatario entre negocios: una misma dirección puede recibir hasta 3 por día de cada catálogo con pedidos activos. Si aparece abuso cruzado, sumar un tope por destinatario en toda la plataforma.
+- Variantes de la dirección que no son `+etiqueta` (puntos de Gmail, mayúsculas ya se normalizan) cuentan aparte; las acota el tope por negocio.
+- Un cliente real que hace más de 3 pedidos en el día en el mismo negocio deja de recibir la confirmación (el pedido y el seguimiento por link siguen).
+
+### Rollback
+
+Re-aplicar `public_catalog_order_create` de `20270202190000_sec51_trusted_client_ip.sql`; la columna y el índice pueden quedar (o `alter table sale_orders drop column confirmation_email;`).

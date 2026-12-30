@@ -25,6 +25,11 @@
       "max": 0,
       "severity": "warn",
       "reason": "Vista que corre con los permisos del dueño. Aviso hasta confirmar el valor de prod."
+    },
+    "extension_in_public": {
+      "max": 2,
+      "severity": "error",
+      "reason": "pg_net y pg_trgm quedan en public, aceptadas (SEC-18, ADR-263): pg_net no se puede mover por migración y pg_trgm sostiene los 4 índices GIN trigram del catálogo y la búsqueda. Una extensión nueva va en `extensions` (create extension ... with schema extensions)."
     }
   }
 }

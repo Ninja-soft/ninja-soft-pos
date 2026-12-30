@@ -9567,3 +9567,57 @@ Ningún reporte operativo ni comercial agrupa hoy por `offline_sold_at`: el ries
 ### Rollback
 
 Revertir el PR (sólo UI, consultas de lectura y tests; sin migración).
+
+---
+
+## ADR-263: Extensiones en public aceptadas (pg_net, pg_trgm) (SEC-18)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** SEC-04 (`deploy-check --advisors`, `scripts/security-baseline.json`), PLT-49 (`20270207220000_plt49_busqueda_sin_acentos`, `unaccent` en `extensions`)
+
+### Contexto
+
+El advisor de seguridad de Supabase `extension_in_public` (WARN) marca dos extensiones instaladas en el schema `public`: `pg_net` (`20260608420000_email_autosend.sql`) y `pg_trgm` (`20260608380000_tiendita_catalogs.sql`, repetida sin schema en `20270207220000_plt49_busqueda_sin_acentos.sql`). Las dos se crearon con `create extension if not exists …` sin `with schema`. El resto ya está fuera de `public`: `pgcrypto` en `extensions` (default de Supabase), `pg_cron` en `pg_catalog`/`cron`, `unaccent` en `extensions` (PLT-49, explícito).
+
+Inventario de índices que usan las clases de operadores de `pg_trgm`, sacado de `supabase/migrations/` (grep de `gin_trgm_ops`, `gist_trgm_ops`, `similarity(`, `word_similarity`, `%`, `<%`, `%>`, `<->`):
+
+| Índice | Tabla | Expresión | Migración |
+|---|---|---|---|
+| `catalog_products_titulo_trgm_idx` | `public.catalog_products` | `gin (titulo gin_trgm_ops)` | `20260608380000_tiendita_catalogs.sql` |
+| `catalog_items_titulo_trgm_idx` | `public.catalog_items` | `gin (titulo gin_trgm_ops)` | `20261111200000_catalogo_maestro_ean.sql` |
+| `products_search_text_trgm_idx` | `public.products` | `gin (public.product_search_text(name, sku, barcode, plu, tags) gin_trgm_ops)` | `20270207220000_plt49_busqueda_sin_acentos.sql` |
+| `customers_search_text_trgm_idx` | `public.customers` | `gin (public.customer_search_text(name, document_number, phone) gin_trgm_ops)` | `20270207220000_plt49_busqueda_sin_acentos.sql` |
+
+No hay índices `gist_trgm_ops` ni llamadas a `similarity()` / `word_similarity()` ni a los operadores trigram (`%`, `<%`, `%>`, `<->`): los cuatro índices sirven a `ilike` / `like` (catálogo maestro, Tiendita, `product_search`, `customer_search`). `gin_trgm_ops` aparece sin calificar en las cuatro definiciones.
+
+`pg_net` deja sus objetos en el schema `net` (`net.http_post`, `net.http_get`, colas `net.http_request_queue` / `net._http_response`); lo que queda en `public` es sólo el registro de la extensión. Lo usan unas 25 migraciones (crons de ARCA, Mercado Libre, envíos, delivery, cotización, NubCeo, billing, alertas, backups, emails automáticos y otros) vía `net.http_*`.
+
+### Decisión
+
+1. No se mueve ninguna de las dos. Quedan aceptadas en `public`.
+2. `scripts/security-baseline.json` suma `extension_in_public` con `max: 2` y severidad `error`: si aparece una tercera extensión en `public`, `deploy-check --advisors` (drift nocturno) da A1. El test `tests/unit/deployCheckAdvisors.test.ts` fija el umbral y el caso de la tercera extensión.
+3. Regla para migraciones nuevas: toda extensión nueva va con `create extension if not exists <x> with schema extensions` (como `unaccent` en PLT-49).
+4. Se revisa si Supabase ofrece un camino soportado para mover `pg_net`, o si se rehace la búsqueda del catálogo por otro motivo (ahí se aprovecha para mover `pg_trgm`).
+
+### Por qué no se mueven
+
+**`pg_trgm`.** Es relocatable (`alter extension pg_trgm set schema extensions`), pero el cambio no es gratis:
+- Los cuatro índices quedan atados por OID a la opclass y sobreviven el `set schema`, pero su definición pasa a deparsearse como `extensions.gin_trgm_ops`. Si en cambio se mueve con drop/create (la otra vía), los cuatro índices se caen y hay que reconstruirlos; `products` y `customers` son tablas calientes y, como ya advierte PLT-49, un `create index` sin `CONCURRENTLY` frena las escrituras (ventas) mientras se arma.
+- Las migraciones ya aplicadas son inmutables: siguen diciendo `create extension if not exists pg_trgm` (sin schema) y `gin_trgm_ops` sin calificar. En una base nueva (local, CI, restore) se crearía en `public` y los índices resolverían la opclass por `search_path`; producción quedaría distinta del repo (drift) salvo con una migración correctiva que haga el `set schema` en todos los entornos, y cualquier índice nuevo tendría que calificar `extensions.gin_trgm_ops`.
+- Las funciones fijan `search_path = public, pg_temp` (SEC-15/SEC-16): una función que use `similarity()` o `%` dejaría de encontrarlos con la extensión en `extensions`. Hoy ninguna los usa, pero sería una trampa para la próxima.
+- PostgREST no expone nada de `pg_trgm` que el front use; moverla no cambia el Data API, pero tampoco gana nada visible: el riesgo que marca el advisor (objetos de la extensión expuestos en el schema de la API) es bajo para `pg_trgm`, cuyas funciones son de cálculo puro sobre texto.
+
+**`pg_net`.** No es relocatable (`alter extension pg_net set schema` falla). Moverla obliga a `drop extension pg_net` + `create extension pg_net with schema extensions`, lo que borra la cola y las respuestas pendientes de `net` y, en la ventana, rompe todos los crons y triggers que llaman `net.http_*`. Supabase la gestiona como extensión de plataforma (Database Webhooks la usa) y esa operación no se puede hacer de forma segura desde una migración versionada. Sus funciones viven en `net`, no en `public`, así que el registro en `public` no expone nada nuevo por PostgREST.
+
+### Alternativas descartadas
+
+- Mover `pg_trgm` con una migración `alter extension … set schema extensions`: posible, pero deja migraciones viejas y nuevas con supuestos distintos sobre dónde está la opclass, sin una mejora de seguridad concreta. Se reconsidera junto con un rediseño de la búsqueda.
+- Silenciar el lint sin umbral: no avisaría si alguien agrega una extensión nueva en `public`.
+
+### Riesgos y seguimiento
+
+- Si Supabase cambia el nivel del lint a ERROR, el umbral lo cubre igual (no da A3 porque está en el baseline).
+- Si se instala otra extensión sin `with schema`, el drift nocturno corta con A1: corregir la migración, no subir el umbral.
+
+### Rollback
+
+Revertir el PR (sólo docs, baseline y test; sin migración).

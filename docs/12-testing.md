@@ -187,8 +187,9 @@ pnpm test:e2e
 
 - Negocio **NinjaSoft QA local** (`ninjasoft-qa-local`, id `e2e00000-0000-4000-8000-000000000001`) con `cuenta_corriente` otorgada como addon y, desde OPS-18, suscripción activa a un plan propio `qa_e2e_full` (`plans.tenant_id` = el tenant) con **todas** las features de `features` prendidas salvo `asistente_ia` y sin cupos: como el tenant QA de prod, que está en el plan más alto. Las matrices de los planes públicos se editan en el panel interno de prod, así que en una base local casi no tienen módulos.
 - Owner `qa-owner@e2e.ninjasoft.local` (password `E2e-ninja-1234!`, sólo local; el suite entra por magic link).
+- Desde OPS-28, un encargado `qa-manager@e2e.ninjasoft.local` y un solo lectura `qa-viewer@e2e.ninjasoft.local` del mismo negocio: el script exporta además `E2E_MANAGER_ACCESS_TOKEN` / `_REFRESH_TOKEN` y `E2E_VIEWER_ACCESS_TOKEN` / `_REFRESH_TOKEN` (mismo guardarraíl de tenant) para `tests/e2e/permisos-roles.spec.ts`.
 - Sucursal "Casa central" con la **Caja QA** (turno cerrado: el suite lo abre).
-- 3 productos y el cliente **E2E Cliente QA** con límite de $100.000 y $9.000 de saldo (venta a cuenta con `create_sale`, como el owner).
+- 4 productos y el cliente **E2E Cliente QA** con límite de $100.000 y $9.000 de saldo (venta a cuenta con `create_sale`, como el owner). OPS-28: una venta con débito de $700 a ese cliente ("QA Venta de días anteriores") con la fecha 2 días atrás, que el encargado anula en el spec de permisos.
 - **Catálogo QA local** de Tiendita, de regalo, con 6 productos con EAN válido cargados por `catalog_sync_upsert_products`.
 
 Las Edge Functions no se sirven: los specs las mockean con `support/mocks.ts` (`guardEdgeFunctions`). La sesión se consume (el teardown `session-end.spec.ts` la revoca): `pnpm e2e:local` otra vez antes de cada corrida completa.

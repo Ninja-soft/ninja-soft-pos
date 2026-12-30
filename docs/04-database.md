@@ -13,6 +13,7 @@ Resumen (ver `docs/01-mvp.md` § 3):
 3. **Timestamps universales:** `created_at`, `updated_at`, `created_by`, `updated_by`.
 4. **Baja lógica** con `deleted_at`.
 5. **Auditoría automática** con triggers en tablas críticas.
+6. **Toda FK con índice que la cubra** (SEC-19). Cada FK nueva lleva en la misma migración un índice cuyas columnas iniciales sean las de la FK: `create index if not exists <tabla>_<cols>_fk_idx on public.<tabla> (<cols>);` (o un índice compuesto / PK / unique que ya empiece por esas columnas; como en el advisor, un parcial también cuenta, aunque para FKs con `on delete cascade` conviene uno completo). Sin él, cada `delete`/`update` de la tabla referenciada recorre la tabla hija entera. `tests/integration/sec19-fk-indexes.test.ts` (job `rls`) falla si alguna FK de `public` queda sin índice fuera de su allowlist; `scripts/security/fk-index-migration.mjs` genera la migración desde el advisor `unindexed_foreign_keys`.
 
 ---
 

@@ -32,6 +32,8 @@ import { PriceListEditorModal } from "@/components/prices/PriceListEditorModal";
 import { PriceListFormModal } from "@/components/prices/PriceListFormModal";
 import { BulkUpdateWizard, type WizardMode } from "@/components/prices/BulkUpdateWizard";
 import { FxDollarPanel } from "@/components/prices/FxDollarPanel";
+import { RoleButton } from "@/components/permissions/RoleGate";
+import { useRolePermissions } from "@/lib/permissions/useRole";
 import {
   FxIndexPanel,
   PaymentTermsPanel,
@@ -53,6 +55,8 @@ export function PriceListsCard() {
   const { data: myTenant } = useMyTenant();
   const tenantId = myTenant?.tenantId;
   const isOwner = myTenant?.role === "owner";
+  // PRD-73: el solo lectura no crea listas (price_can_write lo rechaza).
+  const writeDenied = useRolePermissions().denied("operate");
   useApplyDuePrices();
   const { data: settings } = usePriceSettings();
   const { data: lists } = usePriceProLists();
@@ -261,7 +265,8 @@ export function PriceListsCard() {
                   : "Precios distintos por canal o cliente: un % sobre el precio de venta y precios fijos por producto."}
               </p>
               <FeatureGate feature="listas_precios" featureLabel="Listas de precios">
-                <Button
+                <RoleButton
+                  denied={writeDenied}
                   size="sm"
                   variant="secondary"
                   disabled={!tenantId}
@@ -271,7 +276,7 @@ export function PriceListsCard() {
                   }}
                 >
                   <Plus size={15} /> Nueva lista
-                </Button>
+                </RoleButton>
               </FeatureGate>
             </div>
             {all.length === 0 && (

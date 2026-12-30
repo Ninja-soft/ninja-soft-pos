@@ -117,6 +117,7 @@ import { SuspendedGate } from "@/components/saas/SuspendedGate";
 import { PastDueBanner } from "@/components/saas/PastDueBanner";
 import { SoftRestrictionGate } from "@/components/saas/SoftRestrictionGate";
 import { ReadOnlyBanner } from "@/components/permissions/RoleGate";
+import { navItemAllowed } from "@/lib/permissions/roles";
 import { InactivityGuard } from "@/components/system/InactivityGuard";
 import { ImpersonationBanner } from "@/components/layout/ImpersonationBanner";
 import { RememberBusiness } from "@/components/layout/RememberBusiness";
@@ -274,6 +275,9 @@ type Item = {
   requiresMultiStore?: boolean;
   // Sólo dueño o encargado (monitor de cajas, ADR-051).
   managersOnly?: boolean;
+  // Oculto para el solo lectura (PRD-73): todo lo de la pantalla es escritura
+  // que la base le rechaza. Por URL directa igual ve el aviso de solo lectura.
+  hideForReadOnly?: boolean;
   // ADR-116: el nombre sale del modo del catálogo (Productos / Servicios).
   catalogLabel?: boolean;
 };
@@ -446,7 +450,7 @@ const NAV: { groups: Group[] } = {
         // Control comercial (F14 · H63, H67, ADR-092): aprobaciones y márgenes.
         { href: "/comercial", label: "Control comercial", icon: ShieldCheck, managersOnly: true },
         { href: "/importaciones", label: "Importar y exportar", icon: FileSpreadsheet, managersOnly: true },
-        { href: "/configuracion", label: "Configuración", icon: Settings },
+        { href: "/configuracion", label: "Configuración", icon: Settings, hideForReadOnly: true },
       ],
     },
   ],
@@ -808,7 +812,7 @@ export function AppShell({
     (!it.requiresDining || Boolean(diningEnabled)) &&
     (!it.requiresDelivery || Boolean(deliveryEnabled)) &&
     (!it.requiresMultiStore || (stores?.length ?? 0) > 1) &&
-    (!it.managersOnly || canOwnerPanel);
+    navItemAllowed(it, shell?.role);
 
   // Menú personalizado del usuario (ADR-134): orden guardado + menú por
   // defecto, filtrado por lo que este usuario puede ver en este negocio.

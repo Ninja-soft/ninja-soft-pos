@@ -66,6 +66,7 @@ import {
 import { sendTenantEmail, tenantProviderReady, type TenantEmailCfg } from "../_shared/tenantMailer.ts";
 import { fetchTradeName } from "../_shared/businessName.ts";
 import { openSecrets } from "../_shared/secretBox.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -761,7 +762,7 @@ async function platformAction(admin: SupabaseClient, userId: string, action: str
 // -----------------------------------------------------------------------------
 // Entrada
 // -----------------------------------------------------------------------------
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("arca-wsfe", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -980,4 +981,4 @@ Deno.serve(async (req: Request) => {
   }
 
   return json({ error: "invalid_action", envs: ENVS }, 400);
-});
+}));

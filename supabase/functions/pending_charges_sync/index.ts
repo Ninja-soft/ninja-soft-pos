@@ -60,13 +60,14 @@ import {
   syncIntent as syncDirecto,
   type IntentRow as DirectoIntentRow,
 } from "../_shared/directo_server.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const json = (b: unknown, s = 200) =>
   new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
 
 const MAX_PER_RUN = 150;
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("pending-charges-sync", async (req: Request) => {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const url = Deno.env.get("SUPABASE_URL")!;
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -240,4 +241,4 @@ Deno.serve(async (req: Request) => {
   const out = { checked, approved, failed, ms: Math.round(performance.now() - t0) };
   console.log(JSON.stringify({ fn: "pending_charges_sync", ...out }));
   return json(out);
-});
+}));

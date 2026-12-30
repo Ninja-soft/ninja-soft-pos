@@ -46,6 +46,7 @@ import {
 } from "../_shared/billing/reconcile.ts";
 import { openRowSecrets } from "../_shared/secretBox.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -218,7 +219,7 @@ async function run(admin: SupabaseClient, source: "cron" | "manual", hoursAsked:
   }
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("platform-mp-reconcile", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   try {
@@ -261,4 +262,4 @@ Deno.serve(async (req: Request) => {
   } catch (e) {
     return json({ error: "internal", detail: String(e) }, 500);
   }
-});
+}));

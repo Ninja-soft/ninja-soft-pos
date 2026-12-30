@@ -9742,3 +9742,35 @@ El advisor de rendimiento `multiple_permissive_policies` de producción marca 38
 ### Rollback
 
 Migración nueva que recree `<t>_write` FOR ALL, `<t>_staff` / `<t>_owner` y `appointments_staff_own_select` PERMISSIVE con las expresiones de esta migración (la última reabre la fuga: no recomendado), y borre la función.
+
+---
+
+## ADR-268: Las Edge de cron registran su resultado con withJobLog y ops_job_runs (OPS-38)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208230000_ops38_job_runs.sql` · **Edge:** 15 (envoltorio, sin cambio de lógica) · **Base:** OPS-35 (ADR-229), OPS-37 (ADR-265), ADR-070 (`withWebhookLog`)
+
+### Contexto
+
+Para pg_cron un job `net.http_post` "succeeded" sólo significa que el pedido quedó en la cola de pg_net (ADR-265). Lo que contesta la Edge (`{"processed":0,"sent":0,"failed":0,...}`, un 500, un 403 por el secreto) se perdía: no había log estructurado ni incidente si una corrida fallaba entera o en parte.
+
+### Decisión
+
+1. **`supabase/functions/_shared/jobLog.ts` · `withJobLog(name, handler)`**, mismo patrón que `withWebhookLog` (ADR-070). Sólo mira los pedidos del cron (POST con header `X-Cron-Secret`, sin leer su valor); el resto (panel, staff, usuarios de las Edge mixtas como `arca_wsfe`, `catalog_sync`, `process_pending_emails`, `platform_fx_sync`) pasa directo al handler. Mide la duración y, si la respuesta es JSON, toma `processed` / `failed` (número o largo de la lista; también dentro de `result`) y el código `error` de un **clon** de la respuesta: el body del llamador no se toca. Una excepción se vuelve a lanzar (Deno responde 500 como antes).
+2. **Estado:** `error` si lanza o responde ≥ 400 (salvo 409/429, "ocupado"); `failed` si `failed > 0`; si no, `ok`.
+3. **Salidas**, en segundo plano (`EdgeRuntime.waitUntil`) y tragando cualquier error: una línea `{"evt":"job_run",...}` en el log; `ops_incident_upsert('edge', 'job:<jobname>', high|medium)` si no es ok; `ops_job_run_record(...)`. Nunca el body del pedido ni secretos; el error pasa por `errorText` (tapa Bearer/access_token) y `ops_redact`, recortado a 300.
+4. **Nombre = `jobname` de pg_cron** (no la carpeta), así el panel los cruza: `ml_worker` atiende cuatro jobs y elige el nombre por el `mode` del body (`cronMode`, leído de un clon).
+5. **`ops_job_runs`** (RLS sin policies, sin grants para anon/authenticated; tabla de plataforma, sin `tenant_id`). `ops_job_run_record` (SECURITY DEFINER, sólo `service_role`) inserta, borra las filas de **ese** job de más de 14 días (índice `(job_name, started_at desc)`) y, si la corrida es ok, **resuelve** el incidente `edge/job:<name>` abierto. `internal_job_runs_last()` (guard de `internal_cron_status`) devuelve la última corrida por job y errores/corridas en 24 h.
+6. **`/internal/ops/crons`:** los jobs http con datos muestran la línea "Edge: OK / Con fallos / Error · N procesados · M fallidos · duración · hora" y los errores en 24 h; sin datos queda la nota "OK = encolado". La salud del job (rojo/ámbar) no cambia.
+
+Edge envueltas (jobname → carpeta): account-reminders → `account_reminders`, alerts-email → `alerts_email`, arca-wsfe → `arca_wsfe`, catalog-sync-continue → `catalog_sync`, delivery-channels → `delivery_channel_worker`, dispatch-system-emails → `process_pending_emails`, ml-full-sync → `ml_full`, ml-worker / ml-reconcile / ml-tokens / ml-reputation → `ml_worker`, nubceo-sync → `nubceo_sync`, pending-charges-sync → `pending_charges_sync`, platform-fx-sync → `platform_fx_sync`, platform-mp-amount-sync → `mp_update_subscription_amount`, platform-mp-reconcile → `platform_mp_reconcile`, settlements-sync → `settlements`, shipping-worker → `shipping`.
+
+### Riesgos y seguimiento
+
+- `catalog_sync` responde 202 y sigue en segundo plano: se registra la aceptación, no el resultado del procesamiento.
+- Volumen: ~5 jobs por minuto ≈ 7.000 filas/día, ~100.000 con la retención de 14 días.
+- Si la Edge se despliega antes que la migración, las RPC fallan (404) y sólo queda la línea de log y el incidente; nada se rompe. Orden recomendado: migración, después Edges.
+- `audit-anchor` (`audit_anchor`) no se envolvió (fuera del alcance de OPS-38).
+
+### Rollback
+
+Revertir el PR y redesplegar las 15 Edge; `drop function public.internal_job_runs_last(); drop function public.ops_job_run_record(text, timestamptz, integer, text, integer, integer, integer, text); drop table public.ops_job_runs;`.

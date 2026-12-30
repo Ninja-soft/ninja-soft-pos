@@ -142,11 +142,22 @@ export function QuoteDetailModal({
     }
   }
 
+  // SEC-53 (ADR-260): la base guarda sólo el hash del token, así que cada
+  // quote_share emite un link nuevo (los anteriores siguen andando). Mientras
+  // el modal está abierto se reusa el mismo link para WhatsApp y "Copiar link"
+  // (mientras no cambie la versión ni el estado: un borrador vuelve a pasar
+  // por quote_share para quedar enviado).
+  const linkRef = useRef<{ key: string; url: string } | null>(null);
+
   async function ensureLink(): Promise<string | null> {
     if (!q) return null;
+    const key = `${q.id}:${q.version}:${q.status}`;
+    if (q.status !== "draft" && linkRef.current?.key === key) return linkRef.current.url;
     try {
       const r = await m.share.mutateAsync(q.id);
-      return publicQuoteUrl(window.location.origin, r.token);
+      const url = publicQuoteUrl(window.location.origin, r.token);
+      linkRef.current = { key, url };
+      return url;
     } catch (e) {
       toast({ title: "No se pudo generar el link", description: quoteErrorMessage(e), variant: "error" });
       return null;

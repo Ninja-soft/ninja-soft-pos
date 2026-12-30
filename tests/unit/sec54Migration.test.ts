@@ -83,8 +83,14 @@ describe("migración SEC-54 / SEC-55", () => {
 
   it("es la última definición de las tres funciones", () => {
     const re = /function (public\.)?(quote_public_get|quote_public_respond|public_catalog_order_status)\(/;
+    // SEC-53 (ADR-260) recrea quote_public_get / quote_public_respond desde
+    // esta copia (lo verifica tests/unit/sec53Migration.test.ts).
+    const SEC53 = "20270208150000_sec53_presupuesto_token_hash.sql";
     const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > MIG);
-    for (const f of later) expect(read(f), f).not.toMatch(re);
+    for (const f of later) {
+      if (f === SEC53) expect(read(f), f).not.toMatch(/function (public\.)?public_catalog_order_status\(/);
+      else expect(read(f), f).not.toMatch(re);
+    }
     const between = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > BASE && f < MIG);
     for (const f of between) expect(read(f), f).not.toMatch(re);
   });

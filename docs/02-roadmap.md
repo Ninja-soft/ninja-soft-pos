@@ -52,7 +52,7 @@ Plan de ejecución por fases. Cada fase tiene salida verificable, criterios de �
 - [x] Repositorio en GitHub con estructura definitiva. — *`Ninja-soft/ninja-soft-pos`, 150+ PRs mergeados.*
 - [x] CI/CD: GitHub Actions corriendo lint, typecheck, tests, build (`.github/workflows/ci.yml`).
 - [x] Vercel conectado: production en `main` (deploy automático al mergear), previews por rama.
-- [~] Supabase: production con migraciones versionadas (`supabase/migrations/`, aplicadas vía MCP) + local con Docker (`pnpm db:start`). *Falta entorno staging.*
+- [~] Supabase: production con migraciones versionadas (`supabase/migrations/`, aplicadas vía MCP) + local con Docker (`pnpm db:start`). *Falta entorno staging: el proyecto no está creado (lo decide Lucas por costo), pero `scripts/staging-bootstrap.mjs` ya lo arma desde cero (link, migraciones, seed base y demo, crons de prod desprogramados, todas las Edge con su `verify_jwt` y la lista de secrets a cargar; dry-run por defecto, se niega contra el ref de prod) y el procedimiento está en `docs/13-deployment.md` §1.1 (OPS-40).*
 - [x] Documentación viva (`docs/`, `CLAUDE.md`, agentes en `.claude/agents/`).
 - [x] Sistema de diseño base: tokens (tema `ninja-dark` en Tailwind) y primitives en `components/ui/` (Button, Input, Card, Modal, Toast, Avatar…).
 - [x] Auth funcional con Supabase + selección de tenant.

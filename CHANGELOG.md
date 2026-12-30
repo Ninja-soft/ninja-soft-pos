@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.12] - 2026-12-29
+
 ### Changed
 
 - **Rechazo del proveedor unificado en la hoja de cobro (PAY-13).** Nuevo `lib/payments/chargeOutcome.ts` con `toChargeOutcome(provider, respuesta)`: traduce el estado del poll o el código de error de la Edge a `approved | pending | rejected | provider_down | config_error`, con mensaje para el cajero (sin códigos crudos), `canRetry` y `suggestFallback`. `QrCheckoutModal` y `PointCheckoutModal` lo usan en lugar de su copy propio; ante un rechazo o el proveedor caído muestran "Probar otro medio", que vuelve a la lista de medios de la hoja sin perder carrito, cliente ni pagos confirmados. Sin reintento automático contra el proveedor: lo decide el cajero. Tests: `tests/unit/chargeOutcome.test.ts` (tabla por proveedor) y `tests/components/PointCheckoutRechazo.test.tsx`.

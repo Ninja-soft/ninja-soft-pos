@@ -1,0 +1,72 @@
+name: Perf
+
+# OPS-43: prueba de carga "3 sucursales operando a la vez" (criterio de cierre
+# de F4) contra un Supabase LOCAL levantado en el runner, igual que el job
+# `rls` de ci.yml. Nunca habla con producción: el script aborta si la API o la
+# base no son 127.0.0.1 / localhost. En pull_request corre sólo si el PR toca
+# la prueba (60 s); a mano, 300 s por defecto. No es check requerido: falla
+# sólo con errores de integridad (la latencia se informa en el resumen).
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Duración de la carga en segundos
+        required: false
+        default: "300"
+  pull_request:
+    paths:
+      - scripts/load-3-sucursales.mjs
+      - supabase/seed-load.sql
+      - .github/workflows/perf.yml
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  carga-3-sucursales:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 22+: supabase-js v2.106 necesita WebSocket nativo (Node 20 no lo trae).
+          node-version: 22
+          cache: pnpm
+
+      # Misma versión fijada que `rls` (SEC-03).
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Start Supabase local (aplica migraciones)
+        run: supabase start
+
+      # OPS-58 / ADR-208: la base de CI nunca le pega a las Edge de producción.
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
+      - name: Carga 3 sucursales
+        env:
+          DURATION: ${{ github.event_name == 'workflow_dispatch' && inputs.duration || '60' }}
+        run: |
+          eval "$(supabase status -o env | sed 's/^/export /')"
+          echo "::add-mask::$SERVICE_ROLE_KEY"
+          node scripts/load-3-sucursales.mjs --duration="$DURATION" --out=tmp/perf
+
+      - name: Subir reporte
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-3-sucursales
+          path: tmp/perf/load-3-sucursales.*
+          if-no-files-found: ignore
+          retention-days: 30

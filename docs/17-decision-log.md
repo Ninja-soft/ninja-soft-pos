@@ -9742,3 +9742,38 @@ El advisor de rendimiento `multiple_permissive_policies` de producción marca 38
 ### Rollback
 
 Migración nueva que recree `<t>_write` FOR ALL, `<t>_staff` / `<t>_owner` y `appointments_staff_own_select` PERMISSIVE con las expresiones de esta migración (la última reabre la fuga: no recomendado), y borre la función.
+
+## ADR-267: El guard de rol corre antes que la búsqueda de la fila; matriz con entidades reales y sonda del cajero (OPS-27b)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208220000_ops27b_guard_antes_lookup.sql` · **Edge:** ninguna · **Base:** ADR-219 (matriz RPC × rol, OPS-27), ADR-071 (viewer no escribe nunca)
+
+### Contexto
+
+La matriz de OPS-27 (`tests/integration/rpc-matriz-roles.test.ts`) llama cada RPC de escritura como `viewer` con IDs de relleno. 130 entradas del manifiesto estaban marcadas `viewer: "datos"`: la RPC contestaba `*_not_found` / `invalid_*` antes de llegar al control de rol, así que no estaba probado que el guard existiera. En varias (cobros en espera, `customer_note_add`, `cash_drawer_open`) el único corte del viewer era el trigger `role_write_guard` de la tabla, o ninguno. La frontera cajero / encargado / dueño del manifiesto era sólo declarativa.
+
+### Decisión
+
+1. **Guard primero (migración).** 25 funciones, cada una copia de su última definición más un guard al principio marcado `-- OPS-27b`, con el mismo errcode y mensaje que el guard que ya cortaba después (el original queda donde estaba: los roles autorizados recorren el mismo camino):
+   - `member_role_in(negocio) = 'viewer'` → `forbidden_read_only` (42501, igual que `trg_role_write_guard`): `_pc_lock_for_user` (cubre `ack_`, `cancel_`, `complete_`, `update_pending_charge` y `replace_pending_charge_intent`), `_pc_on_close`, `park_pending_charge`, `mark_pending_charge_shared`, `open_cash_shift`, `close_cash_shift`, `cash_shift_save_count`, `cash_drawer_open`, `log_cart_removal`, `return_sale`, `redeem_store_credit_voucher`, `register_production`, `customer_note_add`, `customer_attachment_add`. Sólo corta al viewer: staff interno sin membresía, cron y service_role siguen igual.
+   - Logística, `stock_my_role()` null o viewer → `forbidden` (42501, igual que `_dispatch_lock` / `_order_assert` / `_logi_assert`): `_dispatch_lock` (cubre las `dispatch_*` que lo llaman en el `declare`), `dispatch_cancel` (también adelanta `cancel_requires_manager`), `dispatch_create_for_sale`, `dispatch_check_justify`, `dispatch_check_reset`, `dispatch_scan`, `route_remove_stop`.
+   - `config_override_copy` / `_set`: `is_tenant_manager()` → `forbidden` antes de validar argumentos. `stock_adjustment_decide` / `_decide_many`: `_stock_can_approve` → `forbidden_approver` antes de buscar el ajuste (`_decide_many` antes devolvía 2xx con el error adentro).
+   - `tests/unit/ops27bMigration.test.ts` compara cada copia con su origen (sin las líneas marcadas), verifica que el guard quede antes de cualquier `select` o helper de búsqueda, grants y SECURITY DEFINER/INVOKER iguales, y que nadie la redefina después.
+2. **Entidades reales.** La matriz siembra una sucursal (y otra para traslados), caja, turno abierto, producto, cliente, depósito, ajuste pendiente y traslado pendiente de aprobación; `REAL_ARGS` pasa esos IDs (y valores válidos donde había una validación de argumentos) a 24 RPC de caja, stock, depósitos, traslados y clientes. El test falla si la siembra falla.
+3. **Sonda del cajero.** Toda RPC de mínimo `manager` u `owner` se llama también como `cashier` (después del viewer, sobre las mismas entidades) y tiene que dar error de permiso. Nueva marca `cashier: "datos" | "trigger"` con el mismo trinquete.
+4. **Mínimos corregidos** con lo que mostró la sonda: `create_sale`, `complete_pending_charge` (el guard de encargado es sólo para `p_force`), `dispatch_deliver` (el de encargado es sólo para el override), `cash_drawer_open`, `log_cart_removal`, `cash_shift_save_count` (capacidad `cash.close`) pasan a `cashier`; `config_override_copy` / `_set` a `manager` (guard `is_tenant_manager`); `register_heartbeat` a `member` (telemetría de la caja).
+
+### Resultado
+
+- `viewer: "datos"`: de 130 a 81 (49 pasan a error de permiso: 30 por la migración, 19 por las entidades reales, de las cuales 6 necesitaron además el guard nuevo).
+- `cashier: "datos"`: 26 RPC de manager / owner donde el cajero recibe un error de datos antes del guard.
+- Quedan sin entidad real (deuda documentada, con nota en el manifiesto): gastronomía (mesas, comandas, delivery propio, reservas, lista de espera: ~35), pedidos de venta y reservas de stock (~10), ventas pausadas (5), remitos (3), movimientos entre depósitos, supervisor / PIN, Z, presupuestos, permisos y tickets. Requieren armar órdenes con ítems, supervisores con PIN o configuración fiscal.
+
+### Riesgos
+
+- Un viewer (o un usuario sin rol en logística) que antes recibía `*_not_found` con un ID inexistente ahora recibe el error de permiso: ningún flujo de la UI lo usa.
+- `stock_adjustment_decide_many` para quien no puede aprobar pasa de 2xx con errores a excepción `forbidden_approver` (la UI no muestra la acción a quien no aprueba).
+- En `customer_note_add` / `customer_attachment_add` la búsqueda del cliente está en el `declare` (`_c360_assert`): el guard queda primero en el cuerpo, no antes de esa búsqueda.
+
+### Rollback
+
+Migración nueva que recree las 25 funciones desde su origen (el archivo indicado en cada bloque de `20270208220000`). El test y el manifiesto vuelven con el revert del PR.

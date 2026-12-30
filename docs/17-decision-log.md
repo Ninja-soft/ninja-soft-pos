@@ -9828,3 +9828,21 @@ El advisor `rls_enabled_no_policy` marca 52 tablas en producción (54 en el repo
 ### Rollback
 
 Revertir el PR. Los comentarios quedan (son inocuos); para quitar la marca, `comment on table public.<t> is <texto anterior>`.
+
+## ADR-270: El número de cierre Z del negocio lleva índice único; el lock sigue en el trigger (PRD-75)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208250000_prd75_z_numero_unico.sql` · **Edge:** no · **Base:** ADR-080
+
+### Contexto
+
+PRD-75 (de OPS-43) señaló que `close_cash_shift` calcula `max(z_number) + 1` sin lock y que `cash_z_closures` no tiene índice único `(tenant_id, z_number)`. Revisando las migraciones vigentes: `z_number` es **por negocio**, `store_z_number` por sucursal y `register_z_number` por caja. Los tres los asigna el trigger `BEFORE INSERT` `czc_numbering` (ADR-080, `SECURITY DEFINER`) bajo `pg_advisory_xact_lock('czc:' || tenant_id)`, y pisa lo que calculó `close_cash_shift`; vale para todo escritor (cierre normal, offline, Z a pedido). La sucursal y la caja ya tenían índice único; el negocio no. Producción: 6 filas, 0 duplicados.
+
+### Decisión
+
+1. Índice único `czc_tenant_z_number_key` sobre `(tenant_id, z_number)` (`if not exists`, tabla chica, sin `CONCURRENTLY`).
+2. **No** se recrea `close_cash_shift` ni se agrega otro lock: el del trigger ya serializa por negocio, que es el alcance exacto de los tres correlativos. Un segundo lock sería redundante y otra copia de 200 líneas que mantener.
+3. Test de migración (`quality`) que exige que la última `trg_czc_numbering` tome el lock por negocio antes del `max + 1`; test de integración (`rls`) con cierres simultáneos de dos cajas de la misma sucursal y un duplicado manual rechazado por el índice.
+
+### Rollback
+
+`drop index if exists public.czc_tenant_z_number_key;` (no hay datos que revertir).

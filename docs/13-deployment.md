@@ -2,18 +2,21 @@
 
 Cómo se despliega el sistema, qué entornos existen, cómo se promociona código a producción y cómo se hace rollback.
 
-> **Estado real (2026-10-13, ADR-098).** Hoy no hay staging: hay local, previews de Vercel y producción. Las migraciones se aplican a mano (MCP de Supabase o CLI) y las Edge Functions con la CLI. Lo que sigue describe ese flujo y el checklist verificable que lo protege (§11). El staging de §1 queda como objetivo (depende de contratar un segundo proyecto Supabase).
+> **Estado real (2026-12-30, ADR-098 · OPS-14).** Hoy no hay staging ni previews de Vercel: hay local, CI (Supabase local efímero) y producción. Las migraciones se aplican a mano (MCP de Supabase o CLI, §4.2) y las Edge Functions con la CLI. Lo que sigue describe ese flujo y el checklist verificable que lo protege (§11). El staging de §1 queda como objetivo (depende de contratar un segundo proyecto Supabase).
 
 ## 1. Entornos
 
 | Entorno | URL | Branch | Supabase | Datos |
 |---|---|---|---|---|
 | **Local** | `localhost:3000` | feature/* | Local (Docker, `pnpm db:start`) | Seed dev. |
-| **Preview** | URL de Vercel por rama | cualquier rama (auto) | **Producción** (no hay staging) | Reales: probar sólo en el tenant QA. |
+| **CI** | — (build local en el runner) | todo PR y push a `main` | Local efímero (`supabase start` en CI) | Seed + tenant QA local (`seed-e2e.sql`). |
+| **Preview** *(desactivado)* | — | ninguna (`vercel.json` sólo despliega `main`) | Pegaría contra **producción** | — |
 | **Production** | `https://pos.soft.ninja` | `main` (auto) | Proyecto `hrkditzrsavehnhngakb` | Datos reales de clientes. |
 | **Staging** *(objetivo, §1.1)* | `staging.*` | `develop` | Proyecto staging (a crear; `scripts/staging-bootstrap.mjs`) | Seed base + demo. |
 
-**Regla mientras no haya staging:** un preview pega contra la base de producción. Todo lo que se pruebe a mano o con E2E va en el **tenant QA** (el suite E2E aborta si la sesión es de otro negocio). Una migración nunca se prueba "en el preview": se valida con la suite RLS de CI (Supabase local con todas las migraciones) antes de aplicarla.
+**Previews apagados (OPS-14).** `vercel.json` tiene `"git": {"deploymentEnabled": {"**": false, "main": true}}`: Vercel sólo despliega `main`, ningún PR ni rama tiene URL de preview. El motivo: sin staging, un preview usaría las variables de producción y pegaría contra la base real. Siguen apagados hasta que exista el staging (OPS-41); cómo volver a prenderlos está en §1.1.
+
+**Regla mientras no haya staging:** los E2E de PR corren en CI contra un build local + Supabase local (§6); lo que se pruebe a mano o con E2E contra producción va en el **tenant QA** (el suite E2E aborta si la sesión es de otro negocio). Una migración se valida con la suite RLS de CI (Supabase local con todas las migraciones) antes de aplicarla.
 
 ### 1.1 Staging (OPS-40, preparado, sin crear)
 
@@ -76,9 +79,8 @@ rama → PR
    ▼
 [CI] quality: lint + typecheck + deploy-check + test + build
 [CI] rls: Supabase local con TODAS las migraciones + suite de aislamiento
-   │  ✅
-   ▼
-[Vercel] preview por PR (contra producción: sólo tenant QA)
+[CI] e2e-smoke (+ e2e-full si el PR toca app/supabase/e2e): build local, sin prod
+   │  ✅   (sin preview de Vercel: apagados, §1)
    │
    ▼
 [Review] aprobación
@@ -117,12 +119,14 @@ Post-deploy (§11.2): healthcheck profundo + smoke de piloto en el tenant QA
 
 ### 3.2 Branches
 - Production branch: `main`.
-- Auto-deploy preview: enabled.
+- Auto-deploy preview: **disabled** desde `vercel.json` (`"**": false, "main": true`). No se cambia hasta que haya staging (§1, §1.1, OPS-41).
 - Deploy hooks: disabled (todo va por git).
 
 ### 3.3 Environment variables
 
-| Variable | Production | Preview |
+Hoy sólo importa la columna Production: con los previews apagados, el scope Preview de Vercel no se usa. Si se cargara algo ahí antes del staging sería prod; con staging va la matriz de §1.1.
+
+| Variable | Production | Preview (sin uso hoy) |
 |---|---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | prod URL | prod URL (no hay staging) |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | prod anon | prod anon |
@@ -152,7 +156,8 @@ Post-deploy (§11.2): healthcheck profundo + smoke de piloto en el tenant QA
 
 - Viven en `supabase/migrations/`, nombre `<14 dígitos>_<snake_case>.sql`. **Son inmutables una vez aplicadas:** un error se corrige con una migración nueva.
 - Se aplican **en orden de timestamp**, no en orden de merge. Ramas paralelas generan migraciones con timestamp menor que otras ya mergeadas (CI lo avisa como `M5`): se aplican igual en orden de timestamp, después de verificar que no dependen de algo más nuevo.
-- Se aplican a mano con el MCP de Supabase (`apply_migration`, nombre = nombre del archivo sin `.sql`) o con `supabase db push --linked` (si hay huecos, `--include-all`). El MCP guarda la hora de aplicación como versión: `deploy-check` empareja por versión **o por nombre**.
+- Se aplican a mano en el deploy de la tanda, sólo las que lista `docs/releases/vX.Y.Z.md` / `deploy-check --remote` como pendientes: con el MCP de Supabase (`apply_migration`, nombre = nombre del archivo sin `.sql`, y después el renombre de versión de §4.2.1) o con `supabase db push --linked` (si hay huecos, `--include-all`). `db push` es seguro desde la reconciliación del historial (SEC-02, §4.2.1; las tarjetas OPS-05/06 `migrations-reconcile` quedaron como duplicadas de SEC-01/SEC-02): antes aplicaba los 400+ archivos porque ninguna versión coincidía. El MCP guarda la hora de aplicación como versión: `deploy-check` empareja por versión **o por nombre**.
+- Nunca en un preview ni contra prod para "probar": se prueban en CI (`rls`, `restore-drill`, `e2e-*`) sobre Supabase local.
 - Antes de aplicar: `node --env-file=.env.local scripts/deploy-check.mjs --remote` (o `--applied=<archivo>` con la salida de `list_migrations`) imprime **la última aplicada y todas las pendientes en orden**, marca huecos (`M3`) y sentencias destructivas (`W1`). Ver §11.
 
 ### 4.2.1 Historial de migraciones
@@ -189,7 +194,7 @@ node scripts/migration-repair-plan.mjs --applied=applied.json --include-unverifi
 npx supabase functions deploy <nombre> --project-ref hrkditzrsavehnhngakb
 ```
 
-- **Públicas (`verify_jwt = false`)**: exactamente las 16 de `[functions.*]` en `supabase/config.toml` (webhooks de procesadores, checkouts propios, `mp_oauth_callback`, `send_password_recovery`). `supabase functions deploy` lee esa sección, así que **no hace falta `--no-verify-jwt`** y un deploy de todas no deja un webhook pidiendo JWT. CI valida que la lista del config, la de `scripts/deploy-check.mjs` y el encabezado de cada función coincidan; `--remote` compara además con lo desplegado (`R1`, `R2`).
+- **Públicas (`verify_jwt = false`)**: exactamente las 24 de `[functions.*]` en `supabase/config.toml` (webhooks de procesadores, checkouts propios, `mp_oauth_callback`, `send_password_recovery`). `supabase functions deploy` lee esa sección, así que **no hace falta `--no-verify-jwt`** y un deploy de todas no deja un webhook pidiendo JWT. CI valida que la lista del config, la de `scripts/deploy-check.mjs` y el encabezado de cada función coincidan; `--remote` compara además con lo desplegado (`R1`, `R2`).
 - Las públicas leen el cuerpo con `readJsonLimited` (64 KB) de `_shared/requestGuard.ts`; los checkouts y el recupero de contraseña tienen además un tope por IP (best-effort por isolate).
 - Una función que cambia `_shared/` obliga a redesplegar todas las que lo importan (cada ADR lo lista).
 
@@ -211,6 +216,12 @@ npx supabase functions deploy <nombre> --project-ref hrkditzrsavehnhngakb
 
 - **quality:** install → lint → typecheck → **deploy check** (`scripts/deploy-check.mjs --base=origin/<rama base>`: nombres y timestamps de migraciones, migraciones existentes sin tocar, lista exacta de Edge públicas) → test → build (heap de 6 GB + chequeo de `BUILD_ID`, §3.1.1).
 - **rls:** `supabase start` aplica todas las migraciones en orden y corre `pnpm test:rls`. Si falla, hay fuga entre tenants, una policy rota o una migración que no aplica desde cero: no mergear.
+- **e2e-smoke:** Playwright (`pnpm test:e2e --project=chrome`) contra un build local con Supabase dummy (modo público): no habla con ningún Supabase real.
+- **e2e-changes → e2e-full:** `e2e-changes` mira el diff del PR (`app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`, `supabase/`, `tests/e2e/`, scripts de E2E/seed, config); si toca algo de eso (o en push a `main`), `e2e-full` corre la suite con sesión del owner QA contra un Supabase local (`seed-e2e.sql`, Edges mockeadas). Todavía no es check requerido.
+
+Otros workflows: `restore-drill.yml` (job `restore-drill`: en PRs que tocan migraciones, seed demo o el simulacro, el día 3 de cada mes y a mano; dump y restore del Supabase local), `drift.yml` y `nightly.yml` (§6.1, §6.2, sólo desde `main`) y `ci-cli-canary.yml` (`rls-latest`, los lunes, no bloquea).
+
+No hay previews de Vercel en los PR (§1): ningún check de Vercel aparece hasta el merge a `main`.
 
 No hay deploy automático de base ni de Edge Functions: se hace a mano (§4) con el checklist de §11.
 

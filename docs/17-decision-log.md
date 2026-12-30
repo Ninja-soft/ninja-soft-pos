@@ -9846,3 +9846,41 @@ PRD-75 (de OPS-43) señaló que `close_cash_shift` calcula `max(z_number) + 1` s
 ### Rollback
 
 `drop index if exists public.czc_tenant_z_number_key;` (no hay datos que revertir).
+
+---
+
+## ADR-271: Next 15.5 con React 18 y cliente Supabase de servidor async (OPS-49)
+
+**Fecha:** 2026-12-30 · **Estado:** propuesta (decidido por agente, revisar) · sin migración · **Edge:** no · **Base:** ADR-196
+
+### Contexto
+
+`pnpm audit --prod` marcaba 3 críticas de `next@14.2.35` sin parche en la línea 14 (RCE en el optimizador de imágenes AVIF/SVG y en filesystem Windows, ADR-196), más altas de RSC / Server Actions. El arreglo está en Next ≥ 15.5.28. El plan de `docs/workflows/next15-migration.md` estimaba el salto con React 19; Next 15.5 acepta `react ^18.2.0 || ^19` como peer y el App Router usa su propio React empaquetado, así que el salto a React 19 no es obligatorio.
+
+### Decisión
+
+1. `next` y `eslint-config-next` a `15.5.31` (última 15.5). `react` / `react-dom` / `@types/react` siguen en 18 (decisión por defecto de OPS-49: no mezclar con React 19).
+2. APIs de request async (codemod `next-async-request-api` + ajustes a mano):
+   - `lib/supabase/server.ts`: `createClient()` pasa a `async` y hace `await cookies()`. Los 18 llamadores (layouts, páginas y los route handlers `auth/callback` y `api/libro-iva`) usan `await createClient()`.
+   - `headers()` en las dos páginas "Acerca de" con `await`.
+   - `params` / `searchParams` como `Promise` en páginas de servidor y `generateMetadata` (`await props.params`); en las páginas cliente (`login`, `login/mfa`, `login-internal`, `internal/tenants/[id]`) con `use()` de React.
+   - `params` del route handler `api/sandbox/v1/[...path]` como `Promise` (y su test).
+   - `typedRoutes` de 15.5 también tipa `redirect()`: los dos `redirect(homePath(...))` de `app/(app)/layout.tsx` llevan `as Route`.
+3. `next.config.mjs` sin cambios: no usaba opciones renombradas (`serverComponentsExternalPackages`, `swcMinify`, etc.) y `experimental.typedRoutes`, `images.localPatterns` y `headers()` siguen soportados. La mitigación de ADR-196 queda como defensa en profundidad.
+4. Los `GET` de route handlers dejan de ser estáticos por defecto en Next 15 y `fetch` deja de cachear por defecto: no hay `fetch` con `cache`/`revalidate` en `app/` ni `lib/` y los handlers que importan ya declaran `dynamic`, así que no se fija `fetchCache` ni `revalidate` nuevos.
+
+### Alternativas descartadas
+
+- **React 19 en el mismo PR:** más superficie (tipos, Testing Library, Radix) sin que Next lo exija; queda para un PR propio.
+- **Acceso síncrono con `UnsafeUnwrappedCookies`:** Next 15 lo tolera con advertencia, pero se elimina en Next 16.
+
+### Riesgos
+
+- `use()` en páginas cliente funciona con el React empaquetado del App Router (19); con React 18 instalado sólo cambian los tipos. Si una prueba unitaria renderizara esas páginas con React 18 fallaría (hoy no hay).
+- Sesión y cookies: el refresh lo sigue haciendo el middleware (`lib/supabase/middleware.ts`, sin cambios); conviene un smoke de login, MFA, logout y `auth/callback` en preview o local antes de prod.
+- `next lint` queda deprecado en 15.5 (se elimina en 16): sigue funcionando; migrar a la CLI de ESLint es otra tarea.
+- El número de ADR puede chocar con otro PR de la tanda: renumerar al mergear.
+
+### Verificación
+
+`pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`; `pnpm audit --prod` sin críticas de `next`; CI `quality`, `rls`, `e2e-smoke` y `e2e-full`.

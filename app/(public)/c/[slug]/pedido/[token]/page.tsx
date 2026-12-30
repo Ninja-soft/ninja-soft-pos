@@ -27,9 +27,10 @@ const APP_URL = "https://pos.soft.ninja";
 // Seguimiento del pedido del catálogo (ADR-130). Sin sesión: todo sale de
 // public_catalog_order_status con el token (32 bytes al azar, guardado sólo
 // como hash), que devuelve el pedido y la marca del negocio, nunca ids.
-export default async function CatalogOrderTrackingPage({ params }: { params: { slug: string; token: string } }) {
+export default async function CatalogOrderTrackingPage(props: { params: Promise<{ slug: string; token: string }> }) {
+  const params = await props.params;
   if (!TOKEN_RE.test(params.token)) notFound();
-  const { data } = await createClient().rpc("public_catalog_order_status" as never, { p_token: params.token } as never);
+  const { data } = await (await createClient()).rpc("public_catalog_order_status" as never, { p_token: params.token } as never);
   const o = data as unknown as PublicOrderStatus | null;
   if (!o) notFound();
 

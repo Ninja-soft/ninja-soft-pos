@@ -46,14 +46,15 @@ function json(status: number, body: unknown, headers: Record<string, string>) {
   });
 }
 
-async function handle(req: Request, ctx: { params: { path?: string[] } }) {
+async function handle(req: Request, ctx: { params: Promise<{ path?: string[] }> }) {
   const rate = limiter.hit(clientIp(req.headers));
   const rh = rateHeaders(rate);
   if (!rate.allowed) {
     return json(429, { error: { code: "rate_limited", message: "Demasiados pedidos al sandbox público. Esperá un minuto." } }, rh);
   }
 
-  const path = `/${(ctx.params.path ?? []).join("/")}`;
+  const { path: segments } = await ctx.params;
+  const path = `/${(segments ?? []).join("/")}`;
   const url = new URL(req.url);
   const len = Number(req.headers.get("content-length") ?? "0");
   if (Number.isFinite(len) && len > MAX_BODY_BYTES) {

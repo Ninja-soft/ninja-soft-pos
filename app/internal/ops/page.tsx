@@ -67,14 +67,15 @@ function FilterRow({
   );
 }
 
-export default async function InternalOpsPage({
-  searchParams,
-}: {
-  searchParams: Record<string, string | string[] | undefined>;
-}) {
+export default async function InternalOpsPage(
+  props: {
+    searchParams: Promise<Record<string, string | string[] | undefined>>;
+  }
+) {
+  const searchParams = await props.searchParams;
   const filters = parseOpsFilters(searchParams);
   // ops_incidents no está en types/database.ts.
-  const supabase = createClient({ scope: "internal" }) as unknown as SupabaseClient;
+  const supabase = (await createClient({ scope: "internal" })) as unknown as SupabaseClient;
   const {
     data: { user },
   } = await supabase.auth.getUser();

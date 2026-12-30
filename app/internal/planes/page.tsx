@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 
 export default async function InternalPlanesPage() {
   // Support ve el WhatsApp del soporte prioritario pero no lo cambia (SEC-48).
-  const supabase = createClient({ scope: "internal" });
+  const supabase = await createClient({ scope: "internal" });
   const {
     data: { user },
   } = await supabase.auth.getUser();

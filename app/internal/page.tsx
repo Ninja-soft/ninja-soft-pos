@@ -92,15 +92,16 @@ function ratioSub(r: Ratio, what: string): string {
   return `${r.num} de ${r.den}${r.pct === null ? " · muestra chica" : ""}`;
 }
 
-export default async function InternalHomePage({
-  searchParams,
-}: {
-  searchParams?: { periodo?: string | string[] };
-}) {
+export default async function InternalHomePage(
+  props: {
+    searchParams?: Promise<{ periodo?: string | string[] }>;
+  }
+) {
+  const searchParams = await props.searchParams;
   const periodKey = parsePeriodKey(searchParams?.periodo);
   const now = new Date();
   const { current, previous } = periodsFor(periodKey, now);
-  const supabase = createClient({ scope: "internal" });
+  const supabase = await createClient({ scope: "internal" });
 
   const looseRpc = supabase as unknown as {
     rpc: (fn: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;

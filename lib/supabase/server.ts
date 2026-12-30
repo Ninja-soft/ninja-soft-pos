@@ -8,8 +8,8 @@ type CookieToSet = { name: string; value: string; options: CookieOptions };
 // Usa cookies de la request (anon key + sesión del usuario). RLS aplicada.
 // `scope: "internal"` sólo desde app/internal: habilita el acceso cruzado del
 // staff interno en RLS (internal_scope(), ADR-052).
-export function createClient(opts: { scope?: "internal" } = {}) {
-  const cookieStore = cookies();
+export async function createClient(opts: { scope?: "internal" } = {}) {
+  const cookieStore = await cookies();
 
   return createServerClient<Database>(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,

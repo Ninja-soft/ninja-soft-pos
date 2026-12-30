@@ -9,7 +9,10 @@ export const metadata = { title: "Pago · NinjaPos" };
 
 const safeLogo = (v?: string) => (v && /^https:\/\//.test(v) && v.length < 600 ? v : null);
 
-export default function PagoListoPage({ searchParams }: { searchParams: { estado?: string; n?: string; l?: string } }) {
+export default async function PagoListoPage(
+  props: { searchParams: Promise<{ estado?: string; n?: string; l?: string }> }
+) {
+  const searchParams = await props.searchParams;
   const ok = searchParams.estado !== "error";
   const shop = (searchParams.n ?? "").slice(0, 80);
   const logo = safeLogo(searchParams.l);

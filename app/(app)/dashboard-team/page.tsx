@@ -86,7 +86,7 @@ function brandAccent(accent: string | null | undefined): string {
 }
 
 export default async function DashboardTeamPage() {
-  const supabase = createClient();
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();

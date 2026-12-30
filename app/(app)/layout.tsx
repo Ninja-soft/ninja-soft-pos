@@ -5,13 +5,13 @@ import { homePath } from "@/lib/auth/redirect";
 import { businessDisplayNameOrNull } from "@/lib/branding/businessName";
 import { fetchTradeName } from "@/lib/branding/tradeName";
 import { APP_VERSION, baseReport } from "@/lib/health";
-import type { Metadata } from "next";
+import type { Metadata, Route } from "next";
 
 // ADR-124: el nombre del negocio en la pestaña ("Kiosco Juan · NinjaSoft POS"),
 // con el nombre de fantasía si lo tiene. Ante cualquier error, el título de siempre.
 export async function generateMetadata(): Promise<Metadata> {
   try {
-    const supabase = createClient();
+    const supabase = await createClient();
     const {
       data: { user },
     } = await supabase.auth.getUser();
@@ -33,7 +33,7 @@ export default async function AppLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const supabase = createClient();
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -49,9 +49,9 @@ export default async function AppLayout({
   ]);
   if (!membership) {
     const isInternal = (user.app_metadata as { is_internal?: boolean } | null)?.is_internal === true;
-    redirect(homePath({ isInternal, hasTenant: false }));
+    redirect(homePath({ isInternal, hasTenant: false }) as Route);
   }
-  if (isDriver === true) redirect(homePath({ isInternal: false, hasTenant: true, isDriver: true }));
+  if (isDriver === true) redirect(homePath({ isInternal: false, hasTenant: true, isDriver: true }) as Route);
 
   // PRD-71: versión y commit del build al pie del menú (lo mismo que /api/health).
   const build = { version: APP_VERSION, commit: baseReport(process.env).commit };

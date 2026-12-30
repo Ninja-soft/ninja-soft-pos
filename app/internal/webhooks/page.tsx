@@ -49,7 +49,7 @@ type RecentError = {
 
 export default async function InternalWebhooksPage() {
   // webhook_events y webhook_health no están en types/database.ts.
-  const supabase = createClient({ scope: "internal" }) as unknown as SupabaseClient;
+  const supabase = (await createClient({ scope: "internal" })) as unknown as SupabaseClient;
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
   const [health, recent] = await Promise.all([

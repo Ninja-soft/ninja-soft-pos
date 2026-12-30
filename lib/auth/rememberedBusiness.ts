@@ -22,6 +22,17 @@ export const LAST_BUSINESS_KEY = "ninja:last-business";
 /** Evento propio para avisar cambios en la misma pestaña (storage sólo avisa a otras). */
 export const LAST_BUSINESS_EVENT = "ninja:last-business-change";
 
+/**
+ * Script inline que corre antes de pintar en el layout de auth: marca
+ * `<html data-last-business>` si este dispositivo recuerda un negocio. Es una
+ * constante (sólo interpola LAST_BUSINESS_KEY); lo que lee de localStorage se
+ * valida con regex (`logoUrl` sólo `https?:` / `data:image/`) y nunca se
+ * escribe en el DOM. Test en tests/unit/lastBusinessScript.test.ts (SEC-45).
+ */
+export const LAST_BUSINESS_SCRIPT = `try{var v=JSON.parse(localStorage.getItem(${JSON.stringify(
+  LAST_BUSINESS_KEY,
+)})||"null");var d=document.documentElement;if(location.pathname==="/login"&&v&&typeof v.name==="string"&&v.name.trim()&&typeof v.logoUrl==="string"&&/^(https?:|data:image\\/)/i.test(v.logoUrl)){d.setAttribute("data-last-business","")}else{d.removeAttribute("data-last-business")}}catch(e){}`;
+
 const MAX_NAME = 80;
 const MAX_URL = 2048;
 

@@ -11,9 +11,62 @@ Cómo se despliega el sistema, qué entornos existen, cómo se promociona códig
 | **Local** | `localhost:3000` | feature/* | Local (Docker, `pnpm db:start`) | Seed dev. |
 | **Preview** | URL de Vercel por rama | cualquier rama (auto) | **Producción** (no hay staging) | Reales: probar sólo en el tenant QA. |
 | **Production** | `https://pos.soft.ninja` | `main` (auto) | Proyecto `hrkditzrsavehnhngakb` | Datos reales de clientes. |
-| **Staging** *(objetivo)* | `staging.*` | `develop` | Proyecto staging | Datos anonimizados. |
+| **Staging** *(objetivo, §1.1)* | `staging.*` | `develop` | Proyecto staging (a crear; `scripts/staging-bootstrap.mjs`) | Seed base + demo. |
 
 **Regla mientras no haya staging:** un preview pega contra la base de producción. Todo lo que se pruebe a mano o con E2E va en el **tenant QA** (el suite E2E aborta si la sesión es de otro negocio). Una migración nunca se prueba "en el preview": se valida con la suite RLS de CI (Supabase local con todas las migraciones) antes de aplicarla.
+
+### 1.1 Staging (OPS-40, preparado, sin crear)
+
+**Estado:** el proyecto staging **no existe**. Está listo el script que lo arma desde cero (`scripts/staging-bootstrap.mjs`) y este procedimiento; crear el proyecto (y pagarlo) lo decide Lucas.
+
+#### Costo estimado — *a confirmar por Lucas*
+
+| Ítem | Estimado | Nota |
+|---|---|---|
+| Proyecto Supabase staging en la misma organización (Pro) | ~US$ 10/mes | Compute Micro adicional; los créditos de compute de la org pueden cubrir parte. |
+| Alternativa: proyecto en una organización Free aparte | US$ 0 | Se pausa tras 7 días sin uso, 500 MB de base, sin backups. Alcanza para QA manual. |
+| Vercel (previews contra staging) | US$ 0 adicional | Los previews entran en el plan actual; sólo cuenta el tiempo de build. |
+
+Los precios son de referencia y cambian: verificar en la página de precios de Supabase antes de crear el proyecto.
+
+#### Variables de Vercel con staging
+
+| Variable | Production | Preview (con staging) |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | URL de prod | `https://<ref-staging>.supabase.co` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | anon de prod | anon de **staging** |
+| `SUPABASE_SERVICE_ROLE_KEY` | prod (server only) | **staging** (server only) |
+| `APP_ENV` | `production` | `preview` |
+| `RESEND_API_KEY` | prod | una key de pruebas o vacía (que staging no mande mails a clientes) |
+| `HEALTH_OPS_TOKEN` | al azar (server only) | — |
+
+- **Nunca** una service_role (ni la de staging) en una variable `NEXT_PUBLIC_*`: todo lo `NEXT_PUBLIC_*` termina en el bundle del navegador.
+- Las variables de Preview se cargan con el scope **Preview** de Vercel (Settings → Environment Variables), no en Production. Una vez cargadas, ningún preview vuelve a pegar contra la base de prod y la regla del tenant QA de §1 deja de aplicar a los previews.
+
+#### Volver a habilitar los previews
+
+Hoy `vercel.json` sólo despliega `main` (`"git": {"deploymentEnabled": {"**": false, "main": true}}`). Para tener previews contra staging, **después** de cargar las variables de Preview de arriba (si no, el preview pega contra prod), hay que cambiar ese bloque en un PR propio, por ejemplo a `{"main": true, "tanda/**": true, "feature/**": true}` o sacar la línea `"**": false` para todas las ramas. Este paso no está aplicado: `vercel.json` y `next.config.mjs` no se tocan en OPS-40.
+
+#### Checklist para correr el script
+
+1. Crear el proyecto staging en el dashboard de Supabase (en la misma región que prod) y anotar el ref (20 letras) y la contraseña de la base.
+2. Dry-run (por defecto; no ejecuta nada, sólo imprime los pasos y los secrets):
+   ```bash
+   node scripts/staging-bootstrap.mjs --project-ref=<ref-staging>
+   ```
+   Se niega si el ref es el de prod (`hrkditzrsavehnhngakb`), si falta o si no tiene la forma de un ref.
+3. Exportar en la terminal (nunca en el repo ni en `.env*` commiteados): `SUPABASE_ACCESS_TOKEN` (de la cuenta dueña del proyecto staging), `SUPABASE_DB_PASSWORD` (la usa `supabase link`/`db push`) y `STAGING_DB_URL` (connection string del proyecto staging; el script verifica que el host sea el del ref y no el de prod, y nunca la imprime). Hace falta `psql` en el PATH.
+4. Ejecutar:
+   ```bash
+   node scripts/staging-bootstrap.mjs --project-ref=<ref-staging> --execute
+   ```
+   Pasos: `supabase link` → control de que `supabase/.temp/project-ref` quedó en staging → `supabase db push --linked` → desprograma los pg_cron que llaman a una Edge o nombran el host de prod (mismo SQL que `scripts/db/unschedule-prod-crons.mjs`; varias migraciones traen la URL de prod fija) → `supabase/seed.sql` → `supabase/seed-demo.sql` (negocio "Demo Kiosco"; sus usuarios tienen una contraseña fija y pública: cambiarla si el staging queda expuesto) → `supabase functions deploy` de cada carpeta de `supabase/functions/` con `index.ts` (sin `_shared`), con `--no-verify-jwt` sólo en las públicas de `[functions.*]` de `config.toml`. Corta en el primer error.
+5. Cargar los secrets de Edge que lista el script (sólo nombres, sacados de `Deno.env.get(...)`) con valores **de staging / sandbox**, nunca los de prod: `npx supabase secrets set --project-ref <ref-staging> NOMBRE=valor`. `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` y `SUPABASE_ANON_KEY` los provee Supabase. Revisar a mano los archivos que el script marca con `Deno.env.toObject()` (leen variables opcionales, p. ej. endpoints de ARCA).
+6. **Re-linkear** el repo local si después se va a trabajar contra prod (`supabase link` queda apuntando a staging).
+7. Verificar: `SUPABASE_PROJECT_REF=<ref-staging> node scripts/deploy-check.mjs --remote` (con el `SUPABASE_ACCESS_TOKEN` de staging), `pnpm test:smoke` contra un preview con las variables de staging, login con `owner@demo.ninjasoft.local`.
+8. Cargar las variables de Preview en Vercel (tabla de arriba) y, en un PR aparte, habilitar los previews en `vercel.json`.
+
+Los crons que llaman a Edge quedan desprogramados en staging; reprogramarlos con la URL de staging es un paso aparte (no lo hace el script).
 
 ## 2. Pipeline
 

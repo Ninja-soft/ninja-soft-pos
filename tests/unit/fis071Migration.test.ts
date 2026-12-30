@@ -1,5 +1,5 @@
 // @vitest-environment node
-// FIS-071 (ADR-256): la migración 20270208120000 recrea arca_cae_email_enqueue
+// FIS-071 (ADR-257): la migración 20270208120000 recrea arca_cae_email_enqueue
 // (FIS-003) y arca_any_due (FIS-009). Las copias tienen que ser las
 // definiciones vivas + sólo lo marcado "-- FIS-071", con los mismos grants.
 import { readFileSync, readdirSync } from "node:fs";

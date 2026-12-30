@@ -1,5 +1,5 @@
 -- =============================================================================
--- FIS-071 · Barrido del reenvío del comprobante con CAE (ADR-256)
+-- FIS-071 · Barrido del reenvío del comprobante con CAE (ADR-257)
 -- =============================================================================
 -- FIS-003 (ADR-244, 20270205140000) encola el reenvío al aprobar y la Edge lo
 -- manda en el mismo tick. Quedaban cinco huecos:
@@ -173,7 +173,7 @@ $function$;
 revoke all on function public.arca_cae_email_enqueue(uuid) from public, anon, authenticated;
 grant execute on function public.arca_cae_email_enqueue(uuid) to service_role;
 comment on function public.arca_cae_email_enqueue(uuid) is
-  'FIS-003 (ADR-244) + FIS-071 (ADR-256): encola el reenvío del comprobante con CAE o CAEA (idempotencia cae:{doc_id}). Sólo service_role (worker arca_wsfe).';
+  'FIS-003 (ADR-244) + FIS-071 (ADR-257): encola el reenvío del comprobante con CAE o CAEA (idempotencia cae:{doc_id}). Sólo service_role (worker arca_wsfe).';
 
 -- B) Aprobados que no llegaron a encolarse -----------------------------------
 create or replace function public._arca_cae_email_missing(p_limit integer default 20)
@@ -204,7 +204,7 @@ $function$;
 revoke all on function public._arca_cae_email_missing(integer) from public, anon, authenticated;
 grant execute on function public._arca_cae_email_missing(integer) to service_role;
 comment on function public._arca_cae_email_missing(integer) is
-  'FIS-071 (ADR-256): aprobados (CAE o CAEA) de producción con envío provisorio previo y sin reenvío encolado (últimos 3 días). Interna del barrido.';
+  'FIS-071 (ADR-257): aprobados (CAE o CAEA) de producción con envío provisorio previo y sin reenvío encolado (últimos 3 días). Interna del barrido.';
 
 -- ¿Hay algo para el barrido? (lo usa arca_any_due cada minuto)
 create or replace function public._arca_cae_email_due()
@@ -231,7 +231,7 @@ $function$;
 revoke all on function public._arca_cae_email_due() from public, anon, authenticated;
 grant execute on function public._arca_cae_email_due() to service_role;
 comment on function public._arca_cae_email_due() is
-  'FIS-071 (ADR-256): true si hay un reenvío con CAE vencido (pending, lease vencido o backoff cumplido) o un aprobado sin encolar.';
+  'FIS-071 (ADR-257): true si hay un reenvío con CAE vencido (pending, lease vencido o backoff cumplido) o un aprobado sin encolar.';
 
 -- C) Barrido con lease ---------------------------------------------------------
 create or replace function public.arca_cae_email_claim(p_limit integer default 5, p_lease_seconds integer default 120)
@@ -381,7 +381,7 @@ $function$;
 revoke all on function public.arca_cae_email_claim(integer, integer) from public, anon, authenticated;
 grant execute on function public.arca_cae_email_claim(integer, integer) to service_role;
 comment on function public.arca_cae_email_claim(integer, integer) is
-  'FIS-071 (ADR-256): barrido del reenvío con CAE: encola lo que faltó, toma con lease (reintentos con backoff, tope 5) y revalida contra send_receipt_email. Sólo service_role (cron de arca_wsfe).';
+  'FIS-071 (ADR-257): barrido del reenvío con CAE: encola lo que faltó, toma con lease (reintentos con backoff, tope 5) y revalida contra send_receipt_email. Sólo service_role (cron de arca_wsfe).';
 
 -- D) Cierre de un intento --------------------------------------------------------
 create or replace function public.arca_cae_email_finish(p_email uuid, p_attempt integer, p_ok boolean,
@@ -453,7 +453,7 @@ $function$;
 revoke all on function public.arca_cae_email_finish(uuid, integer, boolean, text, text) from public, anon, authenticated;
 grant execute on function public.arca_cae_email_finish(uuid, integer, boolean, text, text) to service_role;
 comment on function public.arca_cae_email_finish(uuid, integer, boolean, text, text) is
-  'FIS-071 (ADR-256): cierra un intento del reenvío con CAE (sent, o failed con backoff 2/10/30/120 min y definitivo al 5.º). Sólo service_role.';
+  'FIS-071 (ADR-257): cierra un intento del reenvío con CAE (sent, o failed con backoff 2/10/30/120 min y definitivo al 5.º). Sólo service_role.';
 
 -- E) arca_any_due(): + reenvío con CAE vencido ----------------------------------
 -- Cuerpo anterior: 20270205130000_fis009_arca_series_checks.sql.

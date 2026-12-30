@@ -26,7 +26,7 @@
 // comprobante ya se había mandado por email sin CAE, se reenvía con los datos
 // de la factura (arca_cae_email_enqueue decide e idempotencia cae:{doc_id};
 // sale con el email del negocio, sendTenantEmail). Flag arca_settings.email_on_cae.
-// FIS-071 (ADR-256): también con CAEA. El worker sólo encola; el cron manda al
+// FIS-071 (ADR-257): también con CAEA. El worker sólo encola; el cron manda al
 // final del tick (arca_cae_email_claim / _finish: lease, backoff, tope de 5
 // intentos, guarda contra send_receipt_email) con timeout de 8 s por envío.
 //      staff interno (app_metadata.is_internal):
@@ -253,7 +253,7 @@ async function authFor(
 
 // -----------------------------------------------------------------------------
 // FIS-003: reenvío del comprobante con CAE (cola en la base, envío acá)
-// FIS-071 (ADR-256): el worker sólo encola; el barrido manda al final del tick.
+// FIS-071 (ADR-257): el worker sólo encola; el barrido manda al final del tick.
 // -----------------------------------------------------------------------------
 async function caeEmailEnqueue(admin: SupabaseClient, id: string): Promise<EnqueueResult> {
   const { data, error } = await admin.rpc("arca_cae_email_enqueue", { p_doc: id });

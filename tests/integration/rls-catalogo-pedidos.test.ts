@@ -136,14 +136,16 @@ describe.skipIf(!enabled)("H10 · pedidos desde el catálogo público (anon + RL
   afterAll(async () => {
     const { admin } = ctx;
     if (!admin || !ctx.tenant) return;
-    await admin.from("dispatches" as never).delete().eq("tenant_id", ctx.tenant);
-    await admin.from("stock_reservations" as never).update({ sale_order_id: null } as never).eq("tenant_id", ctx.tenant);
-    await admin.from("sale_orders" as never).delete().eq("tenant_id", ctx.tenant);
-    await admin.from("stock_reservations" as never).delete().eq("tenant_id", ctx.tenant);
-    await admin.from("catalog_order_attempts" as never).delete().eq("tenant_id", ctx.tenant);
-    await admin.from("notifications").delete().eq("target_tenant_id", ctx.tenant);
-    await admin.from("system_emails").delete().eq("tenant_id", ctx.tenant);
-    await admin.from("subscription_addons").delete().eq("tenant_id", ctx.tenant);
+    for (const t of [ctx.tenant, ctx.other]) {
+      await admin.from("dispatches" as never).delete().eq("tenant_id", t);
+      await admin.from("stock_reservations" as never).update({ sale_order_id: null } as never).eq("tenant_id", t);
+      await admin.from("sale_orders" as never).delete().eq("tenant_id", t);
+      await admin.from("stock_reservations" as never).delete().eq("tenant_id", t);
+      await admin.from("catalog_order_attempts" as never).delete().eq("tenant_id", t);
+      await admin.from("notifications").delete().eq("target_tenant_id", t);
+      await admin.from("system_emails").delete().eq("tenant_id", t);
+      await admin.from("subscription_addons").delete().eq("tenant_id", t);
+    }
     await admin.from("tenants").delete().in("id", [ctx.tenant, ctx.other]);
     for (const id of ctx.userIds) {
       await admin.from("users").delete().eq("id", id);
@@ -239,6 +241,90 @@ describe.skipIf(!enabled)("H10 · pedidos desde el catálogo público (anon + RL
     const noCf = await place(as({ "x-forwarded-for": ip }));
     expect(noCf.error?.message).toMatch(/insufficient_available_stock/);
   });
+
+  // SEC-52 (ADR-256): el email de confirmación tiene tope por destinatario
+  // (3 por negocio cada 24 h, sin el +etiqueta) y por negocio (20 por hora).
+  // Pasado el tope el pedido se crea igual y el motivo queda en
+  // sale_orders.confirmation_email; otro negocio no se ve afectado.
+  it("SEC-52: tope de emails de confirmación por destinatario y por negocio", async () => {
+    const prod = await ctx.admin
+      .from("products")
+      .insert({ tenant_id: ctx.tenant, name: `Medias ${STAMP}`, price: 10, cost: 5, stock: 1000, track_stock: true })
+      .select("id")
+      .single();
+    if (prod.error || !prod.data) throw prod.error ?? new Error("product");
+    const medias = (prod.data as { id: string }).id;
+    const place = async (slug: string, productId: string, email: string) => {
+      const o = { ...order(1, { customer_email: email }), items: [{ product_id: productId, variant_id: null, qty: 1 }] };
+      const r = await rpc(ctx.anon, "public_catalog_order_create", { p_slug: slug, p_order: o });
+      expect(r.error, email).toBeNull();
+      expect((r.data as { number: number | null }).number, email).not.toBeNull();
+      return o.id;
+    };
+    const status = async (id: string) => {
+      const { data, error } = await ctx.admin.from("sale_orders" as never).select("confirmation_email").eq("id", id).single();
+      expect(error).toBeNull();
+      return (data as unknown as { confirmation_email: string | null }).confirmation_email;
+    };
+    const mailsTo = async (tenant: string, recipient: string) => {
+      const { data } = await ctx.admin.from("system_emails").select("id").eq("tenant_id", tenant).eq("recipient", recipient);
+      return (data ?? []).length;
+    };
+
+    // Destinatario: 3 entran (con +etiqueta cuentan como la misma dirección), el 4to no.
+    const victim = `victima-${STAMP}`;
+    const ids: string[] = [];
+    for (const e of [`${victim}@test.local`, `${victim}+a@test.local`, `${victim}+b@test.local`, `${victim}+c@test.local`]) {
+      ids.push(await place(ctx.slug, medias, e));
+    }
+    expect(await Promise.all(ids.map(status))).toEqual(["queued", "queued", "queued", "skipped_recipient_cap"]);
+    expect(await mailsTo(ctx.tenant, `${victim}+c@test.local`)).toBe(0);
+    expect(await mailsTo(ctx.tenant, `${victim}+b@test.local`)).toBe(1);
+
+    // Otro negocio con catálogo: la misma dirección recibe su confirmación.
+    const otherSlug = `catb-${STAMP}`;
+    const { error: aErr } = await ctx.admin.from("subscription_addons").insert(
+      ["catalogo_publico", "catalogo_pedidos", "pedidos_despacho", "reservas_stock"].map((key) => ({
+        tenant_id: ctx.other,
+        addon_key: key,
+        status: "active",
+        source: "granted",
+      })),
+    );
+    if (aErr) throw aErr;
+    const st = await ctx.stranger.from("stores").insert({ name: "Otro" } as never).select("id").single();
+    if (st.error) throw st.error;
+    const ps = await ctx.admin
+      .from("pos_settings")
+      .upsert({ tenant_id: ctx.other, allow_negative_stock: true, order_config: { catalog: { enabled: true } } } as never, {
+        onConflict: "tenant_id",
+      });
+    if (ps.error) throw ps.error;
+    const p2 = await ctx.admin
+      .from("products")
+      .insert({ tenant_id: ctx.other, name: `Gorro ${STAMP}`, price: 10, cost: 5, stock: 100, track_stock: true })
+      .select("id")
+      .single();
+    if (p2.error || !p2.data) throw p2.error ?? new Error("product b");
+    const otherId = await place(otherSlug, (p2.data as { id: string }).id, `${victim}+c@test.local`);
+    expect(await status(otherId)).toBe("queued");
+    expect(await mailsTo(ctx.other, `${victim}+c@test.local`)).toBe(1);
+
+    // Negocio: hasta 20 confirmaciones por hora; después el pedido sigue sin email.
+    const { count } = await ctx.admin
+      .from("sale_orders" as never)
+      .select("id", { count: "exact", head: true })
+      .eq("tenant_id", ctx.tenant)
+      .eq("confirmation_email", "queued");
+    const queued = count ?? 0;
+    expect(queued).toBeLessThan(20);
+    for (let i = queued; i < 20; i++) {
+      expect(await status(await place(ctx.slug, medias, `cliente${i}-${STAMP}@test.local`))).toBe("queued");
+    }
+    const late = await place(ctx.slug, medias, `tarde-${STAMP}@test.local`);
+    expect(await status(late)).toBe("skipped_business_cap");
+    expect(await mailsTo(ctx.tenant, `tarde-${STAMP}@test.local`)).toBe(0);
+  }, 120_000);
 
   it("seguridad: stock del servidor, aislamiento, honeypot y feature", async () => {
     const over = await rpc(ctx.anon, "public_catalog_order_create", { p_slug: ctx.slug, p_order: order(50) });

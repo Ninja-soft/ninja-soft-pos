@@ -5,7 +5,7 @@
 // cuyo comprobante ya se le había mandado al cliente SIN CAE (provisorio), el
 // worker llama a enqueueOnCae: la base decide y encola (arca_cae_email_enqueue:
 // flag email_on_cae, envío previo, producción, idempotencia cae:{doc_id}).
-// FIS-071 (ADR-256): el envío NO corre ahí. Al final del tick de arca_wsfe,
+// FIS-071 (ADR-257): el envío NO corre ahí. Al final del tick de arca_wsfe,
 // sweepCaeEmails toma de a uno (arca_cae_email_claim: lease, revalida, encola lo
 // que faltó), lo manda con el proveedor del negocio con timeout corto y lo
 // cierra (arca_cae_email_finish: sent, o failed con backoff y tope).
@@ -148,7 +148,7 @@ export async function sweepCaeEmails(
         await deps.finish(p, r);
       } catch {
         // El cierre es bitácora: si falla, el lease vence y el claim lo cierra
-        // o lo reintenta (puede duplicar un email ya entregado; ADR-256).
+        // o lo reintenta (puede duplicar un email ya entregado; ADR-257).
       }
     }
   }

@@ -13,6 +13,7 @@ Resumen (ver `docs/01-mvp.md` § 3):
 3. **Timestamps universales:** `created_at`, `updated_at`, `created_by`, `updated_by`.
 4. **Baja lógica** con `deleted_at`.
 5. **Auditoría automática** con triggers en tablas críticas.
+6. **Toda FK con índice que la cubra** (SEC-19). Cada FK nueva lleva en la misma migración un índice cuyas columnas iniciales sean las de la FK: `create index if not exists <tabla>_<cols>_fk_idx on public.<tabla> (<cols>);` (o un índice compuesto / PK / unique que ya empiece por esas columnas; como en el advisor, un parcial también cuenta, aunque para FKs con `on delete cascade` conviene uno completo). Sin él, cada `delete`/`update` de la tabla referenciada recorre la tabla hija entera. `tests/integration/sec19-fk-indexes.test.ts` (job `rls`) falla si alguna FK de `public` queda sin índice fuera de su allowlist; `scripts/security/fk-index-migration.mjs` genera la migración desde el advisor `unindexed_foreign_keys`.
 
 ---
 
@@ -970,3 +971,4 @@ Cada una a entregar por el agente `supabase-architect`.
 - Estados: columna `status` con `CHECK` constraint, valores en minúsculas y `snake_case`.
 - Dinero: `numeric(12,2)` para ARS, `numeric(12,3)` para cantidades fraccionarias.
 - Fechas: `timestamptz` siempre (UTC).
+- Día y hora para mostrar o agrupar (reportes, "hoy"): siempre en `America/Argentina/Buenos_Aires`, nunca `date_trunc('day', ts)` ni `ts::date` a secas (la sesión corre en UTC y las ventas de 21 a 24 h caen al día siguiente). Usar `(ts at time zone 'America/Argentina/Buenos_Aires')::date`; en el cliente, `lib/reports/localDay.ts` (PRD-72, ADR-264).

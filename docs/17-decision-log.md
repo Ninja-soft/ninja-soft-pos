@@ -9454,6 +9454,40 @@ Cuerpos copiados de `20270201100000_sec34_public_rpc_rate_limit.sql` con los blo
 
 Re-aplicar las tres funciones de `20270201100000_sec34_public_rpc_rate_limit.sql`.
 
+---
+
+
+## ADR-259: API pública y ficha del QR: token sin oráculo de client_id, errores de datos sin texto SQL, ficha sin insumos (SEC-57)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208140000_sec57_api_menores.sql` · **Edge:** ninguna · **Base:** ADR-094 (API pública), ADR-205 (SEC-34, `_public_rate_hit`), ADR-148 (ficha pública), ADR-177 (products.usage)
+
+### Contexto
+
+Tres hallazgos menores del relevamiento de RPC anónimas (`docs/05-security.md`):
+
+1. `api_token_issue` respondía distinto según existiera o no el `client_id`: el inexistente devolvía 401 sin pasar por ningún límite; el existente con secreto equivocado pasaba por el límite del cliente (cabeceras `RateLimit-*` y 429 pasado el tope). Se podía saber qué `client_id` existen. Además, cada secreto equivocado gastaba la cuota por minuto de la API del cliente legítimo.
+2. `_api_from_exception` devolvía al cliente de la API hasta 200 caracteres del mensaje del error SQL en los errores de datos (SQLSTATE 22xxx / 23xxx): nombres de columnas, de constraints y valores internos.
+3. `public_product_sheet` (QR de las etiquetas) no excluía los insumos (`usage = 'purchase'`) ni exigía `catalogo_publico`, a diferencia de `public_catalog`.
+
+### Decisión
+
+1. **Token**: antes de buscar la credencial se cuenta el intento por `client_id` pedido con `_public_rate_hit('api_token_issue', …, 60, 1 minuto)` (SEC-34: ventana fija, clave hasheada, no escribe pasado el tope, purga por pg_cron). Pasado el tope, 429 `rate_limited` sin `rate`, exista o no el `client_id`. Inexistente, revocado o secreto equivocado → un único 401 `invalid_client` sin `rate`; el hash del secreto se calcula siempre. El límite del cliente (`_api_rate_hit`, cabeceras `RateLimit-*`) se cuenta recién con la credencial válida. Firma, grants y respuesta exitosa iguales.
+2. **Errores de datos**: `validation_error` 422 con mensaje fijo por clase y `details = {reason, sqlstate}`; `reason` ∈ `required` (23502), `reference` (23503), `format` (22xxx), `constraint` (resto de 23xxx salvo 23505, que sigue siendo `conflict`). El SQLSTATE es un código estándar y no revela esquema. Los errores de negocio (`_api_fail`) no cambian.
+3. **Ficha**: el negocio tiene que tener `etiquetas_pro` **y** `catalogo_publico` (`tenant_has_feature_for`), y el producto no puede ser insumo (`coalesce(usage, 'both') <> 'purchase'`, mismo filtro que `public_catalog`). Si no, `null` (la página da 404). Sigue STABLE, sin escrituras (ADR-205).
+
+**Alternativas descartadas.** (a) Contar los intentos fallidos en `api_rate_windows` con un cliente "fantasma": la tabla tiene FK a `api_clients` y `tenants`. (b) Imitar el límite por cliente para los inexistentes con el tope por defecto (600): el tope del cliente es configurable, así que seguiría siendo distinguible, y además dejaría que cualquiera gaste la cuota de la API de un cliente conocido. (c) No limitar el endpoint de token: pierde el freno a la fuerza bruta. (d) Loguear el mensaje SQL con `raise log`: hoy no se registra en ningún lado y el log de Postgres puede traer datos del cliente; queda el `sqlstate` en la respuesta para soporte.
+
+### Riesgos y seguimiento
+
+- Una integración que pide un token por cada llamada a más de 60 por minuto con el mismo `client_id` empieza a recibir 429 en el token (el token dura 1 hora; la guía ya pide reusarlo). Si aparece, subir el tope en la función.
+- Un tercero que conoce un `client_id` puede seguir bloqueando la emisión de tokens de ese cliente mientras inunde el endpoint (antes también, y además gastaba la cuota de la API); los tokens ya emitidos siguen funcionando.
+- Tenants con `etiquetas_pro` y sin `catalogo_publico` (sólo por un override manual: los planes con etiquetas PRO incluyen el catálogo) dejan de mostrar la ficha del QR.
+- Los mensajes de los errores de datos son más genéricos: para depurar queda el `sqlstate` (y `reason`).
+
+### Rollback
+
+Re-aplicar `_api_from_exception` de `20261109400200_api_publica_auth.sql`, `api_token_issue` de `20261228100000_api_portal_sandbox.sql` y `public_product_sheet` de `20261216100000_etiquetas_pro.sql`. Las filas del bucket `api_token_issue` en `public_rate_windows` las purga el cron.
+
 ## ADR-261: Venta offline sincronizada en otro turno: la fecha de registro manda en todos los reportes (PRD-70)
 
 **Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** ADR-077 (venta offline), OPS-26 (`tests/integration/flujo-offline-z.test.ts`), FIS-001 (fecha fiscal del comprobante offline), PRD-69 (aviso de offline en revisión)

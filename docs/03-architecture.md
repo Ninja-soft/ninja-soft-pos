@@ -25,7 +25,7 @@ Documento de referencia técnica. Define el modelo de capas, decisiones de stack
                   ┌─────────▼──────────┐
                   │   Supabase Cloud   │
                   │                    │
-                  │  • PostgreSQL 15   │
+                  │  • PostgreSQL 17   │
                   │  • Auth (GoTrue)   │
                   │  • Storage (S3)    │
                   │  • Edge Functions  │
@@ -53,7 +53,7 @@ Documento de referencia técnica. Define el modelo de capas, decisiones de stack
 | Validación | Zod | Mismo schema en front y back. |
 | Forms | React Hook Form + Zod resolver | Performance + tipado. |
 | Backend | Supabase | Postgres + Auth + Storage + Edge Functions en un solo proveedor. |
-| Base de datos | PostgreSQL 15 | Madurez, RLS, JSONB, extensiones. |
+| Base de datos | PostgreSQL 17 (prod 17.6; local y CI con `[db] major_version = 17`, OPS-52) | Madurez, RLS, JSONB, extensiones. |
 | Edge Functions | Deno (runtime de Supabase) | Lógica de negocio sensible fuera del frontend. |
 | Hosting | Vercel | Previews por rama, edge, integración nativa con Next.js. |
 | Testing | Vitest + Playwright | Unit + e2e con misma sintaxis. |

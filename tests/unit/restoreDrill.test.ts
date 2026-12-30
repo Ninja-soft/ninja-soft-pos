@@ -27,6 +27,20 @@ describe("restore-drill (OPS-29)", () => {
     expect(r.unexpected[0]).toMatch(/public\.sales/);
   });
 
+  it("Postgres 17: el setval de las secuencias de pg_cron es esperado (OPS-52)", () => {
+    const stderr = [
+      "pg_restore: error: could not execute query: ERROR:  relation \"cron.jobid_seq\" does not exist",
+      "LINE 1: SELECT pg_catalog.setval('cron.jobid_seq', 61, true);",
+      "Command was: SELECT pg_catalog.setval('cron.jobid_seq', 61, true);",
+      "pg_restore: error: could not execute query: ERROR:  relation \"public.sales_id_seq\" does not exist",
+      "Command was: SELECT pg_catalog.setval('public.sales_id_seq', 1, false);",
+    ].join("\n");
+    const r = classifyRestoreErrors(stderr);
+    expect(r.expected).toHaveLength(1);
+    expect(r.unexpected).toHaveLength(1);
+    expect(r.unexpected[0]).toMatch(/public\.sales_id_seq/);
+  });
+
   it("diffMaps marca distintos y faltantes en los dos sentidos", () => {
     const a = parseRows("public.sales|20|abc\npublic.only_src|1|x\n");
     const b = parseRows("public.sales|19|abd\npublic.only_dst|1|y\n");

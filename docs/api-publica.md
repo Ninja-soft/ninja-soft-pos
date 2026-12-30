@@ -50,7 +50,7 @@ curl -s https://pos.soft.ninja/api/v1/oauth/token \
 { "access_token": "nsat_…", "token_type": "Bearer", "expires_in": 3600, "scope": "products:read products:write" }
 ```
 
-Sin `scope`, el token lleva todos los alcances de la credencial. Los errores del token siguen OAuth: `{"error": "invalid_client", "error_description": "…"}` (`invalid_client`, `invalid_scope`, `unsupported_grant_type`, `feature_not_in_plan`, `tenant_inactive`, `rate_limited`). Pedí un token nuevo cuando el actual venza (401 `invalid_token`).
+Sin `scope`, el token lleva todos los alcances de la credencial. Los errores del token siguen OAuth: `{"error": "invalid_client", "error_description": "…"}` (`invalid_client`, `invalid_scope`, `unsupported_grant_type`, `feature_not_in_plan`, `tenant_inactive`, `rate_limited`). Un `client_id` inexistente, revocado o con secreto equivocado da siempre el mismo 401 `invalid_client`, sin cabeceras `RateLimit-*`; pasados 60 intentos por minuto con el mismo `client_id` el endpoint de token responde 429 `rate_limited` (exista o no). Las cabeceras `RateLimit-*` del token aparecen sólo con credenciales válidas. Pedí un token nuevo cuando el actual venza (401 `invalid_token`).
 
 ## 4. Errores
 
@@ -70,7 +70,7 @@ Todas las demás rutas responden errores así:
 | 409 | `idempotency_conflict`, `idempotency_in_progress`, `conflict` | Clave repetida con otro cuerpo o escritura concurrente. |
 | 413 | `payload_too_large` | Más de 1 MB. |
 | 415 | `unsupported_media_type` | El cuerpo no es JSON. |
-| 422 | `validation_error` | Datos inválidos (con `details` por campo o ítem). |
+| 422 | `validation_error` | Datos inválidos (con `details` por campo o ítem). Si el dato lo rechaza la base, `details` = `{reason, sqlstate}` con `reason` = `required` (falta un dato obligatorio), `reference` (apunta a algo que no existe), `format` (formato o valor fuera de rango) o `constraint` (no cumple una regla del campo); el mensaje es fijo y no incluye el error interno. |
 | 429 | `rate_limited` | Pasaste el límite por minuto. Esperá `Retry-After` segundos. |
 | 500 / 503 | `internal_error`, `unavailable` | Reintentá con espera exponencial. |
 

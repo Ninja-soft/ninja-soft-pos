@@ -9488,6 +9488,41 @@ Tres hallazgos menores del relevamiento de RPC anónimas (`docs/05-security.md`)
 
 Re-aplicar `_api_from_exception` de `20261109400200_api_publica_auth.sql`, `api_token_issue` de `20261228100000_api_portal_sandbox.sql` y `public_product_sheet` de `20261216100000_etiquetas_pro.sql`. Las filas del bucket `api_token_issue` en `public_rate_windows` las purga el cron.
 
+---
+
+## ADR-260: Token del link público de presupuestos guardado como hash, con varios links vigentes por presupuesto (SEC-53)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208150000_sec53_presupuesto_token_hash.sql` · **Edge:** ninguna · **Base:** ADR-122/123 (presupuestos), ADR-130 (`sale_orders.public_token_hash`), ADR-258 (SEC-54/55)
+
+### Contexto
+
+`quotes.public_token` guardaba el token del link público en texto plano. Quien pudiera leer la tabla (el equipo del negocio por el Data API: `quotes` tiene SELECT de tabla entera para `authenticated`; un backup; un volcado) podía abrir y responder el presupuesto como si fuera el cliente. Los pedidos del catálogo (`sale_orders.public_token_hash`) y los tokens de la API pública ya guardan sólo el hash.
+
+El front no relee el token: "Copiar link", WhatsApp y el email (`quote_email_prepare`) piden el link a la RPC cada vez, que hasta ahora devolvía siempre el mismo token guardado. Con sólo el hash la base ya no puede devolver un token emitido antes.
+
+### Decisión
+
+1. **Tabla `quote_public_links`** (`tenant_id`, `quote_id`, `public_token_hash` = sha256 hex, único; `created_at`, `created_by`, `revoked_at`). RLS activa, **sin policies ni grants** para `anon` / `authenticated` (sólo las RPC SECURITY DEFINER y `service_role`). Se eligió una tabla y no la columna `quotes.public_token_hash` por dos motivos: (a) un presupuesto necesita **varios links vigentes** (ver 2) y (b) una columna en `quotes` quedaba expuesta por el SELECT de tabla entera de `authenticated`; separar el hash evita pasar `quotes` a grants por columna con el front actual (`select("*")`).
+2. **Re-compartir emite un link nuevo y no invalida los anteriores.** `quote_share` y `quote_email_prepare` llaman a `_quote_link_issue`: genera un token, guarda sólo su hash y devuelve el token en claro una única vez. Rotar (invalidar el anterior en cada envío) se descartó: mandar el presupuesto por email y después copiar el link para WhatsApp rompería el link que el cliente ya tiene. Tope: **50 links vigentes por presupuesto**; el 51.º revoca el más viejo (`revoked_at`, baja lógica). Borrar el presupuesto corta todos sus links (las lecturas exigen `quotes.deleted_at is null`). Cada link nuevo deja `quote_shared` en `audit_logs` (misma condición que antes: no había token).
+3. **Front:** el detalle del presupuesto reusa el mismo link mientras el modal está abierto (misma versión y estado, nunca para un borrador), para no emitir uno por clic. Firmas y respuestas de las RPC no cambian (`{id, token}`); el front viejo funciona con la base nueva.
+4. **Expand (esta migración):** backfill del hash de cada `quotes.public_token` existente (`quote_public_links_backfill()`, idempotente, sólo `service_role`), así los links ya enviados siguen abriendo. Un presupuesto con token viejo en claro sigue devolviendo **ese mismo token** al compartir (mismo link que ya tiene el cliente). Los nuevos nunca escriben `public_token`. `quote_public_get` / `quote_public_respond` buscan sólo por `sha256(token)`.
+5. Cuerpos copiados de la última definición (`quote_share` de `20261120100100`, `quote_email_prepare` de `20261121100000`, `quote_public_get` / `quote_public_respond` de `20270208130000`) con los bloques `-- SEC-53` marcados; `tests/unit/sec53Migration.test.ts` compara la copia. Grants de funciones iguales; `grants.expected.json` suma la tabla y las dos funciones internas.
+
+**Alternativas descartadas.** (a) Columna `quotes.public_token_hash` con rotación en cada envío: rompe links ya mandados (ver 2) y expone el hash por el SELECT de `quotes`. (b) Token derivado (HMAC del id con un secreto) para poder recalcularlo: el secreto en la base vuelve a dejar los links a un volcado de distancia. (c) Cachear el token en el navegador: sólo sirve en ese dispositivo y sesión. (d) Seguir buscando también por el token en claro durante la transición: el backfill lo hace innecesario y deja una sola ruta de lectura.
+
+### Riesgos y seguimiento
+
+- **Paso de contracción (tarjeta aparte, SEC-53b):** con esta migración aplicada en producción y el front desplegado, una migración nueva (1) re-ejecuta `quote_public_links_backfill()`, (2) `update quotes set public_token = null where public_token is not null`, (3) recrea `quote_share` / `quote_email_prepare` sin el parámetro del token viejo (`_quote_link_issue` sin `p_legacy`), (4) `alter table quotes drop column public_token` (sacar también el `- 'public_token'` de `_quote_snapshot`, `quote_delete` y el campo de `Quote` en `lib/quotes/logic.ts`) y (5) borra `quote_public_links_backfill()`. Desde ahí, re-compartir un presupuesto viejo emite un link nuevo; el viejo sigue abriendo por su hash.
+- Un `quote_share` con la función vieja que confirme mientras corre la migración podría dejar un token en claro sin hash: el paso de producción re-ejecuta el backfill apenas aplicada; además el próximo `quote_share` de ese presupuesto lo repara.
+- Los links no tienen revocación manual desde la UI (sólo el tope y el borrado). Si un negocio lo pide, sumar "Revocar links" (una RPC que pone `revoked_at` a todos los vigentes).
+- `quotes.public_token` sigue legible por el equipo del negocio para los presupuestos anteriores hasta la contracción.
+
+### Rollback
+
+Re-aplicar `quote_share` de `20261120100100_presupuestos.sql`, `quote_email_prepare` de `20261121100000_presupuestos_v2.sql` y `quote_public_get` / `quote_public_respond` de `20270208130000_sec54_presupuesto_publico_estado.sql`. Los links emitidos después de SEC-53 dejan de abrir (sólo existen como hash); los anteriores siguen en `quotes.public_token`. Después: `drop function _quote_link_issue(uuid, uuid, text); drop function quote_public_links_backfill(); drop table quote_public_links;`.
+
+---
+
 ## ADR-261: Venta offline sincronizada en otro turno: la fecha de registro manda en todos los reportes (PRD-70)
 
 **Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** ADR-077 (venta offline), OPS-26 (`tests/integration/flujo-offline-z.test.ts`), FIS-001 (fecha fiscal del comprobante offline), PRD-69 (aviso de offline en revisión)

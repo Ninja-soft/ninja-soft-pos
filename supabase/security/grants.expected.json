@@ -2293,6 +2293,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_quote_link_issue(p_tenant uuid, p_quote uuid, p_legacy text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_quote_settings_audit()"
     },
@@ -11250,6 +11257,13 @@
       "sig": "quote_public_get(p_token text)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "quote_public_links_backfill()"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -17956,6 +17970,15 @@
       "kind": "r",
       "name": "quote_items",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "quote_public_links",
+      "policies": 0,
       "rls": true
     },
     {

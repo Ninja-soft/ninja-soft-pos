@@ -214,7 +214,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [x] Alertas en Slack/email para errores críticos. *Por email al staff interno: job `ops-alerts` cada 5 min sobre `ops_incidents` (críticos nuevos/reabiertos, 1 por clave por hora, digest con más de 3, resumen diario de los high a las 9:00) y `/internal/ops` con "Reconocer" (OPS-36, ADR-230; `tests/integration/ops36-incident-alerts.test.ts`). Slack queda fuera (ADR-070).*
 
 ### Criterios de cierre
-- [ ] Un cliente con 3 sucursales puede operar simultáneamente sin latencia perceptible.
+- [~] Un cliente con 3 sucursales puede operar simultáneamente sin latencia perceptible. *Prueba de carga (OPS-43): 6 cajeros en 3 sucursales contra Supabase local en CI, 60 s sin pausa (~400x el ritmo real): `create_sale` p50 61 ms / p95 85 ms / p99 97 ms (presupuesto p95 < 2 s), 0 errores, 0 deadlocks e integridad OK (stock por sucursal, numeración de ventas y cierres Z, efectivo). El hardware de CI no representa a producción: falta medirlo en staging. Ver [`docs/perf/carga-3-sucursales-2026-12-30.md`](perf/carga-3-sucursales-2026-12-30.md), `scripts/load-3-sucursales.mjs` y el workflow `perf.yml`.*
 - [ ] Una impresora térmica imprime un ticket en < 2s después de cobrar.
 - [~] Mercado Pago se acredita en la venta sin intervención del cashier. *Código: el webhook `mp_orders_webhook` acredita y el cobro en espera crea la venta del lado del servidor (ADR-032, ADR-048); falta validarlo en vivo.*
 
@@ -1905,7 +1905,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 24/29 | 4 | 1 | 83% | 90% |
-| **F4** | 14/29 | 10 | 5 | 48% | 66% |
+| **F4** | 14/29 | 11 | 4 | 48% | 67% |
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 742/1351 | 319 | 290 | 55% | 67% |
+| **Total** | 742/1351 | 320 | 289 | 55% | 67% |
 <!-- roadmap-progress:end -->
 
 ---

@@ -157,7 +157,7 @@ describe.skipIf(!enabled)("PLT-61 · bulto en compras y precio por bulto en list
       admin
         .from("product_sale_units" as never)
         .insert([
-          { tenant_id: ctx.tenantA, product_id: ctx.alfajor, label: "Caja", units: 12 },
+          { tenant_id: ctx.tenantA, product_id: ctx.alfajor, label: "Caja", units: 12, is_active: true },
           { tenant_id: ctx.tenantA, product_id: ctx.queso, label: "Horma", units: 4, is_active: false },
         ] as never)
         .select("id, product_id"),

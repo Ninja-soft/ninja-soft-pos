@@ -6,7 +6,8 @@ import type { HelpArticle } from "@/lib/help/types";
 import { CourseView } from "@/components/school/CourseView";
 
 // Curso de la Escuela (F15 · H69 · ADR-086): lecciones = artículos de ayuda.
-export default function CursoPage({ params }: { params: { curso: string } }) {
+export default async function CursoPage(props: { params: Promise<{ curso: string }> }) {
+  const params = await props.params;
   const course = getCourse(params.curso);
   if (!course) notFound();
   const lessons = course.lessons.map(getArticle).filter((a): a is HelpArticle => a !== null);

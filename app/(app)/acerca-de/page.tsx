@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: "Acerca de" };
 // Acerca de (PRD-64 · ADR-194) para el POS y el panel del dueño. Versión y
 // commit salen del build (lo mismo que /api/health); el negocio, de la sesión.
 export default async function AcercaDePage() {
-  const supabase = createClient();
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -35,7 +35,7 @@ export default async function AcercaDePage() {
         version: APP_VERSION,
         commit: report.commit,
         env: report.env,
-        host: headers().get("host"),
+        host: (await headers()).get("host"),
         user: user?.email ?? "",
         business: <CurrentBranch business={business} />,
       }}

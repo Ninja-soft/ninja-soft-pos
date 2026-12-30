@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: "Acerca de" };
 // Acerca de (PRD-64 · ADR-194) en el panel interno: lo mismo que ve el
 // cliente más el link al registro técnico de cada versión (docs/releases/).
 export default async function InternalAcercaDePage() {
-  const supabase = createClient({ scope: "internal" });
+  const supabase = await createClient({ scope: "internal" });
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -22,7 +22,7 @@ export default async function InternalAcercaDePage() {
         version: APP_VERSION,
         commit: report.commit,
         env: report.env,
-        host: headers().get("host"),
+        host: (await headers()).get("host"),
         user: user?.email ?? "",
         business: "Panel interno NinjaSoft",
       }}

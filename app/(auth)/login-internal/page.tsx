@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, use } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -12,11 +12,12 @@ import { Input } from "@/components/ui/Input";
 import { PasswordInput } from "@/components/auth/PasswordInput";
 import { AuthAlert, AuthHeading, AuthLink } from "@/components/auth/AuthBits";
 
-export default function LoginInternalPage({
-  searchParams,
-}: {
-  searchParams?: { reason?: string };
-}) {
+export default function LoginInternalPage(
+  props: {
+    searchParams: Promise<{ reason?: string }>;
+  }
+) {
+  const searchParams = use(props.searchParams);
   const inactivityLogout = searchParams?.reason === "inactivity";
   const router = useRouter();
   const [serverError, setServerError] = useState<string | null>(null);

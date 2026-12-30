@@ -16,7 +16,8 @@ function catalogTitle(c: Catalog): string {
   );
 }
 
-export async function generateMetadata({ params }: { params: { slug: string } }): Promise<Metadata> {
+export async function generateMetadata(props: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  const params = await props.params;
   const catalog = await getPublicCatalog(params.slug);
   return catalog ? { title: `${catalogTitle(catalog)} · Catálogo` } : {};
 }
@@ -25,7 +26,8 @@ export async function generateMetadata({ params }: { params: { slug: string } })
 // componente cliente; acá sólo se trae el catálogo (precios, disponible y si
 // el negocio toma pedidos, todo resuelto por el servidor). La llamada se
 // comparte unos segundos entre visitas (ADR-215, getPublicCatalog).
-export default async function PublicCatalogPage({ params }: { params: { slug: string } }) {
+export default async function PublicCatalogPage(props: { params: Promise<{ slug: string }> }) {
+  const params = await props.params;
   const catalog = await getPublicCatalog(params.slug);
   if (!catalog) notFound();
 

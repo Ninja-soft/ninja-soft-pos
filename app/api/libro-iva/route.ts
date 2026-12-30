@@ -40,7 +40,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Elegí un mes válido." }, { status: 400 });
   }
 
-  const supabase = createClient();
+  const supabase = await createClient();
   const rpc = (fn: string, args: Record<string, unknown>) =>
     supabase.rpc(fn as never, args as never) as unknown as Promise<RpcRes>;
 

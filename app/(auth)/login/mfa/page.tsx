@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, use } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { safeNextPath } from "@/lib/auth/redirect";
@@ -19,11 +19,12 @@ type Factor = { id: string; friendly_name?: string | null };
 // autenticadora y sube la sesión a aal2. El middleware manda acá al staff con
 // factor verificado y sesión aal1 cuando el flag internal_mfa_required está
 // prendido.
-export default function LoginMfaPage({
-  searchParams,
-}: {
-  searchParams?: { next?: string };
-}) {
+export default function LoginMfaPage(
+  props: {
+    searchParams: Promise<{ next?: string }>;
+  }
+) {
+  const searchParams = use(props.searchParams);
   const router = useRouter();
   const next = safeNextPath(searchParams?.next, INTERNAL_HOME_PATH);
   const [loading, setLoading] = useState(true);

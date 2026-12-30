@@ -10,7 +10,7 @@ import { ProductPublicSheet } from "@/components/labels/public/ProductPublicShee
 
 export const dynamic = "force-dynamic";
 
-type Params = { params: { slug: string; code: string } };
+type Params = { params: Promise<{ slug: string; code: string }> };
 
 // Ficha pública del producto (H24 · ADR-148): la abre el QR de la etiqueta.
 // Todo lo resuelve el servidor (public_product_sheet, SECURITY DEFINER): el
@@ -21,14 +21,14 @@ const loadSheet = cache(async (slug: string, code: string): Promise<PublicProduc
   const id = shortToUuid(code);
   if (!id) return null;
   try {
-    const { data } = await createClient().rpc("public_product_sheet" as never, { p_slug: slug, p_product: id } as never);
+    const { data } = await (await createClient()).rpc("public_product_sheet" as never, { p_slug: slug, p_product: id } as never);
     return normalizeSheet(data);
   } catch {
     return null;
   }
 });
 
-const load = (p: Params["params"]) => loadSheet(p.slug, p.code);
+const load = (p: Awaited<Params["params"]>) => loadSheet(p.slug, p.code);
 
 function businessName(s: PublicProductSheet): string {
   return businessDisplayName(
@@ -37,7 +37,8 @@ function businessName(s: PublicProductSheet): string {
   );
 }
 
-export async function generateMetadata({ params }: Params): Promise<Metadata> {
+export async function generateMetadata(props: Params): Promise<Metadata> {
+  const params = await props.params;
   const s = await load(params);
   if (!s) return { title: "Producto", robots: { index: false } };
   return {
@@ -48,7 +49,8 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   };
 }
 
-export default async function ProductSheetPage({ params }: Params) {
+export default async function ProductSheetPage(props: Params) {
+  const params = await props.params;
   const sheet = await load(params);
   if (!sheet) notFound();
   const pal = accentPalette(sheet.branding?.accent || "#EC3F17");

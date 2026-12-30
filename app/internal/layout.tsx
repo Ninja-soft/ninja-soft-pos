@@ -8,7 +8,7 @@ export default async function InternalLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const supabase = createClient({ scope: "internal" });
+  const supabase = await createClient({ scope: "internal" });
   const {
     data: { user },
   } = await supabase.auth.getUser();

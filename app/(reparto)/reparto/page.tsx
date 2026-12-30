@@ -3,7 +3,7 @@ import { RepartoApp } from "@/components/reparto/RepartoApp";
 
 // Mis hojas de ruta, paradas y entregas (ADR-161).
 export default async function RepartoPage() {
-  const supabase = createClient();
+  const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();

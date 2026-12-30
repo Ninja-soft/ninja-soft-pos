@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, use } from "react";
 import { useRouter } from "next/navigation";
 import { Clock } from "lucide-react";
 import { useForm } from "react-hook-form";
@@ -21,11 +21,12 @@ import { useToast } from "@/components/ui/Toast";
 import { callbackUrl, safeNextPath } from "@/lib/auth/redirect";
 import { appOrigin } from "@/lib/site";
 
-export default function LoginPage({
-  searchParams,
-}: {
-  searchParams?: { next?: string; reason?: string; error?: string };
-}) {
+export default function LoginPage(
+  props: {
+    searchParams: Promise<{ next?: string; reason?: string; error?: string }>;
+  }
+) {
+  const searchParams = use(props.searchParams);
   const router = useRouter();
   const { toast } = useToast();
   const [serverError, setServerError] = useState<string | null>(null);

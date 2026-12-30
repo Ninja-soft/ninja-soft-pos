@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, use } from "react";
 import type { Route } from "next";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -106,11 +106,12 @@ function fmtDate(iso: string | null | undefined) {
   });
 }
 
-export default function InternalTenantDetail({
-  params,
-}: {
-  params: { id: string };
-}) {
+export default function InternalTenantDetail(
+  props: {
+    params: Promise<{ id: string }>;
+  }
+) {
+  const params = use(props.params);
   const { toast } = useToast();
   const router = useRouter();
   const pathname = usePathname();

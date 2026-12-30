@@ -306,7 +306,7 @@ describe("sandbox público: qué se responde, qué se pasa y qué se rechaza", (
         body: init.body,
       });
       const segs = p.split("?")[0]!.replace(/^\//, "").split("/");
-      return (method === "GET" ? sandboxRoute.GET : sandboxRoute.POST)(r, { params: { path: segs } });
+      return (method === "GET" ? sandboxRoute.GET : sandboxRoute.POST)(r, { params: Promise.resolve({ path: segs }) });
     };
 
     it("datos ficticios sin tocar /api/v1", async () => {

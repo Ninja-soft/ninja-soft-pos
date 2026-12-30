@@ -9,6 +9,7 @@ import { appOrigin } from "@/lib/site";
 import type { MemberRole, MemberRow } from "@/supabase/functions/_shared/tenantMembers";
 import { parseTenant360, type Tenant360 } from "@/lib/internal/tenant360";
 import { parseAuditChainResult, type AuditChainResult } from "@/lib/internal/auditChain";
+import { parseCronStatus, type CronJobStatus } from "@/lib/internal/cronStatus";
 import type { NotificationSeverity, NotificationType } from "@/modules/notifications/api";
 
 type RpcResult = { data: unknown; error: { message: string } | null };
@@ -192,6 +193,14 @@ export const opsApi = {
     });
     if (error) throw new Error(error.message);
     return parseAuditChainResult(data);
+  },
+
+  // ── Estado de los crons (OPS-37) ──────────────────────────────────────────
+  // Sólo lectura: una fila por job de pg_cron con la última corrida y fallos.
+  cronStatus: async (): Promise<CronJobStatus[]> => {
+    const { data, error } = await rpc("internal_cron_status");
+    if (error) throw new Error(error.message);
+    return parseCronStatus(data);
   },
 
   // ── Anuncios por segmento ─────────────────────────────────────────────────

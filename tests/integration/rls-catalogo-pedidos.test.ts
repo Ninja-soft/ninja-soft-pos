@@ -36,6 +36,7 @@ type Ctx = {
   store: string;
   shift: string;
   campera: string;
+  orderToken: string;
 };
 const ctx = {} as Ctx;
 
@@ -211,6 +212,49 @@ describe.skipIf(!enabled)("H10 · pedidos desde el catálogo público (anon + RL
     expect((ok.data as { ok: boolean }).ok).toBe(true);
     const st2 = await rpc(ctx.anon, "public_catalog_order_status", { p_token: o.token });
     expect((st2.data as { dispatch: { status: string } }).dispatch.status).toBe("entregado");
+    ctx.orderToken = o.token;
+  });
+
+  // SEC-54 (ADR-258): el seguimiento responde sólo con el negocio activo y la
+  // feature catalogo_pedidos; si no, igual que un token inexistente (null).
+  it("SEC-54: seguimiento con negocio suspendido o sin catalogo_pedidos", async () => {
+    const status = () => rpc(ctx.anon, "public_catalog_order_status", { p_token: ctx.orderToken });
+    expect(ctx.orderToken).toBeTruthy();
+    expect((await status()).data).not.toBeNull();
+
+    await ctx.admin.from("tenants").update({ status: "suspended" }).eq("id", ctx.tenant);
+    try {
+      const s = await status();
+      expect(s.error).toBeNull();
+      expect(s.data).toBeNull();
+    } finally {
+      await ctx.admin.from("tenants").update({ status: "active" }).eq("id", ctx.tenant);
+    }
+    expect((await status()).data).not.toBeNull();
+
+    // Flag explícito apagado: le gana al complemento (tenant_has_feature_for).
+    let createdFlag: string | null = null;
+    let { data: flag } = await ctx.admin.from("feature_flags").select("id").eq("key", "catalogo_pedidos").maybeSingle();
+    if (!flag) {
+      const ins = await ctx.admin.from("feature_flags").insert({ key: "catalogo_pedidos", default_enabled: false } as never).select("id").single();
+      if (ins.error) throw ins.error;
+      flag = ins.data as { id: string };
+      createdFlag = flag.id as string;
+    }
+    const flagId = (flag as { id: string }).id;
+    const off = await ctx.admin
+      .from("tenant_feature_flags")
+      .insert({ tenant_id: ctx.tenant, feature_flag_id: flagId, enabled: false } as never);
+    expect(off.error).toBeNull();
+    try {
+      const s = await status();
+      expect(s.error).toBeNull();
+      expect(s.data).toBeNull();
+    } finally {
+      await ctx.admin.from("tenant_feature_flags").delete().eq("tenant_id", ctx.tenant).eq("feature_flag_id", flagId);
+      if (createdFlag) await ctx.admin.from("feature_flags").delete().eq("id", createdFlag);
+    }
+    expect((await status()).data).not.toBeNull();
   });
 
   // SEC-51 (ADR-216): el tope por IP usa cf-connecting-ip (lo fija Cloudflare);

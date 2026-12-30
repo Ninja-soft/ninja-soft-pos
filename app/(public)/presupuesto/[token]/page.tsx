@@ -66,7 +66,8 @@ export default function PublicQuotePage() {
   useEffect(() => {
     if (displayName) document.title = `Presupuesto de ${displayName}`;
   }, [displayName]);
-  const open = q && (q.status === "draft" || q.status === "sent");
+  // SEC-55: sólo un presupuesto enviado se responde; un borrador se ve sin botones.
+  const open = q && q.status === "sent";
 
   return (
     <main style={{ background: "#f4f5f7", minHeight: "100dvh", color: "#1b1f2a" }} className="px-4 py-6 sm:py-10">
@@ -76,7 +77,7 @@ export default function PublicQuotePage() {
           <div className="rounded-xl bg-white p-8 text-center">
             <p className="text-lg font-bold">Presupuesto no disponible</p>
             <p className="mt-1 text-sm" style={{ color: "#6b7080" }}>
-              El link no es válido o el negocio lo dio de baja. Pedile uno nuevo.
+              El link no es válido, venció o el negocio ya no lo tiene disponible. Pedile uno nuevo.
             </p>
           </div>
         )}
@@ -203,6 +204,10 @@ export default function PublicQuotePage() {
               ) : q.status === "expired" ? (
                 <p className="text-sm font-semibold" style={{ color: "#8a5a00" }}>
                   Este presupuesto venció{q.valid_until ? ` el ${fmtDate(q.valid_until)}` : ""}. Pedile al negocio una versión actualizada.
+                </p>
+              ) : q.status === "draft" ? (
+                <p className="text-sm font-semibold" style={{ color: "#6b7080" }}>
+                  El negocio está actualizando este presupuesto. Volvé a abrir el link más tarde o pedile la versión final.
                 </p>
               ) : open ? (
                 <div className="space-y-3">

@@ -43,6 +43,7 @@ import {
   type OutboxRow,
   type WebhookContextRow,
 } from "../_shared/deliveryChannels/worker.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -183,7 +184,7 @@ async function postSimWebhook(ctxRow: WebhookContextRow, body: Record<string, un
   return { status: res.status, body: parsed };
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("delivery-channels", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -338,4 +339,4 @@ Deno.serve(async (req: Request) => {
   }
 
   return json({ error: "invalid_action" }, 400);
-});
+}));

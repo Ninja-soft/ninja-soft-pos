@@ -3,7 +3,7 @@
 // de los jobs http y el panel con el hook mockeado.
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
-import type { CronJobStatus } from "@/lib/internal/cronStatus";
+import { parseJobRuns, type CronJobStatus } from "@/lib/internal/cronStatus";
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
 const MIN = 60_000;
@@ -36,6 +36,23 @@ const JOBS: CronJobStatus[] = [
   job({ jobid: 7, jobname: "monthly-job", schedule: "0 3 1 * *", lastStart: ago(20 * 24 * 60 * MIN) }),
 ];
 
+// OPS-38: lo que contestó la Edge (internal_job_runs_last).
+const RUNS = parseJobRuns([
+  {
+    job_name: "edge-job",
+    started_at: ago(MIN),
+    duration_ms: 1234,
+    status: "failed",
+    http_status: 200,
+    processed: 10,
+    failed: 2,
+    error: null,
+    errors_24h: 3,
+    runs_24h: 288,
+  },
+  { job_name: "ok-job", started_at: ago(MIN), duration_ms: 5, status: "error", http_status: 500, processed: null, failed: null, error: "x", errors_24h: 1, runs_24h: 1 },
+]);
+
 let hookState: Record<string, unknown> = {};
 vi.mock("@/modules/internal/opsHooks", () => ({
   useCronStatus: () => ({
@@ -47,6 +64,7 @@ vi.mock("@/modules/internal/opsHooks", () => ({
     dataUpdatedAt: NOW,
     ...hookState,
   }),
+  useJobRuns: () => ({ data: RUNS, refetch: vi.fn() }),
 }));
 
 import { CronStatusPanel, CronStatusTable } from "@/components/internal/ops/CronStatusPanel";
@@ -85,6 +103,28 @@ describe("CronStatusTable", () => {
     render(<CronStatusTable jobs={JOBS} nowMs={NOW} />);
     expect(within(row("http-job")).getByTestId("cron-http-note")).toHaveTextContent(/encolado/);
     expect(within(row("ok-job")).queryByTestId("cron-http-note")).toBeNull();
+  });
+
+  it("OPS-38: línea Edge con el resultado en los jobs http (y sin la nota de encolado)", () => {
+    const jobs = [...JOBS, job({ jobid: 8, jobname: "edge-job", kind: "http" })];
+    render(<CronStatusTable jobs={jobs} nowMs={NOW} runs={RUNS} />);
+    const edge = within(row("edge-job")).getByTestId("cron-edge-run");
+    expect(edge.dataset.status).toBe("failed");
+    expect(edge).toHaveTextContent("Con fallos");
+    expect(edge).toHaveTextContent("10 procesados · 2 fallidos · 1,2 s");
+    expect(edge).toHaveTextContent("3 de 288 corridas con error o fallos en 24 h");
+    expect(within(row("edge-job")).queryByTestId("cron-http-note")).toBeNull();
+    // Un job sql no muestra la línea aunque haya una fila con su nombre.
+    expect(within(row("ok-job")).queryByTestId("cron-edge-run")).toBeNull();
+    // Un job http sin datos de la Edge conserva la nota.
+    expect(within(row("http-job")).getByTestId("cron-http-note")).toBeInTheDocument();
+  });
+
+  it("parseJobRuns ignora filas sin nombre y normaliza el status", () => {
+    const m = parseJobRuns([{ job_name: "a", status: "raro", duration_ms: "7" }, { status: "ok" }, null]);
+    expect(m.size).toBe(1);
+    expect(m.get("a")).toMatchObject({ status: "ok", durationMs: 7, processed: null, failed: null, errors24h: 0 });
+    expect(parseJobRuns(null).size).toBe(0);
   });
 
   it("muestra el hueco máximo del schedule", () => {

@@ -52,6 +52,7 @@ import {
 } from "../_shared/settlementMatch.ts";
 import { type DisputeSyncResult, disputesEnabled, scanRecentPayments, syncDisputes } from "../_shared/disputesSync.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -577,7 +578,7 @@ async function runCron(admin: Admin) {
 
 // ── Handler ──────────────────────────────────────────────────────────────────
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("settlements-sync", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -667,4 +668,4 @@ Deno.serve(async (req: Request) => {
   } catch (e) {
     return json({ error: "failed", detail: String(e).slice(0, 300) }, 500);
   }
-});
+}));

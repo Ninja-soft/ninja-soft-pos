@@ -87,6 +87,15 @@ export function useCronStatus() {
   });
 }
 
+export function useJobRuns() {
+  return useQuery({
+    queryKey: ["internal", "job-runs"],
+    queryFn: () => opsApi.jobRuns(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
 export function useNotifySegment() {
   const qc = useQueryClient();
   return useMutation({

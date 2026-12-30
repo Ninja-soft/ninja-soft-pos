@@ -37,6 +37,7 @@ import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supa
 import { FX_API_BASE, FX_CASA, addDaysISO, parseFxResponse, rowsSince, type FxApiRow } from "../_shared/fx/rates.ts";
 import { edgeAuditRow, writeEdgeAudit } from "../_shared/edgeAudit.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -163,7 +164,7 @@ async function run(admin: SupabaseClient, trigger: Trigger, days: number | null,
   }
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("platform-fx-sync", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   try {
@@ -209,4 +210,4 @@ Deno.serve(async (req: Request) => {
   } catch (e) {
     return json({ error: "internal", detail: String(e) }, 500);
   }
-});
+}));

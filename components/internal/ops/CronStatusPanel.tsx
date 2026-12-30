@@ -8,8 +8,15 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { NoData } from "@/components/ui/NoData";
 import { SectionHeader } from "@/components/ui/PageHeader";
 import { TableStateRow, TableWrap } from "@/components/ui/Table";
-import { useCronStatus } from "@/modules/internal/opsHooks";
-import { cronHealth, formatInterval, type CronHealth, type CronJobStatus } from "@/lib/internal/cronStatus";
+import { useCronStatus, useJobRuns } from "@/modules/internal/opsHooks";
+import {
+  cronHealth,
+  formatInterval,
+  type CronHealth,
+  type CronJobStatus,
+  type JobRunLast,
+  type JobRunStatus,
+} from "@/lib/internal/cronStatus";
 
 const fmt = new Intl.DateTimeFormat("es-AR", {
   timeZone: "America/Argentina/Buenos_Aires",
@@ -36,6 +43,40 @@ const STATUS_LABEL: Record<string, { label: string; tone: BadgeTone }> = {
   connecting: { label: "Conectando", tone: "info" },
 };
 
+const RUN_LABEL: Record<JobRunStatus, { label: string; tone: BadgeTone }> = {
+  ok: { label: "OK", tone: "success" },
+  failed: { label: "Con fallos", tone: "warning" },
+  error: { label: "Error", tone: "danger" },
+};
+
+/** Resultado que contestó la Edge en la última corrida del cron (OPS-38 · ADR-268). */
+function EdgeRun({ run }: { run: JobRunLast }) {
+  const st = RUN_LABEL[run.status];
+  const parts: string[] = [];
+  if (run.processed !== null) parts.push(`${run.processed} procesados`);
+  if (run.failed !== null) parts.push(`${run.failed} fallidos`);
+  parts.push(`${run.durationMs < 1000 ? `${run.durationMs} ms` : `${(run.durationMs / 1000).toFixed(1).replace(".", ",")} s`}`);
+  if (run.httpStatus !== null && run.status !== "ok") parts.push(`HTTP ${run.httpStatus}`);
+  return (
+    <div className="mt-1 text-[11px] text-muted-foreground" data-testid="cron-edge-run" data-status={run.status}>
+      <span className="inline-flex flex-wrap items-center gap-1">
+        Edge:
+        <Badge tone={st.tone} className="px-1.5 py-0 text-[10px]">
+          {st.label}
+        </Badge>
+        <span className="tabular-nums">{parts.join(" · ")}</span>
+        {run.startedAt ? <span className="tabular-nums">· {when(run.startedAt)}</span> : null}
+      </span>
+      {run.errors24h > 0 ? (
+        <div className="tabular-nums text-warning">
+          {run.errors24h} de {run.runs24h} corridas con error o fallos en 24 h
+        </div>
+      ) : null}
+      {run.error && run.status !== "ok" ? <div className="line-clamp-2 break-words font-mono">{run.error}</div> : null}
+    </div>
+  );
+}
+
 function HealthBadge({ job, health }: { job: CronJobStatus; health: CronHealth }) {
   if (health.level === "paused") return <Badge tone="neutral">Pausado</Badge>;
   if (health.level === "danger") {
@@ -51,7 +92,16 @@ function HealthBadge({ job, health }: { job: CronJobStatus; health: CronHealth }
 }
 
 /** Tabla del panel de crons (OPS-37 · ADR-265). `nowMs` = cuándo se leyeron los datos. */
-export function CronStatusTable({ jobs, nowMs }: { jobs: CronJobStatus[]; nowMs: number }) {
+export function CronStatusTable({
+  jobs,
+  nowMs,
+  runs,
+}: {
+  jobs: CronJobStatus[];
+  nowMs: number;
+  /** OPS-38: última respuesta de la Edge por jobname (vacío si no hay datos). */
+  runs?: Map<string, JobRunLast>;
+}) {
   return (
     <TableWrap className="mt-4">
       <table className="w-full text-left text-sm">
@@ -75,6 +125,7 @@ export function CronStatusTable({ jobs, nowMs }: { jobs: CronJobStatus[]; nowMs:
             const status = j.lastStatus ? STATUS_LABEL[j.lastStatus] ?? { label: j.lastStatus, tone: "neutral" as const } : null;
             const gap = formatInterval(health.intervalMs);
             const dur = durationLabel(j.lastStart, j.lastEnd);
+            const run = j.kind === "http" ? runs?.get(j.jobname) : undefined;
             return (
               <tr key={j.jobid} className="align-top" data-testid="cron-row" data-level={health.level}>
                 <td className="max-w-[280px] px-4 py-3">
@@ -93,7 +144,8 @@ export function CronStatusTable({ jobs, nowMs }: { jobs: CronJobStatus[]; nowMs:
                     {j.lastStart ? <>Última: {when(j.lastStart)}</> : "Sin corridas en 7 días"}
                     {j.failures24h > 0 ? <> · {j.failures24h} fallo(s) en 24 h</> : null}
                   </div>
-                  {j.kind === "http" ? (
+                  {run ? <EdgeRun run={run} /> : null}
+                  {j.kind === "http" && !run ? (
                     <p className="mt-1 text-[11px] text-muted-foreground" data-testid="cron-http-note">
                       OK = pedido encolado en pg_net, no que la Edge respondió bien.
                     </p>
@@ -135,6 +187,8 @@ export function CronStatusTable({ jobs, nowMs }: { jobs: CronJobStatus[]; nowMs:
 /** Panel con datos: internal_cron_status() vía TanStack Query. Sólo lectura. */
 export function CronStatusPanel() {
   const { data, error, isLoading, isFetching, refetch, dataUpdatedAt } = useCronStatus();
+  // OPS-38: si la RPC todavía no existe o falla, el panel sigue igual (sin la línea "Edge:").
+  const jobRuns = useJobRuns();
   const jobs = data ?? [];
   const nowMs = dataUpdatedAt || Date.now();
   const levels = jobs.map((j) => cronHealth(j, nowMs).level);
@@ -147,7 +201,8 @@ export function CronStatusPanel() {
       <Callout tone="info" icon={Info} className="mt-6" title="Jobs http: OK no es éxito">
         {http > 0 ? <span className="tabular-nums">{http}</span> : "Los"} jobs marcados <strong>HTTP</strong> llaman a una
         Edge con <code className="font-mono text-xs">net.http_post</code>: para pg_cron terminan bien en cuanto el pedido
-        queda en la cola de pg_net. Si la Edge falla no se ve acá; mirá Incidentes o los logs de la Edge.
+        queda en la cola de pg_net. Lo que contestó la Edge sale en la línea <strong>Edge</strong> de cada job (las
+        que registran su resultado); si no aparece, mirá Incidentes o los logs de la Edge.
       </Callout>
 
       {error ? (
@@ -189,7 +244,15 @@ export function CronStatusPanel() {
           )
         }
         actions={
-          <Button size="sm" variant="secondary" loading={isFetching} onClick={() => refetch()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={isFetching}
+            onClick={() => {
+              refetch();
+              jobRuns.refetch();
+            }}
+          >
             <RefreshCw className="size-4" aria-hidden />
             Actualizar
           </Button>
@@ -204,7 +267,7 @@ export function CronStatusPanel() {
           </table>
         </TableWrap>
       ) : (
-        <CronStatusTable jobs={jobs} nowMs={nowMs} />
+        <CronStatusTable jobs={jobs} nowMs={nowMs} runs={jobRuns.data} />
       )}
     </>
   );

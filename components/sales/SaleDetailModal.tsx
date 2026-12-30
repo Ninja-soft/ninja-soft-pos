@@ -8,6 +8,7 @@
 // (ticket, cobros del procesador, email) y ReturnModal / void_sale.
 import { useMemo, useState } from "react";
 import { Ban, CreditCard, Lock, Mail, Receipt, RotateCcw, ShieldCheck, TicketPercent } from "lucide-react";
+import { OfflineSaleDateMark } from "@/components/sales/OfflineDateNotice";
 import { formatDateAr } from "@/lib/warranty/pricing";
 import { todayAr } from "@/lib/catalog/mode";
 import { Modal } from "@/components/ui/Modal";
@@ -190,6 +191,11 @@ export function SaleDetailModal(props: Props) {
         <p className="mt-0.5 text-sm text-muted-foreground">
           {absoluteDateTime(sale.created_at)} · {relativeTime(sale.created_at)}
         </p>
+        {/* PRD-70 (ADR-261): venta offline: hora real y de sincronización. */}
+        <OfflineSaleDateMark
+          sale={{ created_at: sale.created_at, offline_sold_at: typeof sale.offline_sold_at === "string" ? sale.offline_sold_at : null }}
+          className="mt-0.5"
+        />
         {/* H172: el asiento de la venta y el de cada devolución (se ocultan sin contabilidad). */}
         <div className="no-print -ml-2 flex flex-wrap">
           <ViewEntryButton sourceType="sale" sourceId={sale.id} />

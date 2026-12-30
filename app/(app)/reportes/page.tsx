@@ -107,6 +107,7 @@ import { PAYMENT_METHOD_LABELS as METHOD_LABELS } from "@/lib/utils/paymentMetho
 import { ReportSection, type ReportChartSpec } from "@/components/reports/ReportSection";
 import { KpiCard } from "@/components/reports/KpiCard";
 import { PaymentFeesSection } from "@/components/reports/PaymentFeesSection";
+import { OfflinePeriodNotice } from "@/components/sales/OfflineDateNotice";
 import { Segmented, type SegmentedOption } from "@/components/ui/Segmented";
 import {
   bulletOption,
@@ -1067,6 +1068,8 @@ export default function ReportesPage() {
           </div>
         ) : (
         <>
+        {/* PRD-70 (ADR-261): todo se cuenta por fecha de registro; avisa si hay offline de otro día. */}
+        <OfflinePeriodNotice fromISO={fromISO} toISO={toISO} storeId={storeId} className="mt-6" />
 
         <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <KpiCard

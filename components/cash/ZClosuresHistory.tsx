@@ -24,6 +24,7 @@ import { parseZItems, zItemsTotals } from "@/lib/cash/zItems";
 import { formatQty } from "@/lib/utils/format";
 import { useShiftOfflineReview } from "@/modules/pos/offline/hooks";
 import { OfflineShiftReviewNotice } from "@/components/pos/OfflineShiftReviewNotice";
+import { OfflineShiftEarlierNotice } from "@/components/sales/OfflineDateNotice";
 import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 
 function fdate(s: string | null): string {
@@ -378,6 +379,8 @@ export function ZClosuresHistory() {
               <ZItemsBlock z={sel} />
             </div>
             {canReviewOffline && <ZOfflineReview shiftId={sel.cash_shift_id} />}
+            {/* PRD-70 (ADR-261): offline vendidas antes de la apertura que cuentan en este Z. */}
+            {canReviewOffline && <OfflineShiftEarlierNotice shiftId={sel.cash_shift_id} openedAt={sel.opened_at} />}
 
             <div className="flex flex-wrap justify-end gap-2">
               {sel.cash_shift_id && <ViewEntryButton sourceType="cash_shift" sourceId={sel.cash_shift_id} className="mr-auto" />}

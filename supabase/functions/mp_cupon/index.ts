@@ -28,6 +28,13 @@
 // Gating real: tenant_has_feature_for(tenant,'cupones_efectivo') y
 // tenant_has_feature_for(tenant,'mercado_pago') en create; Mercado Pago apagado
 // en la sucursal o la caja → payment_method_disabled_in_store.
+//
+// PAY-24 (ADR-303): create con purpose = 'account_collection' y customer_id
+// emite el cupón por la deuda de cuenta corriente del cliente (dueño o
+// encargado, además la feature cuenta_corriente, monto ≤ saldo deudor del
+// servidor y ≤ tope del medio). El cobro NO se registra acá: lo registra el
+// trigger de PAY-23 (mpi_account_link_collect → _account_link_collect) cuando
+// la order se verifica y el intent pasa a 'approved'. Un recibo por pago de MP.
 // =============================================================================
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { MP_API, mpHeaders, tenantMpCredential } from "../_shared/mpAuth.ts";
@@ -47,6 +54,12 @@ import {
   type Voucher,
 } from "../_shared/mpCupon.ts";
 import type { MpOrder } from "../_shared/mpOrders.ts";
+import {
+  ACCOUNT_LINK_ROLES,
+  accountLinkAmountError,
+  accountLinkTitle,
+  parseLinkPurpose,
+} from "../_shared/accountLink.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -58,8 +71,8 @@ const json = (b: unknown, s = 200) =>
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COLS =
-  "id, tenant_id, status, amount, mp_order_id, mp_payment_id, mp_env, provider_key, voucher, created_at";
-type Row = OrderIntentRow & { voucher: Voucher | null; created_at: string };
+  "id, tenant_id, status, amount, mp_order_id, mp_payment_id, mp_env, provider_key, voucher, created_at, purpose";
+type Row = OrderIntentRow & { voucher: Voucher | null; created_at: string; purpose?: string | null };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -124,15 +137,49 @@ Deno.serve(async (req: Request) => {
 
   // ── create ─────────────────────────────────────────────────────────────────
   if (action === "create") {
+    // PAY-24: cupón por la deuda de cuenta corriente (sólo dueño o encargado).
+    const purpose = parseLinkPurpose(b);
+    if (!purpose.ok) return json({ error: purpose.error }, 400);
+    const account = purpose.purpose === "account_collection" ? purpose : null;
+    if (account && !ACCOUNT_LINK_ROLES.includes(member.role)) return json({ error: "forbidden" }, 403);
+
     const feat = (key: string) =>
       admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: key }).then((r: { data: unknown }) => r.data === true);
-    const [cupones, mp] = await Promise.all([feat("cupones_efectivo"), feat("mercado_pago")]);
+    const [cupones, mp, cc] = await Promise.all([
+      feat("cupones_efectivo"),
+      feat("mercado_pago"),
+      account ? feat("cuenta_corriente") : Promise.resolve(true),
+    ]);
     if (!cupones || !mp) return json({ error: "payment_method_not_allowed" }, 403);
+    if (!cc) return json({ error: "feature_not_in_plan: cuenta_corriente" }, 403);
 
     const amount = Math.round(Number(b.amount) * 100) / 100;
     if (!Number.isFinite(amount) || amount <= 0) return json({ error: "invalid_amount" }, 400);
     if (!isCuponMethod(b.method)) return json({ error: "invalid_method" }, 400);
     const method = b.method;
+
+    // PAY-24: cliente del negocio y monto contra su saldo deudor (del servidor).
+    let accountTitle: string | null = null;
+    let customerName = "";
+    if (account) {
+      const [{ data: cust }, { data: bal, error: balErr }, { data: biz }] = await Promise.all([
+        admin
+          .from("customers")
+          .select("id, name")
+          .eq("id", account.customerId)
+          .eq("tenant_id", tenantId)
+          .is("deleted_at", null)
+          .maybeSingle(),
+        admin.rpc("account_balance", { p_customer: account.customerId }),
+        admin.from("tenants").select("name").eq("id", tenantId).maybeSingle(),
+      ]);
+      if (!cust) return json({ error: "customer_not_found" }, 404);
+      if (balErr) return json({ error: "balance_unavailable" }, 500);
+      const amountErr = accountLinkAmountError(amount, Number(bal));
+      if (amountErr) return json({ error: amountErr, balance: Number(bal) }, 400);
+      customerName = String((cust as { name?: string }).name ?? "");
+      accountTitle = accountLinkTitle((biz as { name?: string } | null)?.name);
+    }
 
     // Pagador: lo tipeado en el POS o, si falta, el cliente de la venta.
     let src: Record<string, unknown> = { email: b.email, name: b.name, doc_type: b.doc_type, doc_number: b.doc_number };
@@ -177,12 +224,22 @@ Deno.serve(async (req: Request) => {
     const intentId = crypto.randomUUID();
     const ins = await insertIntentWithScope(
       admin,
-      { id: intentId, tenant_id: tenantId, amount, provider_key: "mp_cupon", mp_env: cred.env },
+      {
+        id: intentId,
+        tenant_id: tenantId,
+        amount,
+        provider_key: "mp_cupon",
+        mp_env: cred.env,
+        // PAY-24: el trigger de PAY-23 vuelve a validar plan y cliente.
+        ...(account
+          ? { purpose: "account_collection", customer_id: account.customerId, created_by: user.id }
+          : {}),
+      },
       cred.scopeStoreId,
     );
     if (ins.error) return json({ error: "intent_failed" }, 500);
 
-    const title = typeof b.title === "string" ? b.title : "Venta NinjaPos";
+    const title = accountTitle ?? (typeof b.title === "string" ? b.title : "Venta NinjaPos");
     const r = await fetch(`${MP_API}/v1/orders`, {
       method: "POST",
       headers: mpHeaders(cred.token, intentId),
@@ -232,6 +289,16 @@ Deno.serve(async (req: Request) => {
       mp_order_id: created.id,
       ready: Boolean(voucher),
     });
+    if (account) {
+      await audit("account_link_created", intentId, {
+        customer_id: account.customerId,
+        customer_name: customerName,
+        amount,
+        provider_key: "mp_cupon",
+        method,
+        env: cred.env,
+      });
+    }
     return json({ intent_id: intentId, order_id: created.id, init_point: voucher?.ticket_url ?? "", voucher });
   }
 
@@ -258,6 +325,10 @@ Deno.serve(async (req: Request) => {
   if (!cred) return json({ error: "not_connected" }, 400);
 
   if (action === "cancel") {
+    // PAY-24: el cupón de cuenta corriente lo anula el dueño o el encargado.
+    if (row.purpose === "account_collection" && !ACCOUNT_LINK_ROLES.includes(member.role)) {
+      return json({ error: "forbidden" }, 403);
+    }
     const c = await fetch(`${MP_API}/v1/orders/${encodeURIComponent(row.mp_order_id)}/cancel`, {
       method: "POST",
       headers: mpHeaders(cred.token, `${row.id}-cancel`),

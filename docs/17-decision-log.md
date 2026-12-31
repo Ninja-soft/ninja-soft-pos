@@ -10927,3 +10927,61 @@ Cada intent de Mercado Pago era de un solo uso: no existía un link que se pudie
 ### Rollback
 
 Revertir el PR, redeployar `mp_webhook` y borrar la Edge `mp_payment_link`. Para sacar la parte SQL, una migración nueva hace `drop trigger mpi_payment_link_paid` y vuelve a poner el guard de PAY-23. La tabla y las columnas pueden quedar.
+
+---
+
+## ADR-303: Cupón Rapipago / Pago Fácil por la deuda de cuenta corriente, imputado por el mismo trigger de PAY-23 (PAY-24)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212190000_pay24_cupon_cuenta_corriente.sql` · **Edge:** `mp_cupon` (redeploy)
+- **Relacionadas:** ADR-297 (PAY-23, link de cuenta corriente e imputación), ADR-300 (PAY-25, guard recreado y pagos para revisar), ADR-180 (cupón Rapipago / Pago Fácil de la Orders API), ADR-282 (PAY-26, transiciones de intent), ADR-191 (PAY-28, `_mp_intent_transition`)
+
+### Contexto
+
+El roadmap tenía pendiente "cupón para deuda de cuenta corriente desde la ficha". PAY-23 dejó el camino para cobrar la deuda sin crear una venta: un `mp_payment_intents` con `purpose = 'account_collection'` y el trigger `mpi_account_link_collect` que, al pasar a `approved`, llama a `_account_link_collect`. Ese camino sólo aceptaba el proveedor `mercadopago` (Checkout Pro). El cupón en efectivo (Edge `mp_cupon`, provider `mp_cupon`, Orders API) se acredita con la misma regla que el QR: la order se re-lee de la API y sólo vale `processed` + monto exacto + `external_reference` = intent (`applyOrderToIntent` → `_mp_intent_transition`, que hace el `UPDATE` de estado que dispara el trigger).
+
+### Decisión
+
+1. **Edge `mp_cupon` (`create`) acepta `purpose = 'account_collection'` y `customer_id`** (mismo parser `parseLinkPurpose` de `_shared/accountLink.ts`). Sin propósito todo sigue igual (cupón de venta del POS).
+   - Sólo dueño o encargado (`ACCOUNT_LINK_ROLES`), después de la membresía.
+   - Gating real: `cupones_efectivo` + `mercado_pago` (como siempre) + `cuenta_corriente` con `tenant_has_feature_for`.
+   - Cliente vivo del negocio; monto > 0 y **≤ saldo deudor del servidor** (`account_balance`, `accountLinkAmountError`) y **≤ tope del medio** en la cuenta de MP (`checkCuponAmount`, los topes que ya usaba el cupón de venta).
+   - El pagador (email, nombre, DNI / CUIT) sale del cuerpo o, si falta, de la ficha del cliente (lo que ya hacía `customer_id`).
+   - Intent con `purpose`, `customer_id` y `created_by`; descripción "Pago de cuenta corriente · <negocio>"; audita `mp_cupon_created` y `account_link_created` (con `provider_key = mp_cupon` y el medio).
+   - `cancel` de un cupón de cuenta corriente: también sólo dueño o encargado (anula la order en MP).
+2. **Vencimiento:** el del cupón de venta, `P3D` (3 días), la regla de la Orders API para ticket. El barrido de 72 h lo vence localmente; una aprobación verificada que llegue después **igual imputa**, una sola vez (regla de PAY-23).
+3. **Migración (sólo recrea dos funciones):**
+   - `trg_mpi_account_link_guard` (desde la definición viva de PAY-25): un intent de cuenta corriente puede ser `mercadopago` **o `mp_cupon`**; con `mp_cupon` exige además `cupones_efectivo`. El resto queda igual (propósitos de PAY-25, `qr_already_charged`, inmutables).
+   - `_account_link_collect` (desde PAY-23): al imputar un cupón vuelve a exigir `cupones_efectivo`; la nota del recibo dice "Cupón Rapipago / Pago Fácil de Mercado Pago · pago <id>" y la auditoría guarda el `provider_key`. Misma clave `mp_link:<mp_payment_id>`: **un recibo por pago de MP**, con lock del intent, FIFO y sin caja del turno.
+   - Sin tablas, columnas, FKs ni funciones nuevas: `grants.expected.json` y el manifiesto de roles no cambian. `create_sale` no se toca.
+4. **UI.** En la ficha (`/clientes/cuentas/[id]`), junto a "Cobrar por link", el botón **"Cupón Rapipago / Pago Fácil"** (dueño o encargado, con `mercado_pago` y `cupones_efectivo` y deuda). Abre el mismo `AccountLinkModal` en modo cupón: monto (por defecto la deuda, nunca más), el formulario del pagador del POS (`CuponPayerForm`, con el aviso del tope del medio) y el cupón emitido (`CuponVoucherPanel`: número, vencimiento, "Ver cupón", copiar y WhatsApp). La lista muestra links y cupones del cliente con su estado; anular un cupón lo hace en Mercado Pago (`mp_cupon cancel`), reintentar usa `account_link_retry`.
+
+### Alternativas descartadas
+
+- **Un propósito nuevo (`account_cupon`):** duplicaría el trigger, la RPC de reintento y la lista. El proveedor ya distingue link de cupón.
+- **Imputar desde `mp_orders_webhook`:** la regla quedaría en TypeScript; el trigger lo hace en la misma transacción que la aprobación.
+- **Medio `cash` en el recibo:** el efectivo lo cobra Rapipago / Pago Fácil y entra a Mercado Pago, no al cajón. Queda `qr` "a acreditar", como el link.
+
+### Riesgos / deuda
+
+- `account_link_cancel` (RPC de PAY-23) sigue pudiendo anular localmente un cupón de cuenta corriente sin anular la order en MP. La UI usa `mp_cupon cancel`; si se paga igual, se imputa (no se pierde plata).
+- Si el plan pierde `cupones_efectivo` entre la emisión y el pago, el pago queda aprobado con `account_error` y el dueño reintenta cuando el plan lo vuelve a incluir (mismo criterio que PAY-23 con `mercado_pago`).
+- Los cupones en prod de la tarjeta quedaron `rejected` (2): si la cuenta de MP no tiene habilitados los cupones, el error sale con el copy de `cuponErrorCopy` (`mp_cupon_forbidden`).
+
+### Deploy
+
+1. Migración `20270212190000_pay24_cupon_cuenta_corriente.sql` (después de PAY-23 y PAY-25).
+2. Redeploy de la Edge **`mp_cupon`** (`verify_jwt` sin cambio). `mp_orders_webhook` no cambia (no importa los archivos tocados).
+3. Front con el deploy de la tanda.
+
+### Verificación
+
+- `tests/integration/rls-account-cupon.test.ts` (Supabase local, pagos sintéticos): gating del alta (sin `cupones_efectivo`, otro proveedor; el link de PAY-23 sigue andando), 5 aprobaciones + 3 registros en paralelo dejan 1 recibo sin caja auditado con `mp_cupon`, nunca paga una venta, vencido + aprobación tardía imputa una vez, plan sin cupones → error y el dueño (no el cajero) reintenta una sola vez.
+- `tests/unit/pay24CuponCuentaCorriente.test.ts`: cableado de la Edge (rol, gating, saldo y tope, propósito, sin imputar en la Edge) y contrato de la migración.
+- `tests/components/AccountLinkButton.test.tsx`: visibilidad del botón del cupón.
+- `deno check` de `mp_cupon`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR y redeployar `mp_cupon`. Para la parte SQL, una migración nueva vuelve a poner el guard de PAY-25 y `_account_link_collect` de PAY-23. Los cupones ya imputados quedan como recibos normales.

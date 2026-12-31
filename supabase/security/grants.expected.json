@@ -4713,6 +4713,13 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_enqueue_debit_note(p_sale_id uuid, p_amount numeric, p_reason text, p_idempotency_key text)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -14545,6 +14552,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_sales_block_void_with_credit_notes()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_block_void_with_debit_notes()"
     },
     {
       "anon": false,

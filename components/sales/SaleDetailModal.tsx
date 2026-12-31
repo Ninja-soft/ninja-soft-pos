@@ -7,7 +7,7 @@
 // factura, promociones, reintegros MP, intents) y delega en TicketModal
 // (ticket, cobros del procesador, email) y ReturnModal / void_sale.
 import { useMemo, useState } from "react";
-import { Ban, CreditCard, Lock, Mail, Receipt, RotateCcw, ShieldCheck, TicketPercent } from "lucide-react";
+import { Ban, CreditCard, FilePlus2, Lock, Mail, Receipt, RotateCcw, ShieldCheck, TicketPercent } from "lucide-react";
 import { OfflineSaleDateMark } from "@/components/sales/OfflineDateNotice";
 import { formatDateAr } from "@/lib/warranty/pricing";
 import { todayAr } from "@/lib/catalog/mode";
@@ -34,6 +34,9 @@ import { useMyTenant } from "@/modules/tenants/hooks";
 import { useFeature } from "@/modules/saas/gating";
 import { useRolePermissions } from "@/lib/permissions/useRole";
 import { FinancialCreditNoteModal, type FinancialCreditTarget } from "@/components/sales/FinancialCreditNoteModal";
+import { DebitNoteModal, type DebitNoteTarget } from "@/components/arca/DebitNoteModal";
+import { docLabel } from "@/components/arca/ArcaMonitor";
+import { debitInvoiceFor } from "@/lib/arca/debitNote";
 import { saleAlertBadges } from "@/lib/reports/paymentDisputes";
 import { useSaleDisputes } from "@/modules/reports/paymentDisputes";
 import { paymentFields, paymentProviderKey, providerName, methodLabel, voucherInfo, type SalePaymentRow } from "@/lib/sales/paymentDetail";
@@ -139,6 +142,9 @@ export function SaleDetailModal(props: Props) {
   const perms = useRolePermissions();
   const ccEnabled = useFeature("cuenta_corriente");
   const [creditTarget, setCreditTarget] = useState<FinancialCreditTarget | null>(null);
+  // FIS-012: nota de débito sobre la factura aprobada (dueño o encargado; la base valida).
+  const afip = useFeature("facturacion_afip");
+  const [debitTarget, setDebitTarget] = useState<DebitNoteTarget | null>(null);
 
   const imageOf = new Map((detailQ.data?.items ?? []).map((i) => [i.id, i.image_url]));
   const ret = returnState(items);
@@ -444,6 +450,25 @@ export function SaleDetailModal(props: Props) {
                 saleStatus={sale.status}
                 nonFiscal={Boolean((sale as { non_fiscal?: boolean }).non_fiscal)}
               />
+              {(() => {
+                const inv = manager && afip !== false ? debitInvoiceFor(fiscalDocs.data ?? [], sale.status) : null;
+                return inv ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="no-print mt-2"
+                    title="Recargo o interés sobre esta factura (nota de débito asociada)"
+                    onClick={() =>
+                      setDebitTarget({
+                        sale: { id: sale.id, number: numberLabel, total: Number(sale.total) },
+                        invoice: { id: inv.id, cbte_tipo: inv.cbte_tipo, cbte_letter: inv.cbte_letter, label: docLabel(inv) },
+                      })
+                    }
+                  >
+                    <FilePlus2 size={15} /> Nota de débito
+                  </Button>
+                ) : null;
+              })()}
             </section>
           ) : manager && !fiscalDocs.isLoading ? (
             <FiscalStatus
@@ -488,6 +513,7 @@ export function SaleDetailModal(props: Props) {
         </div>
       )}
       <FinancialCreditNoteModal target={creditTarget} onOpenChange={(o) => !o && setCreditTarget(null)} />
+      <DebitNoteModal target={debitTarget} onOpenChange={(o) => !o && setDebitTarget(null)} />
     </Modal>
   );
 }

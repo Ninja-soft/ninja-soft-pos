@@ -56,6 +56,7 @@ export const ORIGIN_LABEL: Record<string, string> = {
   return: "Devolución",
   void: "Anulación",
   financial_credit: "NC por importe",
+  debit: "Nota de débito",
 };
 
 // ---------------------------------------------------------------------------
@@ -541,6 +542,16 @@ export function arcaErrorMessage(e: unknown): string {
     [/checklist_incomplete/, "Todavía falta completar la lista para facturar en real."],
     [/not_enabled/, "Primero activá la facturación electrónica."],
     [/already_enqueued/, "Esa venta ya tiene su factura en la cola."],
+    // FIS-012: nota de débito.
+    [/invoice_not_approved/, "La nota de débito se hace sobre una factura aprobada por ARCA."],
+    [/sale_not_invoiced/, "La venta no tiene factura electrónica."],
+    [/invoice_letter_not_supported/, "La factura E de exportación todavía no admite notas de débito."],
+    [/sale_not_completed/, "La venta está anulada o no se completó."],
+    [/sale_not_found/, "No encontramos la venta en tus sucursales."],
+    [/reason_required/, "Escribí el motivo de la nota de débito."],
+    [/invalid_amount/, "El importe tiene que ser mayor a cero."],
+    [/amount_too_large/, "El importe es demasiado grande."],
+    [/idempotency_conflict/, "Esa nota de débito ya se registró con otros datos. Volvé a abrir la pantalla."],
     [/invalid_status/, "Ese comprobante no se puede reprocesar en su estado actual."],
     [/not_found/, "No se encontró."],
     [/not_saved/, "No se guardó: sólo el dueño o un encargado pueden cambiarlo. Volvé a entrar y probá de nuevo."],

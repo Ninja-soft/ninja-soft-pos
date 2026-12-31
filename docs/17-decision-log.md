@@ -10719,3 +10719,74 @@ Borrar los triggers `products_gift_card`, `store_credit_vouchers_gift_guard`, `s
 ### Verificación
 
 `tests/unit/prd08GiftCardsMigration.test.ts` (código con `gen_random_bytes`, ninguna auditoría con el código, índice e `on conflict` de idempotencia, gating, `gift_card_used`, redeem DEFINER con guard, sin grants a triggers, no recrea `create_sale`) y `tests/integration/rls-gift-cards.test.ts` (sin la feature no se marca ni se vende; vender $5.000 emite un código GC- canjeable por $5.000 sin cliente y la venta siguiente lo usa con `store_credit`; doble canje rechazado y un solo movimiento; reintento SEC-43 sin segunda emisión; 2 unidades → 2 códigos; anular → `void`; anular con una usada → `gift_card_used`; devolución por unidad; otro negocio no la ve ni la canjea; el cajero no crea ni modifica gift cards por el Data API ni canjea a un cliente ajeno). `tests/unit/ops27bMigration.test.ts` registra que PRD-08 reemplaza su copia de `redeem_store_credit_voucher`. `supabase/security/grants.expected.json` suma las funciones nuevas y marca el canje como DEFINER.
+
+---
+
+## ADR-297: Cobro de la deuda de cuenta corriente por link de pago de Mercado Pago, imputado por el servidor al aprobarse (PAY-23)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212130000_pay23_link_cuenta_corriente.sql` · **Edge:** `mp_create_qr` (redeploy)
+- **Relacionadas:** ADR-032 (Checkout Pro = "Enviar link"), ADR-188 (PAY-27, `mp_webhook` reintenta), ADR-282 (PAY-26, transiciones de intent), ADR-051 (claims de `_pc_complete`), ADR-158 (Tesorería, "a acreditar"), PLT-60 (`account_collect_multi` sin caja)
+
+### Contexto
+
+El cobro de una cuenta corriente sólo se registraba en mostrador (`account_collect_multi` desde "Cobrar"). `mp_payment_intents` no tenía propósito ni cliente: todo intent era el cobro de una venta, y `create_sale` consume cualquier intent `approved` sin `sale_id`. La tarjeta pide un link de MP desde la ficha (`/clientes/cuentas/[id]`), compartible por WhatsApp (`waLink`), que al pagarse baje la deuda sin crear una venta.
+
+La tarjeta nombraba la Edge `mp_qr`, pero esa es la del QR de la Orders API; el link de Checkout Pro es `mp_create_qr`, cuyo pago verifica `mp_webhook` (re-consulta `/v1/payments/{id}` con el token del negocio, `external_reference` = intent y monto exacto). Se usa esa.
+
+### Decisión
+
+1. **Intent con propósito.** Columnas nuevas en `mp_payment_intents`: `purpose` (`sale` por defecto | `account_collection`), `customer_id`, `created_by`, `account_movement_id` (el recibo) y `account_error`. Índice parcial por cliente.
+2. **Edge `mp_create_qr`** con `purpose = 'account_collection'` y `customer_id`: sólo dueño o encargado; features `mercado_pago` **y** `cuenta_corriente` (`tenant_has_feature_for`, después de la membresía); cliente del negocio; monto > 0 y **≤ saldo deudor** (`account_balance`, del servidor; deuda total o parcial); preferencia con vencimiento a las 72 h (la misma ventana del barrido); título "Pago de cuenta corriente · <negocio>"; audita `account_link_created`. Sin `purpose` todo sigue igual. Lógica pura en `_shared/accountLink.ts`.
+3. **Gating también en la base.** Trigger `mpi_account_link_guard` (BEFORE INSERT/UPDATE): el alta de un intent de cuenta corriente exige proveedor `mercadopago`, cliente vivo del negocio y las dos features. Propósito y cliente no cambian. **Nunca paga una venta:** fijar `sale_id` en un intent de cuenta corriente falla con `qr_already_charged`, así que si alguien lo pasa como referencia QR a `create_sale`, la venta entera se revierte. `create_sale` no se toca.
+4. **Imputación al aprobarse** (`mpi_account_link_collect`, AFTER UPDATE OF status → `approved`) → `_account_link_collect(intent)`, sólo service_role:
+   - Lock del intent (`for update`). Con `account_movement_id` ya cargado devuelve `duplicate`.
+   - Clave de idempotencia `mp_link:<mp_payment_id>`: **un recibo por pago de MP**, aunque el webhook llegue 5 veces, haya un reintento en paralelo u otro intent cite el mismo pago.
+   - Gating otra vez (`cuenta_corriente` + `mercado_pago`).
+   - Claims de la transacción con quien generó el link y su negocio, como `_pc_complete`, restaurados al salir. `account_collect_multi` valida rol, plan y cliente, imputa **FIFO** (`account_reconcile`) y audita `account_collect_multi`. Además se audita `account_link_collected`.
+   - Medio `qr`, **sin caja del turno**: el dinero está en Mercado Pago ("a acreditar"), no en el cajón. Se prende la marca local `ninja.route_settle` que `account_collect_multi` ya reconoce (PLT-60) para no buscar ni exigir turno.
+   - Si falla (plan bajado, cliente dado de baja, usuario sin rol, intent sin autor), la aprobación **no** se revierte: la plata entró. Queda `account_error` y la auditoría `account_link_collect_failed`. El webhook responde 200 y no reintenta en loop.
+5. **RPC del dueño / encargado:** `account_link_retry(intent)` (vuelve a imputar como quien reintenta; idempotente) y `account_link_cancel(intent)` (sólo un `pending` pasa a `cancelled`, regla de PAY-26; audita `account_link_cancelled`). Las dos con `current_tenant_id()` y rol owner/manager; grants a `authenticated`, sin anon.
+6. **Vencido / anulado (PAY-26).** El barrido de 72 h vence el link como cualquier intent de MP. Una aprobación verificada que llegue después (`mp_webhook` acredita desde cualquier estado no aprobado) **igual imputa**, una sola vez: nunca se pierde plata cobrada. Anular el link no lo da de baja en MP (no se llama al proveedor, igual que el barrido). La preferencia vence sola a las 72 h.
+7. **UI.** En la ficha, el botón **"Cobrar por link"** aparece para dueño o encargado con `mercado_pago` y deuda. El modal pide el monto (por defecto la deuda total, nunca más), genera el link, lo copia o lo manda por WhatsApp y lista los links del cliente con su estado: esperando el pago (anular), pagado e imputado, pagado sin imputar (reintentar), vencido o anulado. Mientras haya uno pendiente se refresca cada 10 s.
+
+Sin feature nueva: usa `cuenta_corriente` (OPTIONAL) y `mercado_pago`, ya en la matriz de planes.
+
+### Alternativas descartadas
+
+- **Imputar desde la Edge `mp_webhook`:** duplica la regla en TypeScript y deja una ventana entre el `approved` y el recibo. El trigger lo hace en la misma transacción que el cambio de estado.
+- **Crear una venta "cobro de cuenta":** ensucia ventas, stock, caja y facturación. La tarjeta pide no crear venta.
+- **Recrear `account_collect_multi` con un parámetro "sin caja":** son 300 líneas que otras ramas tocan. La marca local ya existe.
+- **Imputar a la caja abierta de quien generó el link:** un pago a la madrugada caería en un turno ajeno y en otra sucursal.
+
+### Riesgos / deuda
+
+- **Una preferencia de Checkout Pro se puede pagar más de una vez** antes de vencer. Un segundo pago del mismo link no pasa el `.neq("status","approved")` de `mp_webhook` y no se imputa. Es el mismo comportamiento que el link de una venta. El dueño lo ve en Mercado Pago y lo carga a mano. Queda como deuda para PAY-25 (links reutilizables).
+- La conciliación de Cobros QR puede mostrar estos pagos como "aprobado sin venta". La columna `purpose` permite filtrarlos en un siguiente paso.
+- La marca `ninja.route_settle` queda con dos usos (rendición de reparto y link de cuenta corriente). Si se renombra, hay que tocar las dos.
+
+### Deploy
+
+1. Migración `20270212130000_pay23_link_cuenta_corriente.sql`. Sólo suma columnas, triggers y funciones, y no cambia el comportamiento de los intents de venta.
+2. Redeploy de la Edge `mp_create_qr` (`verify_jwt` sin cambio). `mp_webhook` no cambia.
+3. El front sale con el deploy de la tanda. Sin la Edge nueva, el link de cuenta corriente sale como link de venta sin propósito: el trigger no imputa, pero el botón no tiene uso hasta el redeploy. Por eso primero va la migración, después la Edge y al final el front.
+
+### Verificación
+
+- `tests/integration/rls-account-link.test.ts` (Supabase local, pagos sintéticos):
+  - gating del alta (sin plan, cliente ajeno, sin cliente, otro proveedor);
+  - 5 aprobaciones + 5 registros en paralelo dejan 1 recibo sin caja, imputado FIFO (deuda vieja saldada, la nueva baja a $300) y 1 auditoría;
+  - sin venta: `sale_id` da `qr_already_charged`; propósito y cliente inmutables;
+  - anular: sólo dueño o encargado, y un pago posterior igual imputa;
+  - vencido + aprobación tardía imputa una vez;
+  - sin autor: queda el error y el dueño reintenta;
+  - RLS por negocio, `_account_link_collect` cerrada a anon y authenticated;
+  - guardarraíles de RLS en 0.
+- `tests/unit/accountLink.test.ts`: lógica pura, cableado de la Edge y contrato de la migración y de `grants.expected.json`.
+- `tests/components/AccountLinkButton.test.tsx`: visibilidad del botón, estados y copy.
+- `deno check` de `mp_create_qr` y `mp_webhook`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR y redeployar `mp_create_qr`. Para sacar la parte SQL, una migración nueva hace `drop trigger mpi_account_link_collect` y `drop trigger mpi_account_link_guard`. Las columnas pueden quedar: `purpose` vale `sale` por defecto.

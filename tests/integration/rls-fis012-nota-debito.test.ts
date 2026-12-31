@@ -18,6 +18,9 @@
 //     importe. El reproceso deja la ND como ND. La venta ya no se anula.
 // Negocio B (otro dueño) no ve la ND ni puede hacerla. Negocio C sin
 // facturacion_afip en el plan → feature_not_in_plan.
+// FIS-012b (migración 20270211140000): sin el flag `arca_debit_notes` del
+// negocio (apagado por defecto) → feature_disabled sin escribir; con el
+// override prendido funciona; apagado otra vez → feature_disabled.
 // =============================================================================
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -91,6 +94,16 @@ async function newTenant(name: string, addons: string[]) {
   return id;
 }
 
+// FIS-012b: override del negocio, como internal_set_flag desde el panel interno.
+async function setDebitFlag(tenantId: string, enabled: boolean) {
+  const { data: ff, error } = await ctx.admin.from("feature_flags").select("id").eq("key", "arca_debit_notes").single();
+  if (error || !ff) throw error ?? new Error("flag arca_debit_notes sin sembrar");
+  const { error: uErr } = await ctx.admin
+    .from("tenant_feature_flags")
+    .upsert({ tenant_id: tenantId, feature_flag_id: (ff as { id: string }).id, enabled }, { onConflict: "tenant_id,feature_flag_id" });
+  if (uErr) throw uErr;
+}
+
 async function debitCount() {
   const { count } = await ctx.admin
     .from("fiscal_documents")
@@ -162,6 +175,7 @@ describe.skipIf(!enabled)("FIS-012 · nota de débito del negocio", () => {
     if (!admin) return;
     for (const t of [ctx.tenant, ctx.tenantB, ctx.tenantC].filter(Boolean)) {
       await admin.from("subscription_addons").delete().eq("tenant_id", t);
+      await admin.from("tenant_feature_flags").delete().eq("tenant_id", t);
       await admin.from("audit_logs").delete().eq("tenant_id", t);
       await admin.from("tenants").delete().eq("id", t);
     }
@@ -181,6 +195,19 @@ describe.skipIf(!enabled)("FIS-012 · nota de débito del negocio", () => {
     const { data: docs } = await ctx.admin.from("fiscal_documents").select("id, origin, cbte_tipo").eq("sale_id", ctx.saleId);
     expect(docs).toEqual([expect.objectContaining({ origin: "sale", cbte_tipo: 6 })]);
     ctx.invoiceId = (docs as { id: string }[])[0]!.id;
+
+    // FIS-012b: el flag viene apagado (default del catálogo, sin override).
+    const { data: flag } = await ctx.admin.from("feature_flags").select("default_enabled").eq("key", "arca_debit_notes").single();
+    expect(flag).toEqual({ default_enabled: false });
+    const off = await rpc(ctx.owner.client, "arca_enqueue_debit_note", {
+      p_sale_id: ctx.saleId,
+      p_amount: 100,
+      p_reason: "Interés: mora",
+    });
+    expect(off.error?.message).toMatch(/feature_disabled: arca_debit_notes/);
+    expect(await debitCount()).toBe(0);
+    await setDebitFlag(ctx.tenant, true);
+    await setDebitFlag(ctx.tenantB, true);
 
     const early = await rpc(ctx.owner.client, "arca_enqueue_debit_note", {
       p_sale_id: ctx.saleId,
@@ -321,6 +348,18 @@ describe.skipIf(!enabled)("FIS-012 · nota de débito del negocio", () => {
     expect(`${v.error?.message ?? ""} ${v.error?.details ?? ""}`).toMatch(/sale_has_debit_notes/);
     const { data } = await ctx.admin.from("sales").select("status").eq("id", ctx.saleId).single();
     expect((data as { status: string }).status).toBe("completed");
+  });
+
+  it("FIS-012b: con el flag apagado otra vez se rechaza sin escribir", async () => {
+    await setDebitFlag(ctx.tenant, false);
+    const r = await rpc(ctx.owner.client, "arca_enqueue_debit_note", {
+      p_sale_id: ctx.saleId,
+      p_amount: 10,
+      p_reason: "Interés: mora",
+      p_idempotency_key: `k3-${STAMP}`,
+    });
+    expect(r.error?.message).toMatch(/feature_disabled: arca_debit_notes/);
+    expect(await debitCount()).toBe(2);
   });
 
   it("otro negocio no la puede hacer sobre esta venta; sin el plan, feature_not_in_plan", async () => {

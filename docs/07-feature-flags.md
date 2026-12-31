@@ -78,6 +78,7 @@ Lista canónica vive en `lib/feature-flags/catalog.ts` y se siembra vía migraci
 | `kitchen_routing` | `false` | `per_plan` | Activa ruteo de comandas por estación/impresora. |
 | `delivery_takeaway` | `false` | `per_plan` | Activa flujo gastronómico de delivery/takeaway y despacho. |
 | `recipes_bom` | `false` | `per_plan` | Activa recetas/escandallo y descuento de insumos. |
+| `arca_debit_notes` | `false` | `per_tenant` | Notas de débito ARCA (FIS-012, ADR-288). Apagada hasta validar en homologación; la exige `arca_enqueue_debit_note` (migración `20270211140000`). Se prende por negocio desde internal (Negocios → el negocio → Feature flags). |
 
 ## 5. Estrategias de rollout
 

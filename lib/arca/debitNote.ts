@@ -6,6 +6,12 @@
 // =============================================================================
 import { cbteTipoFor, letterOfTipo } from "@/supabase/functions/_shared/arca/comprobante";
 
+/**
+ * FIS-012b: flag de rollout por negocio (feature_flags / tenant_feature_flags).
+ * Apagado por defecto hasta validar la ND en homologación; la RPC lo exige.
+ */
+export const DEBIT_NOTE_FLAG = "arca_debit_notes";
+
 export type DebitKind = "recargo" | "interes";
 
 export const DEBIT_KIND_LABEL: Record<DebitKind, string> = {

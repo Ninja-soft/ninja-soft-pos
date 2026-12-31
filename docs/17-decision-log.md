@@ -10220,3 +10220,50 @@ Redeploy de las Edges: `talo`, `talo_webhook`, `ualabis`, `ualabis_webhook`, `vi
 ### Verificación
 
 `tests/unit/intentTransitions.test.ts` cubre la from-list de cada proveedor, que cada Edge use la regla y la migración (lista, ventanas, exclusiones, SECURITY DEFINER, grants). Además, `tests/unit/getnetWebhook.test.ts` y `tests/unit/naveWebhook.test.ts` (vencido + aprobación → approved una sola vez; vencido + rechazo / baja → sigue expired) y `tests/integration/rls-intents-expire.test.ts` (los proveedores nuevos se vencen, Talo a los 4 días, un vencido de Getnet aprueba una sola vez). También `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+---
+
+## ADR-285: Datos del procesador para Mobbex, MODO, Pagos360, Ualá Bis, Viumi, Talo, dLocal Go y Directo (PAY-11)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada
+- **Relacionadas:** ADR-061 (datos del procesador), PAY-05 (fixtures de contrato y anti-PAN)
+
+### Contexto
+
+`normalizeProcessorPayment` (`_shared/processorData.ts`) sólo cubría Mercado Pago, Payway, Nave, GO Cuotas, Clover y Getnet. Para el resto, `payment_provider_data` respondía `no_api` y el detalle de la venta (`ProcessorDataPanel`) no mostraba estado, cuotas, comisión ni neto, aunque cada Edge de cobro ya re-consulta al proveedor con el id guardado en el intent.
+
+### Decisión
+
+1. **Normalizadores nuevos** (archivo puro, sin imports): `normalizeMobbexOperation`, `normalizeModoIntention`, `normalizePagos360Request`, `normalizeUalaOrder`, `normalizeViumiOrder`, `normalizeTaloPayment`, `normalizeDlocalPayment` y `normalizeDirectoOrder`, cableados en el `switch`. Leen sólo los campos que ya leen las Edge de cobro o que figuran en la doc pública citada en `tests/fixtures/payments/` y en `docs/44`, `47`, `48` y `49`:
+   - **Mobbex:** estado por código (mismo criterio que `mobbexStatus`), id, referencia y bruto = `requestedTotal` (lo que pidió el checkout; `total` puede sumar la financiación que paga el comprador).
+   - **MODO:** sólo estado y monto (`price`). La intención no informa más.
+   - **Pagos360:** `state`, `first_total`, `created_at` y `request_result[].paid_at`. `reverted` = devuelto.
+   - **Ualá Bis:** `commissions[].amount` y `taxes[].held_tax` **sólo en APPROVED** (la doc dice que en otro estado vienen vacíos), cuotas (`customer.card.installments`), marca (`issuer`) y últimos 4 del `pan` enmascarado, y `changelog[]` para la línea de tiempo.
+   - **Viumi:** estado de la orden y del pago, bruto en centavos (`price.amount` o la suma de los ítems, como `orderTotalCents`). Sin comisión ni tarjeta a la vista.
+   - **Talo:** `transaction_fields.commission_amount` y `credited_amount` (neto), `total_refunded` y las devoluciones. Transferencia, sin tarjeta.
+   - **dLocal Go:** `balance_fee` y `balance_amount` como comisión y neto **sólo si `balance_currency` es la moneda del cobro**, marca y últimos 4 de `card`.
+   - **Directo:** estado, capital, cuotas, valor de la cuota y número de crédito (sin importar mayúsculas, igual que `_shared/directo.ts`).
+2. **Nunca se estima** (decisión por defecto de la tarjeta): `finish(d, { estimateNet: false })` en los ocho. Sin comisión ni neto informados, el neto queda `null` (los medios viejos siguen igual). El panel lo dice: "X no informa la comisión ni el neto de este cobro".
+3. **Sin PAN ni titular:** de la tarjeta sólo marca y últimos 4 (`first6` y `holder` en null) y nunca el pagador. `payment_provider_data` guarda el crudo de estos ocho medios pasado por `scrubProcessorRaw` (saca PAN enmascarado, BIN, titular, pagador, documento, CUIT / titular de la cuenta de origen y CVU). Los medios viejos no cambian.
+4. **`payment_provider_data` consulta los ocho medios** con la misma re-consulta que su Edge de cobro y la credencial del intent (`secret_store_id`, ADR-057): Mobbex `GET /p/operations/{mp_payment_id}` o el listado por referencia (sólo con referencia = intent; del listado se guarda sólo la operación elegida), MODO `getIntention(preference_id)` (rechaza otra `externalIntentionId`), Pagos360 `GET /payment-request/{preference_id}`, y `getOrder` / `getPayment` / `getOrderStatus` de los clientes de Ualá Bis, Viumi, Talo, dLocal Go y Directo con el ambiente del intent (`mp_env`).
+
+### Deuda / no informado
+
+- Mobbex: la operación de la API trae más datos (medio, cuotas, tarjeta), pero ninguna Edge los lee ni hay una forma verificada en el repo. Quedan null hasta tener una respuesta real de sandbox.
+- Pagos360: comisión y fecha de acreditación no están en la forma que usa el repo; quedan null.
+- Viumi: no hay campos verificados de tarjeta, cuotas ni comisión en `GET /api/v2/orders/{uuid}`.
+- La conciliación (`settlement_lines`) sigue importando automáticamente sólo MP; el sync de Ualá Bis es PAY-14.
+
+### Alternativas descartadas
+
+- **Estimar el neto con las comisiones estimadas (ADR-099):** la tarjeta pide null si el proveedor no lo informa. El estimado ya vive aparte.
+- **Guardar el crudo completo como en MP:** traería PAN enmascarado, titular y CUIT del pagador de la transferencia a `payment_provider_snapshots`.
+
+### Deploy
+
+Redeploy de la Edge `payment_provider_data` (sin cambio de `verify_jwt`). Sin migración. El front (panel y etiquetas) sale con el deploy de la tanda.
+
+### Verificación
+
+`tests/unit/processorData.test.ts`: un caso por proveedor nuevo sobre los fixtures de contrato de PAY-05 y fixtures nuevos de Ualá Bis, Talo y dLocal Go en `tests/fixtures/processorPayments.ts`; el chequeo anti-PAN de PAY-05 sobre esos fixtures nuevos y sobre lo normalizado; `scrubProcessorRaw`. `deno check` de `payment_provider_data`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.

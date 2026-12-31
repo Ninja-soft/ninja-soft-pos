@@ -2,7 +2,8 @@
 // _shared/processorData.ts: datos de un cobro según el procesador (ADR-061).
 //
 // Normaliza la respuesta de cada API (Mercado Pago, Payway, Nave, GO Cuotas,
-// Clover, Getnet) a una forma única que muestra el detalle de la venta
+// Clover, Getnet y, desde PAY-11, Mobbex, MODO, Pagos360, Ualá Bis, Viumi,
+// Talo, dLocal Go y Directo) a una forma única que muestra el detalle de la venta
 // ("Datos del procesador") y que usa la conciliación de procesadores
 // (settlement_lines). Comisiones, impuestos, neto, fecha de acreditación,
 // cuotas, tarjeta, pagador y línea de tiempo.
@@ -146,6 +147,7 @@ const PAYMENT_TYPE_LABEL: Record<string, string> = {
   digital_wallet: "Billetera",
   credit: "Crédito",
   debit: "Débito",
+  card: "Tarjeta",
 };
 
 export function paymentTypeLabel(v: unknown): string | null {
@@ -168,6 +170,7 @@ const STATUS_LABEL: Record<string, string> = {
   refunded: "Devuelto",
   partially_refunded: "Devuelto en parte",
   charged_back: "Contracargo",
+  expired: "Vencido",
   unknown: "Sin dato",
 };
 
@@ -213,10 +216,15 @@ function empty(provider: string): ProcessorPaymentData {
   };
 }
 
-function finish(d: ProcessorPaymentData): ProcessorPaymentData {
+/**
+ * `estimateNet: false` (PAY-11): el neto queda null si el procesador no lo
+ * informa ni informa comisiones (nunca se estima un neto = bruto).
+ */
+function finish(d: ProcessorPaymentData, opts: { estimateNet?: boolean } = {}): ProcessorPaymentData {
+  const estimate = opts.estimateNet ?? true;
   d.fee_total = round2(d.fees.filter((f) => f.kind !== "tax").reduce((a, f) => a + f.amount, 0));
   d.taxes_total = round2(d.fees.filter((f) => f.kind === "tax").reduce((a, f) => a + f.amount, 0));
-  if (d.net == null && d.gross != null && (d.fees.length > 0 || d.status === "approved")) {
+  if (d.net == null && d.gross != null && (d.fees.length > 0 || (estimate && d.status === "approved"))) {
     d.net = round2(d.gross - d.refunded - d.fee_total - d.taxes_total);
   }
   d.status_label = statusLabel(d.status);
@@ -599,6 +607,413 @@ export function normalizeGetnetOrder(raw: unknown): ProcessorPaymentData {
   return finish(d);
 }
 
+// ── PAY-11: medios que faltaban ──────────────────────────────────────────────
+// Sólo leen campos que ya leen las Edge de cobro o que figuran en la doc
+// pública citada en los fixtures de contrato (tests/fixtures/payments/). Lo que
+// el proveedor no informa queda null: nunca se estima (sin neto = bruto). De la
+// tarjeta sólo se guardan la marca y los últimos 4 (sin BIN, PAN ni titular) y
+// no se guarda el pagador.
+
+const upper = (v: unknown) => (str(v) ?? "").toUpperCase();
+
+/** Fecha que puede venir como ISO o como epoch en milisegundos. */
+function dateOrNull(v: unknown): string | null {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return new Date(v).toISOString();
+  return isoOrNull(v);
+}
+
+function onlyBrandAndLast4(brand: unknown, last4Source: unknown): ProcessorPaymentData["card"] {
+  const b = brandLabel(brand);
+  const l4 = last4Of(last4Source);
+  return b || l4 ? { brand: b, last4: l4, first6: null, holder: null } : null;
+}
+
+// Mobbex: GET /p/operations/{uid} → data.transaction.payment; webhook →
+// data.payment; listado por reference → docs[] planos (status string, uid).
+// Códigos 200/300/301 aprobado; 0-3, 100 y 210 en curso; el resto rechazado
+// (mismo criterio que _shared/mobbex.ts). `requestedTotal` es lo que pidió el
+// checkout; `total` puede sumar la financiación que paga el comprador.
+const MOBBEX_APPROVED = new Set([200, 300, 301]);
+const MOBBEX_PENDING = new Set([0, 1, 2, 3, 100, 210]);
+
+function pickMobbexOperation(raw: unknown): Obj | null {
+  const root = obj(raw);
+  if (!root) return null;
+  const data = obj(root.data) ?? root;
+  const docs = arr(data.docs).map(obj).filter((o): o is Obj => o !== null);
+  if (docs.length > 0) {
+    const code = (o: Obj) => num(obj(o.status)?.code ?? o.status);
+    return docs.find((o) => MOBBEX_APPROVED.has(code(o) ?? -1)) ?? docs[0] ?? null;
+  }
+  const tx = obj(data.transaction);
+  for (const c of [obj(tx?.payment), obj(data.payment), data]) {
+    if (c && (c.status !== undefined || c.total !== undefined || c.reference !== undefined)) return c;
+  }
+  return null;
+}
+
+export function normalizeMobbexOperation(raw: unknown): ProcessorPaymentData {
+  const d = empty("mobbex");
+  const op = pickMobbexOperation(raw);
+  if (!op) return d;
+  const st = obj(op.status);
+  const code = num(st?.code ?? op.status);
+  d.external_id = str(op.id) ?? str(op.uid);
+  d.external_reference = str(op.reference) ?? str(obj(op.checkout)?.reference);
+  d.status =
+    code === null ? "unknown" : MOBBEX_APPROVED.has(code) ? "approved" : MOBBEX_PENDING.has(code) ? "pending" : "rejected";
+  d.status_detail = str(st?.text);
+  d.gross = num(op.requestedTotal) ?? num(op.total);
+  d.payment_method = "mobbex";
+  return finish(d, { estimateNet: false });
+}
+
+// MODO: GET /ecommerce/payment-intention/{id} → { id, status, price,
+// externalIntentionId }. Sólo estado y monto: MODO no informa comisión, cuotas
+// ni tarjeta en la intención.
+export function normalizeModoIntention(raw: unknown): ProcessorPaymentData {
+  const d = empty("modo");
+  const outer = obj(raw);
+  const o = obj(outer?.data) ?? outer;
+  if (!o) return d;
+  const s = upper(o.status);
+  d.external_id = str(o.id);
+  d.external_reference = str(o.externalIntentionId) ?? str(o.external_intention_id);
+  d.status =
+    s === "ACCEPTED"
+      ? "approved"
+      : s === "REJECTED"
+        ? "rejected"
+        : s === "CANCELLED" || s === "CANCELED"
+          ? "cancelled"
+          : s === "EXPIRED"
+            ? "expired"
+            : s
+              ? "pending"
+              : "unknown";
+  d.status_detail = str(o.status);
+  d.gross = num(o.price);
+  d.payment_method = "modo";
+  return finish(d, { estimateNet: false });
+}
+
+// Pagos360: GET /payment-request/{id} → { id, state, first_total,
+// external_reference, created_at, request_result[] { state, amount, paid_at } }.
+// La solicitud no informa comisión ni acreditación.
+export function normalizePagos360Request(raw: unknown): ProcessorPaymentData {
+  const d = empty("pagos360");
+  const p = obj(raw);
+  if (!p) return d;
+  const state = (str(p.state) ?? "").toLowerCase();
+  d.external_id = str(p.id);
+  d.external_reference = str(p.external_reference);
+  d.status =
+    state === "paid"
+      ? "approved"
+      : state === "reverted"
+        ? "refunded"
+        : state === "canceled" || state === "cancelled"
+          ? "cancelled"
+          : state === "expired"
+            ? "expired"
+            : state
+              ? "pending"
+              : "unknown";
+  d.status_detail = str(p.state);
+  d.operation_at = isoOrNull(p.created_at);
+  const paid = arr(p.request_result)
+    .map(obj)
+    .find((r) => (str(r?.state) ?? "").toLowerCase() === "paid");
+  d.gross = num(p.first_total) ?? num(paid?.amount);
+  if (d.status === "approved") d.approved_at = isoOrNull(paid?.paid_at);
+  if (d.status === "refunded" && d.gross != null) d.refunded = d.gross;
+  d.payment_method = "pagos360";
+  if (d.operation_at) d.timeline.push({ at: d.operation_at, label: "Solicitud creada" });
+  if (d.approved_at) d.timeline.push({ at: d.approved_at, label: "Pagada" });
+  return finish(d, { estimateNet: false });
+}
+
+// Ualá Bis: GET /orders/{uuid} (API Cobros Online v2, docs/44-uala-bis.md).
+// commissions[] { amount, type } y taxes[] { held_tax, type } sólo traen valor
+// en APPROVED (la doc lo aclara): en otro estado no se leen. customer.card
+// { issuer, pan enmascarado, installments { number, value_per_installment } }:
+// de la tarjeta sólo la marca y los últimos 4; el titular no se guarda.
+export function normalizeUalaOrder(raw: unknown): ProcessorPaymentData {
+  const d = empty("ualabis");
+  const o = obj(raw);
+  if (!o) return d;
+  const s = upper(o.status);
+  d.external_id = str(o.uuid);
+  d.order_id = str(o.uuid);
+  d.external_reference = str(o.external_reference);
+  d.status =
+    s === "APPROVED" || s === "PROCESSED" || s === "PROCCESED"
+      ? "approved"
+      : s === "REJECTED"
+        ? "rejected"
+        : s === "REFUNDED"
+          ? "refunded"
+          : s
+            ? "pending"
+            : "unknown";
+  d.status_detail = str(o.status);
+  d.operation_at = isoOrNull(o.created_date);
+  d.gross = num(o.amount);
+  d.currency = "ARS";
+  if (d.status === "refunded" && d.gross != null) d.refunded = d.gross;
+  const card = obj(obj(o.customer)?.card);
+  if (card) {
+    d.card = onlyBrandAndLast4(card.issuer, card.pan);
+    const inst = obj(card.installments);
+    d.installments = num(inst?.number);
+    d.installment_amount = num(inst?.value_per_installment);
+  }
+  d.payment_method = "ualabis";
+  if (s === "APPROVED") {
+    for (const c of arr(o.commissions).map(obj)) {
+      const amount = num(c?.amount);
+      if (!amount) continue;
+      const type = str(c?.type);
+      d.fees.push({ label: type ? `Comisión de Ualá Bis (${type})` : "Comisión de Ualá Bis", amount: round2(amount), kind: "fee" });
+    }
+    for (const t of arr(o.taxes).map(obj)) {
+      const amount = num(t?.held_tax);
+      if (!amount) continue;
+      const type = str(t?.type);
+      d.fees.push({ label: type ? `Impuesto (${type})` : "Impuestos y retenciones", amount: round2(amount), kind: "tax", ...(type ? { code: type } : {}) });
+    }
+  }
+  for (const c of arr(o.changelog).map(obj)) {
+    const at = isoOrNull(c?.updated_date);
+    const next = str(c?.new_status);
+    if (!at || !next) continue;
+    const mapped = normalizeUalaOrder({ status: next }).status;
+    d.timeline.push({ at, label: statusLabel(mapped) });
+    if (mapped === "approved" && !d.approved_at) d.approved_at = at;
+  }
+  if (d.operation_at) d.timeline.push({ at: d.operation_at, label: "Orden creada" });
+  return finish(d, { estimateNet: false });
+}
+
+// Viumi: GET /api/v2/orders/{uuid} → data.attributes { uuid, orderNumber,
+// status, price { amount (centavos) }, items[], payment { id, status },
+// payments[] } (docs/47-viumi.md). La orden no informa comisión, tarjeta ni
+// cuotas a la vista.
+export function normalizeViumiOrder(raw: unknown): ProcessorPaymentData {
+  const d = empty("viumi");
+  const root = obj(raw);
+  if (!root) return d;
+  const data = obj(root.data) ?? root;
+  const a = obj(data.attributes) ?? data;
+  const PAID = new Set(["APPROVED", "PROCESSED"]);
+  const pays = [obj(a.payment), ...arr(a.payments).map(obj)].filter((p): p is Obj => p !== null);
+  const paid = pays.find((p) => PAID.has(upper(p.status)));
+  const s = upper(a.status);
+  d.order_id = str(a.uuid) ?? str(data.id);
+  d.external_id = str(paid?.id) ?? d.order_id;
+  d.status = paid
+    ? "approved"
+    : ["REJECTED", "DECLINED", "FAILED"].includes(s)
+      ? "rejected"
+      : ["CANCELLED", "CANCELED"].includes(s)
+        ? "cancelled"
+        : s === "EXPIRED"
+          ? "expired"
+          : s
+            ? "pending"
+            : "unknown";
+  d.status_detail = str(a.status);
+  const price = obj(a.price);
+  let cents = num(price?.amount);
+  if (cents === null) {
+    const items = arr(a.items).map(obj);
+    if (items.length > 0 && items.every(Boolean)) {
+      let total = 0;
+      for (const it of items as Obj[]) {
+        const unit = num(obj(it.unitPrice)?.amount);
+        const q = num(it.quantity) ?? 1;
+        if (unit === null) {
+          total = NaN;
+          break;
+        }
+        total += unit * q;
+      }
+      cents = Number.isFinite(total) ? total : null;
+    }
+  }
+  d.gross = cents === null ? null : round2(cents / 100);
+  d.currency = str(price?.currency) === "032" ? "ARS" : null;
+  d.payment_method = "viumi";
+  return finish(d, { estimateNet: false });
+}
+
+// Talo: GET /payments/{id} → data { id, external_id, payment_status,
+// price { amount, currency }, creation_timestamp, transaction_fields
+// { total_paid, total_refunded, commission_amount, credited_amount } }
+// (docs/48-talo.md). Transferencia: sin tarjeta ni cuotas. El CVU y el
+// emisor no se guardan.
+export function normalizeTaloPayment(raw: unknown): ProcessorPaymentData {
+  const d = empty("talo");
+  const root = obj(raw);
+  const p = obj(root?.data) ?? root;
+  if (!p) return d;
+  const s = upper(p.payment_status);
+  d.external_id = str(p.id);
+  d.external_reference = str(p.external_id);
+  d.status =
+    s === "SUCCESS" || s === "OVERPAID"
+      ? "approved"
+      : s === "EXPIRED"
+        ? "expired"
+        : s === "REJECTED" || s === "FAILED"
+          ? "rejected"
+          : s
+            ? "pending"
+            : "unknown";
+  d.status_detail = str(p.payment_status);
+  d.operation_at = isoOrNull(p.creation_timestamp);
+  const price = obj(p.price);
+  d.gross = num(price?.amount);
+  d.currency = str(price?.currency)?.toUpperCase() ?? null;
+  const tf = obj(p.transaction_fields);
+  const refunded = num(obj(tf?.total_refunded)?.amount);
+  if (refunded && refunded > 0) d.refunded = round2(refunded);
+  const commission = num(tf?.commission_amount);
+  if (commission && commission > 0) d.fees.push({ label: "Comisión de Talo", amount: round2(commission), kind: "fee" });
+  const credited = num(tf?.credited_amount);
+  if (credited != null && credited > 0) d.net = round2(credited);
+  d.payment_type = "bank_transfer";
+  d.payment_method = "talo";
+  if (d.operation_at) d.timeline.push({ at: d.operation_at, label: "Pago creado" });
+  for (const r of arr(p.refunds).map(obj)) {
+    const at = isoOrNull(r?.creation_timestamp);
+    if (at) d.timeline.push({ at, label: `Devolución (${(str(r?.refund_status) ?? "").toLowerCase() || "en curso"})` });
+  }
+  return finish(d, { estimateNet: false });
+}
+
+// dLocal Go: GET /v1/payments/{id} → { id, order_id, amount, currency,
+// balance_amount, balance_fee, balance_currency, payment_method_type,
+// created_date, approved_date, status, status_detail, card { issuer,
+// last_four } } (docs/49-dlocal-go.md). Comisión y neto sólo si el saldo es en
+// la misma moneda del cobro. El pagador y el BIN no se guardan.
+export function normalizeDlocalPayment(raw: unknown): ProcessorPaymentData {
+  const d = empty("dlocalgo");
+  const p = obj(raw);
+  if (!p) return d;
+  const s = upper(p.status);
+  d.external_id = str(p.id);
+  d.external_reference = str(p.order_id);
+  d.status =
+    s === "PAID"
+      ? "approved"
+      : s === "REJECTED"
+        ? "rejected"
+        : s === "CANCELLED" || s === "CANCELED"
+          ? "cancelled"
+          : s === "EXPIRED"
+            ? "expired"
+            : s
+              ? "pending"
+              : "unknown";
+  d.status_detail = str(p.status_detail);
+  d.operation_at = isoOrNull(p.created_date);
+  d.approved_at = d.status === "approved" ? isoOrNull(p.approved_date) : null;
+  d.gross = num(p.amount);
+  d.currency = str(p.currency)?.toUpperCase() ?? null;
+  const balCur = str(p.balance_currency)?.toUpperCase() ?? null;
+  if (balCur && balCur === d.currency) {
+    const fee = num(p.balance_fee);
+    if (fee && fee > 0) d.fees.push({ label: "Comisión de dLocal Go", amount: round2(fee), kind: "fee" });
+    const bal = num(p.balance_amount);
+    if (bal != null && bal > 0) d.net = round2(bal);
+  }
+  d.payment_type = str(p.payment_method_type)?.toLowerCase() ?? null;
+  d.payment_method = "dlocalgo";
+  const card = obj(p.card);
+  if (card) d.card = onlyBrandAndLast4(card.issuer, card.last_four);
+  if (d.operation_at) d.timeline.push({ at: d.operation_at, label: "Pago creado" });
+  if (d.approved_at) d.timeline.push({ at: d.approved_at, label: "Aprobado" });
+  return finish(d, { estimateNet: false });
+}
+
+// Directo: get_order_status / get_by_notification → { status (Success |
+// Cancel | Pending), merchantOrderId, installments, installmentAmount, amount
+// (capital del crédito), creditNumber } (sin importar mayúsculas, igual que
+// _shared/directo.ts). Es un crédito al consumo: sin tarjeta ni comisión.
+function pickCi(o: Obj, name: string): unknown {
+  const want = name.toLowerCase();
+  for (const [k, v] of Object.entries(o)) if (k.toLowerCase() === want) return v;
+  return undefined;
+}
+
+export function normalizeDirectoOrder(raw: unknown): ProcessorPaymentData {
+  const d = empty("directo");
+  const o = obj(raw);
+  if (!o) return d;
+  const s = (str(pickCi(o, "status")) ?? "").toLowerCase();
+  d.order_id = str(pickCi(o, "merchantOrderId"));
+  d.external_id = str(pickCi(o, "creditNumber")) ?? d.order_id;
+  d.status = s === "success" ? "approved" : s === "cancel" ? "cancelled" : s ? "pending" : "unknown";
+  d.status_detail = str(pickCi(o, "status"));
+  d.gross = num(pickCi(o, "amount"));
+  d.installments = num(pickCi(o, "installments"));
+  d.installment_amount = num(pickCi(o, "installmentAmount"));
+  d.payment_type = "credit";
+  d.payment_method = "directo";
+  return finish(d, { estimateNet: false });
+}
+
+// Claves del crudo que no se guardan en la foto (PAY-11): número de tarjeta
+// (aun enmascarado), BIN, titular, pagador y datos de la cuenta de origen.
+const RAW_DROP_KEYS = new Set(
+  [
+    "pan",
+    "card_number",
+    "bin",
+    "first_six_digits",
+    "holder_name",
+    "cardholder",
+    "cardholdername",
+    "customer_name",
+    "payer",
+    "payer_name",
+    "first_name",
+    "last_name",
+    "email",
+    "document",
+    "document_type",
+    "identification",
+    "dni",
+    "cuit",
+    "sender",
+    "sendercuit",
+    "sendertitular",
+    "sender_address",
+    "recipient",
+    "recipientcuit",
+    "recipienttitular",
+    "address",
+    "cvu",
+  ].map((k) => k.toLowerCase()),
+);
+
+/** Copia del crudo sin datos de tarjeta ni del titular (para la foto). */
+export function scrubProcessorRaw(raw: unknown, depth = 0, inCustomer = false): unknown {
+  if (depth > 12) return null;
+  if (Array.isArray(raw)) return raw.map((v) => scrubProcessorRaw(v, depth + 1));
+  if (!isObj(raw)) return raw;
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.toLowerCase();
+    if (RAW_DROP_KEYS.has(key)) continue;
+    // Ualá Bis: customer { name, card }: el nombre es el del titular.
+    if (inCustomer && key === "name") continue;
+    out[k] = scrubProcessorRaw(v, depth + 1, key === "customer");
+  }
+  return out;
+}
+
 /** Normalizador por proveedor (provider_key de mp_payment_intents). */
 export function normalizeProcessorPayment(providerKey: string, raw: unknown, now: Date = new Date()): ProcessorPaymentData {
   switch (providerKey) {
@@ -618,6 +1033,22 @@ export function normalizeProcessorPayment(providerKey: string, raw: unknown, now
       return { ...normalizeCloverPayment(raw), provider: providerKey };
     case "getnet":
       return normalizeGetnetOrder(raw);
+    case "mobbex":
+      return normalizeMobbexOperation(raw);
+    case "modo":
+      return normalizeModoIntention(raw);
+    case "pagos360":
+      return normalizePagos360Request(raw);
+    case "ualabis":
+      return normalizeUalaOrder(raw);
+    case "viumi":
+      return normalizeViumiOrder(raw);
+    case "talo":
+      return normalizeTaloPayment(raw);
+    case "dlocalgo":
+      return normalizeDlocalPayment(raw);
+    case "directo":
+      return normalizeDirectoOrder(raw);
     default:
       return empty(providerKey);
   }

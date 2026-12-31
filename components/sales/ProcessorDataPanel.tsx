@@ -119,7 +119,7 @@ export function ProcessorDataPanel({
           </p>
         )}
         {notice && <p className="mb-2 text-xs text-warning">{notice}</p>}
-        {data && <ProcessorData data={data} canSeeFees={canSeeFees} />}
+        {data && <ProcessorData data={data} canSeeFees={canSeeFees} providerLabel={providerLabel} />}
       </div>
     </div>
   );
@@ -134,7 +134,15 @@ function Row({ label, value, strong, mono }: { label: string; value: React.React
   );
 }
 
-function ProcessorData({ data, canSeeFees }: { data: ProcessorPaymentData; canSeeFees: boolean }) {
+function ProcessorData({
+  data,
+  canSeeFees,
+  providerLabel,
+}: {
+  data: ProcessorPaymentData;
+  canSeeFees: boolean;
+  providerLabel: string | null;
+}) {
   const approved = data.status === "approved" || data.status === "authorized";
   const tone = approved ? "success" : ["rejected", "cancelled", "voided", "annulled", "charged_back"].includes(data.status) ? "danger" : "warning";
   return (
@@ -158,6 +166,12 @@ function ProcessorData({ data, canSeeFees }: { data: ProcessorPaymentData; canSe
             ))}
             {data.refunded > 0 && <Row label="Devuelto" value={`- ${formatCurrency(data.refunded)}`} />}
             {data.net != null && <Row label="Neto que recibís" value={formatCurrency(data.net)} strong />}
+            {data.net == null && data.fees.length === 0 && data.gross != null && (
+              // PAY-11: lo que el procesador no informa queda sin dato (nunca se estima).
+              <p className="py-1 text-xs text-muted-foreground">
+                {providerLabel ?? "El procesador"} no informa la comisión ni el neto de este cobro.
+              </p>
+            )}
           </>
         ) : (
           <p className="py-1 text-xs text-muted-foreground">Comisiones visibles para el dueño o el encargado.</p>

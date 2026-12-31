@@ -176,6 +176,36 @@ const Z_MOVES = `select payment_method, sum(amount)
  where cash_shift_id = ${lit(SHIFT_YESTERDAY)} and tenant_id = (select current_tenant_id())
  group by payment_method`;
 
+
+// OPS-65 EXPERIMENTO (temporal): variantes de product_search.
+function psExp(words, variant, limit = 50) {
+  const pst = "public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags)";
+  const filter = words.map((w) => ` and (${pst} like ${lit(likePattern(w))})`).join("");
+  const base = `select p.* from public.products p
+ where p.tenant_id = ${lit(TENANT)}
+   and p.deleted_at is null
+   and p.usage <> 'purchase'${filter}`;
+  if (variant === "cte") return `with cand as materialized (
+${base}
+)
+select c.* from cand c
+ order by c.name, c.id
+ limit ${limit}`;
+  return `${base}
+ order by p.name, p.id
+ limit ${limit}`;
+}
+const PRE_COST = (n) => `alter function public.product_search_text(text, text, text, text, text[]) cost ${n};\n`;
+export const EXP = [["coca"], ["arroz"], ["perf"], ["zzzz"], ["co", "coca"], ["gaseosa", "coca"], ["1999"]].flatMap((ws) => {
+  const slug = ws.join("_");
+  return [
+    { id: `x_${slug}_old`, title: `x ${ws.join(" ")} old`, as: "cashier", sql: psExp(ws, "old") },
+    { id: `x_${slug}_cte`, title: `x ${ws.join(" ")} cte`, as: "cashier", sql: psExp(ws, "cte") },
+    { id: `x_${slug}_cost1k`, title: `x ${ws.join(" ")} cost1k`, as: "cashier", pre: PRE_COST(1000), sql: psExp(ws, "old") },
+    { id: `x_${slug}_cost10k`, title: `x ${ws.join(" ")} cost10k`, as: "cashier", pre: PRE_COST(10000), sql: psExp(ws, "old") },
+  ];
+});
+
 /**
  * Casos: id (nombre del archivo), título, quién corre (cajero/dueño) y SQL.
  * "definer": como postgres (dueño de las funciones SECURITY DEFINER, sin RLS),
@@ -203,6 +233,7 @@ export const CASES = [
   { id: "sales_today_owner", title: "Ventas del día · dueño", as: "owner", sql: SALES_TODAY },
   { id: "z_sales", title: "Z · totales de ventas del turno", as: "cashier", sql: Z_SALES },
   { id: "z_cash_movements", title: "Z · movimientos por medio", as: "cashier", sql: Z_MOVES },
+  ...EXP,
 ];
 
 /** SQL que corre un caso: rol authenticated + claims (o definer), explain, rollback. */
@@ -215,7 +246,7 @@ export function explainSql(c) {
 select set_config('request.jwt.claims', ${lit(claimsFor(user))}, true) \\g /dev/null
 `;
   return `begin;
-${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
+${c.pre ?? ""}${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
 ${c.sql};
 rollback;
 `;

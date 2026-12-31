@@ -8,6 +8,7 @@
 // =============================================================================
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { loadProviderSecret } from "./paymentSecrets.ts";
+import { canReceiveApproval, intentUpdateFrom } from "./intentTransitions.ts";
 import { type Pagos360PaymentRequest, decidePagos360, pagos360Base } from "./pagos360.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -53,8 +54,9 @@ export type Pagos360Sync =
   | { ok: false; error: string; detail?: string };
 
 /**
- * Re-consulta la solicitud de pago y sincroniza el intent. Un intent que ya no
- * está pending se devuelve tal cual (idempotente).
+ * Re-consulta la solicitud de pago y sincroniza el intent. Un intent resuelto
+ * se devuelve tal cual (idempotente). PAY-26: uno vencido por el barrido se
+ * re-consulta igual, pero sólo una aprobación tardía lo cambia.
  */
 export async function syncPagos360Intent(
   admin: Admin,
@@ -70,10 +72,10 @@ export async function syncPagos360Intent(
     .eq("provider_key", "pagos360")
     .maybeSingle();
   if (!row) return { ok: false, error: "intent_not_found" };
-  if (row.status !== "pending") {
-    return { ok: true, status: row.status, mp_payment_id: row.mp_payment_id };
-  }
-  if (!row.preference_id) return { ok: true, status: "pending", mp_payment_id: null };
+  const local = { ok: true as const, status: String(row.status), mp_payment_id: row.mp_payment_id };
+  if (!canReceiveApproval(row.status)) return local;
+  const late = row.status === "expired";
+  if (!row.preference_id) return late ? local : { ok: true, status: "pending", mp_payment_id: null };
 
   const r = await fetch(`${conn.base}/payment-request/${row.preference_id}`, { headers: conn.headers });
   if (!r.ok) return { ok: false, error: "pagos360_error", detail: (await r.text()).slice(0, 300) };
@@ -94,9 +96,10 @@ export async function syncPagos360Intent(
       .from("mp_payment_intents")
       .update({ status: "approved", mp_payment_id: String(row.preference_id) })
       .eq("id", row.id)
-      .eq("status", "pending");
+      .in("status", intentUpdateFrom("pagos360", "approved", "status"));
     return { ok: true, status: "approved", mp_payment_id: String(row.preference_id) };
   }
+  if (late) return { ...local, state };
   if (d.status === "rejected" || d.status === "cancelled") {
     await admin.from("mp_payment_intents").update({ status: d.status }).eq("id", row.id).eq("status", "pending");
     return { ok: true, status: d.status, mp_payment_id: null };

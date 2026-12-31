@@ -62,6 +62,7 @@ import {
 import { getnetPanRelayEnabled, loadGetnetSlot } from "../_shared/getnet_server.ts";
 import { intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { businessDisplayName, fetchTradeName } from "../_shared/businessName.ts";
+import { LATE_APPROVAL_FROM } from "../_shared/intentTransitions.ts"; // PAY-26
 import {
   CARD_ATTEMPT_LIMITS,
   COUNTED_OUTCOMES,
@@ -219,11 +220,12 @@ Deno.serve(async (req: Request) => {
       const d = decideApiPaymentInfo(await r.json().catch(() => null), Number(row.amount));
       if (d.status === "approved") {
         const paid = (d.amountCents ?? toCents(Number(row.amount))) / 100;
+        // PAY-26: si el barrido lo venció en el medio, el pago igual entró.
         await admin
           .from("mp_payment_intents")
           .update({ status: "approved", amount: paid })
           .eq("id", row.id)
-          .eq("status", "pending");
+          .in("status", [...LATE_APPROVAL_FROM]);
         return json({ ok: true, status: "approved", amount: paid });
       }
       if (d.status === "pending") return json({ error: "payment_in_review" }, 409);
@@ -368,7 +370,7 @@ Deno.serve(async (req: Request) => {
       .from("mp_payment_intents")
       .update({ status: "approved", amount: finalAmount, mp_payment_id: outcome.paymentId ?? paymentId })
       .eq("id", row.id)
-      .eq("status", "pending");
+      .in("status", [...LATE_APPROVAL_FROM]); // PAY-26: también desde expired
     await admin.from("audit_logs").insert({
       tenant_id: row.tenant_id,
       actor_user_id: null,

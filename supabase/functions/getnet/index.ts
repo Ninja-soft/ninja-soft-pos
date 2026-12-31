@@ -63,6 +63,7 @@ import {
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } from "../_shared/paymentSecrets.ts";
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
+import { canReceiveApproval, intentUpdateFrom, LATE_APPROVAL_FROM } from "../_shared/intentTransitions.ts"; // PAY-26
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -373,18 +374,22 @@ Deno.serve(async (req: Request) => {
     if (!row) return json({ error: "intent_not_found" }, 404);
     const own = isOwnCheckoutIntent(row.init_point);
 
-    if (row.status !== "pending") {
-      // amount: el checkout propio puede sumar recargo de cuotas; el POS
-      // registra la venta por el TOTAL final.
-      return json({ status: row.status, mp_payment_id: row.mp_payment_id, amount: Number(row.amount) });
-    }
+    // amount: el checkout propio puede sumar recargo de cuotas; el POS
+    // registra la venta por el TOTAL final.
+    const local = () => json({ status: row.status, mp_payment_id: row.mp_payment_id, amount: Number(row.amount) });
+    // PAY-26: un intent vencido por el barrido se re-consulta igual; sólo una
+    // aprobación tardía lo cambia (el resto devuelve el estado local).
+    if (!canReceiveApproval(row.status)) return local();
+    const late = row.status === "expired";
+    const stillPending = (extra: Record<string, unknown> = {}) =>
+      late ? local() : json({ status: "pending", mp_payment_id: null, ...extra });
 
     const scope = await intentSecretScope(admin, row.id);
 
     // Checkout propio: sólo hay algo que verificar si getnet_checkout guardó
     // el payment_id de un intento en curso.
     if (own) {
-      if (!isApiPaymentId(row.mp_payment_id)) return json({ status: "pending", mp_payment_id: null });
+      if (!isApiPaymentId(row.mp_payment_id)) return stillPending();
       const apiRow = await loadGetnetSlot(admin, tenantId, "checkout_api", { scopeStoreId: scope });
       const creds = apiCredsOf(apiRow?.secrets);
       if (!creds) return json({ error: "checkout_api_not_connected" }, 400);
@@ -397,23 +402,23 @@ Deno.serve(async (req: Request) => {
           headers: apiHeaders(auth.token, { sellerId: creds.sellerId ?? auth.claims.sellerId }),
         });
       } catch {
-        return json({ status: "pending", mp_payment_id: null });
+        return stillPending();
       }
-      if (r.status === 404) return json({ status: "pending", mp_payment_id: null });
+      if (r.status === 404) return stillPending();
       if (!r.ok) {
         const a = makeAttempt("status", infoUrl, r.status, await r.text().catch(() => ""), [creds.clientId, creds.clientSecret]);
         console.error(JSON.stringify({ fn: "getnet.status", own: true, ...a }));
         return json({ error: "getnet_error", detail: a.message ?? `HTTP ${a.http_status}` }, 502);
       }
       const d = decideApiPaymentInfo(await r.json().catch(() => null), Number(row.amount));
-      if (d.status === "pending") return json({ status: "pending", mp_payment_id: null, state: d.state });
+      if (d.status === "pending") return stillPending({ state: d.state });
       if (d.status === "approved") {
         const paid = (d.amountCents ?? Math.round(Number(row.amount) * 100)) / 100;
         const { data: changed } = await admin
           .from("mp_payment_intents")
           .update({ status: "approved", amount: paid })
           .eq("id", row.id)
-          .eq("status", "pending")
+          .in("status", [...LATE_APPROVAL_FROM])
           .select("id");
         if (changed && changed.length > 0) {
           await admin.from("audit_logs").insert({
@@ -422,11 +427,12 @@ Deno.serve(async (req: Request) => {
             entity_type: "mp_payment_intents",
             entity_id: row.id,
             action: "getnet_payment_approved",
-            after_data: { payment_id: row.mp_payment_id, state: d.state, amount: paid, base: Number(row.amount), via: "status", channel: "checkout_api" },
+            after_data: { payment_id: row.mp_payment_id, state: d.state, amount: paid, base: Number(row.amount), via: "status", channel: "checkout_api", previous_status: row.status },
           });
         }
         return json({ status: "approved", mp_payment_id: row.mp_payment_id, amount: paid });
       }
+      if (late) return local();
       if (d.reason === "amount_mismatch") {
         // Getnet confirmó menos que la base: no se acredita.
         await admin.from("mp_payment_intents").update({ status: "rejected" }).eq("id", row.id).eq("status", "pending");
@@ -440,10 +446,10 @@ Deno.serve(async (req: Request) => {
         .eq("id", row.id)
         .eq("status", "pending")
         .eq("mp_payment_id", row.mp_payment_id);
-      return json({ status: "pending", mp_payment_id: null, state: d.state });
+      return stillPending({ state: d.state });
     }
 
-    if (!row.preference_id) return json({ status: "pending", mp_payment_id: null });
+    if (!row.preference_id) return stillPending();
     const secretRow = await loadGetnetSlot(admin, tenantId, "web_checkout", { scopeStoreId: scope });
     if (!secretRow) return json({ error: "not_connected" }, 400);
 
@@ -451,7 +457,7 @@ Deno.serve(async (req: Request) => {
     if (!auth.ok) return json({ error: "getnet_no_token", detail: auth.detail }, 502);
     const res = await fetchGetnetOrderFor(auth.profile, auth.token, String(row.preference_id));
     if (!res.ok) {
-      if (res.httpStatus === 404) return json({ status: "pending", mp_payment_id: null });
+      if (res.httpStatus === 404) return stillPending();
       console.error(JSON.stringify({
         fn: "getnet.status",
         step: "status",
@@ -463,13 +469,12 @@ Deno.serve(async (req: Request) => {
     }
 
     const d = decideFor(auth.profile, res.order, Number(row.amount));
-    if (d.status === "pending") {
-      return json({ status: "pending", mp_payment_id: null, state: d.state });
-    }
+    if (d.status === "pending") return stillPending({ state: d.state });
 
     const orderId = String(row.preference_id);
-    // Update condicional (sólo desde pending): si el webhook ya resolvió el
-    // intent en paralelo, no se pisa ni se duplica la auditoría.
+    // Update condicional (desde pending; approved también desde expired,
+    // PAY-26): si el webhook ya resolvió el intent en paralelo, no se pisa ni
+    // se duplica la auditoría.
     const { data: changed } = await admin
       .from("mp_payment_intents")
       .update({
@@ -477,7 +482,7 @@ Deno.serve(async (req: Request) => {
         mp_payment_id: d.status === "approved" ? (d.paymentId ?? orderId) : null,
       })
       .eq("id", row.id)
-      .eq("status", "pending")
+      .in("status", intentUpdateFrom("getnet", d.status, "status"))
       .select("id");
     if (changed && changed.length > 0) {
       await admin.from("audit_logs").insert({
@@ -494,6 +499,7 @@ Deno.serve(async (req: Request) => {
           amount: Number(row.amount),
           api_profile: auth.profile.key,
           via: "status",
+          previous_status: row.status,
         },
       });
     }

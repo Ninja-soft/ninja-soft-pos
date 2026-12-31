@@ -279,10 +279,12 @@ Deno.serve(async (req: Request) => {
   const row = rowRaw as PointRow | null;
   if (!row) return json({ error: "intent_not_found" }, 404);
 
-  // Ya resuelto: estado local (idempotente).
-  if (row.status !== "pending") {
-    return json({ status: row.status, mp_payment_id: row.mp_payment_id, card_type: null });
-  }
+  // Ya resuelto: estado local (idempotente). PAY-26: un intent vencido por el
+  // barrido se re-consulta en el poll (sólo `status`, nunca `cancel`): si el
+  // lector igual cobró, la aprobación tardía queda registrada.
+  const local = () => json({ status: row.status, mp_payment_id: row.mp_payment_id, card_type: null });
+  const late = row.status === "expired" && action === "status";
+  if (row.status !== "pending" && !late) return local();
 
   const cred = await tenantMpCredential(admin, tenantId, row.mp_env ?? "prod", {
     scopeStoreId: await intentSecretScope(admin, row.id),
@@ -326,6 +328,7 @@ Deno.serve(async (req: Request) => {
       userId: user.id,
       source: "poll",
     });
+    if (late && res.status !== "approved") return local();
     const status = res.reason === "reference_mismatch" ? "pending" : res.status;
     return json({
       status,
@@ -373,6 +376,7 @@ Deno.serve(async (req: Request) => {
           card_type: cardTypeOf(pay.payment_type_id ?? pay.payment_method?.type),
         });
       }
+      if (late) return local();
       await admin
         .from("mp_payment_intents")
         .update({ status: "rejected", mp_payment_id: paymentId })
@@ -381,6 +385,7 @@ Deno.serve(async (req: Request) => {
       return json({ status: "rejected", mp_payment_id: paymentId, card_type: null });
     }
 
+    if (late) return local();
     if (st === "cancelled") {
       await admin
         .from("mp_payment_intents")

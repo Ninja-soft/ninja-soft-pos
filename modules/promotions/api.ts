@@ -248,10 +248,25 @@ export interface PromotionPerfRow {
   count: number;
   total_discount: number;
   total_sold: number;
+  // PRD-03 (ADR-284): margen. null sin el permiso reports.costs.
+  gifts_value?: number;
+  cost?: number | null;
+  margin?: number | null;
+  margin_pct?: number | null;
+  cost_coverage?: number | null;
+  approx?: boolean | null;
 }
 export interface PromotionPerfReport {
   rows: PromotionPerfRow[];
   count: number;
   total_discount: number;
   total_sold: number;
+  // PRD-03 (ADR-284)
+  costs_visible?: boolean;
+  gifts_value?: number;
+  total_cost?: number | null;
+  total_margin?: number | null;
+  margin_pct?: number | null;
+  cost_coverage?: number | null;
+  approx?: boolean | null;
 }

@@ -2,6 +2,8 @@
 // =============================================================================
 // PAY-01 · payment_intents_expire_sweep(): vence los intents 'pending' viejos
 // sin cobro en espera vivo. Migración 20270119100200_intents_expire_sweep.
+// PAY-26 · 20270210100000_pay26_expire_sweep_providers suma Talo, Getnet y el
+// resto de los proveedores cuyas Edges ya acreditan una aprobación tardía.
 //
 // Corre contra un Supabase LOCAL con las migraciones aplicadas (mismas
 // variables que tests/integration/rls.test.ts). Sin ellas la suite se salta.
@@ -84,9 +86,12 @@ describe.skipIf(!enabled)("PAY-01 · vencimiento de intents pendientes", () => {
     await intent("withCharge", "pending", 100);
     await intent("cupon3d", "pending", 80, "mp_cupon");
     await intent("cupon5d", "pending", 120, "mp_cupon");
-    // Proveedores cuyo webhook sólo acredita sobre 'pending': no se vencen.
+    // PAY-26: sus Edges aceptan 'expired' al aprobar, así que ahora se vencen.
     await intent("talo", "pending", 200, "talo");
+    await intent("talo3d", "pending", 80, "talo"); // Talo: ventana de 4 días
     await intent("getnet", "pending", 200, "getnet");
+    await intent("point", "pending", 100, "mercadopago_point");
+    await intent("nave", "pending", 100, "nave");
 
     const { error: pcErr } = await ctx.admin.from("pending_charges").insert({
       tenant_id: ctx.tenant,
@@ -139,8 +144,11 @@ describe.skipIf(!enabled)("PAY-01 · vencimiento de intents pendientes", () => {
     // Cupón de efectivo: ventana de 4 días.
     expect(byId.get(ctx.ids.cupon3d!)).toBe("pending");
     expect(byId.get(ctx.ids.cupon5d!)).toBe("expired");
-    expect(byId.get(ctx.ids.talo!)).toBe("pending");
-    expect(byId.get(ctx.ids.getnet!)).toBe("pending");
+    expect(byId.get(ctx.ids.talo!)).toBe("expired");
+    expect(byId.get(ctx.ids.talo3d!)).toBe("pending");
+    expect(byId.get(ctx.ids.getnet!)).toBe("expired");
+    expect(byId.get(ctx.ids.point!)).toBe("expired");
+    expect(byId.get(ctx.ids.nave!)).toBe("expired");
 
     const { data: pc } = await ctx.admin.from("pending_charges").select("status").eq("intent_id", ctx.ids.withCharge!).single();
     expect((pc as { status: string }).status).toBe("waiting");
@@ -157,6 +165,26 @@ describe.skipIf(!enabled)("PAY-01 · vencimiento de intents pendientes", () => {
     const after = (data as { after_data: { by_provider: Record<string, number> } }).after_data;
     expect(after.by_provider.mercadopago).toBeGreaterThanOrEqual(1);
     expect(after.by_provider.mp_cupon).toBeGreaterThanOrEqual(1);
+  });
+
+  it("PAY-26: un vencido de Getnet pasa a approved con la from-list de la Edge (una sola vez)", async () => {
+    const from = ["pending", "expired", "rejected"]; // intentUpdateFrom("getnet", "approved", "webhook")
+    const first = await ctx.admin
+      .from("mp_payment_intents")
+      .update({ status: "approved" })
+      .eq("id", ctx.ids.getnet!)
+      .in("status", from)
+      .select("id");
+    expect(first.error).toBeNull();
+    expect(first.data).toHaveLength(1);
+    // Reintento del webhook: el update condicional ya no aplica.
+    const again = await ctx.admin
+      .from("mp_payment_intents")
+      .update({ status: "approved" })
+      .eq("id", ctx.ids.getnet!)
+      .in("status", from)
+      .select("id");
+    expect(again.data).toHaveLength(0);
   });
 
   it("un vencido se puede pasar a approved (mismo filtro neq approved que usan mp_webhook y la Orders API)", async () => {

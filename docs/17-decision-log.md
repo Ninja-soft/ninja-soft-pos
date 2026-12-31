@@ -10179,6 +10179,53 @@ Recrear los índices con su definición original (está en la migración que los
 
 ---
 
+## ADR-282: Las Edges de cobro aceptan `expired` como origen de una aprobación verificada y el barrido de intents suma esos proveedores (PAY-26)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210100000_pay26_expire_sweep_providers.sql` · **Edge:** sí (ver Deploy) · **Base:** PAY-01 (`20270119100200_intents_expire_sweep.sql`), ADR-188, ADR-225
+
+### Contexto
+
+PAY-01 creó `payment_intents_expire_sweep()`, que pasa a `expired` los intents `pending` de más de 72 h (cupón: 4 días) sin llamar al proveedor. Dejó afuera a Talo, Ualá Bis, Viumi, Directo, GO Cuotas, Getnet, Pagos360, Nave / Nave Point y Mercado Pago Point, porque sus Edges sólo acreditaban sobre `pending`. En los `*_server.ts` el update era `.in("status", ["pending", ...])`, en Getnet `.eq("status", "pending")` y `["pending", "rejected"]` en el webhook. En Pagos360, Nave (`syncIntent`) y el poll de `mp_point` había un early-return si el intent no estaba `pending`. Vencerlos habría perdido el pago tardío. Esos intents seguían `pending` para siempre.
+
+### Decisión
+
+1. **Regla compartida pura** en `supabase/functions/_shared/intentTransitions.ts`:
+   - `intentUpdateFrom(provider, next, via)` devuelve `["pending", "expired"]` para `approved`, más los terminales que ya pisaba el webhook de cada proveedor (`rejected` / `cancelled` en Talo, Ualá Bis, Viumi, Directo y GO Cuotas; `rejected` en Getnet).
+   - Cualquier otra decisión sigue saliendo sólo de `pending`: un vencido nunca pasa a `rejected` ni a `cancelled`.
+   - `canReceiveApproval(status)` (pending o expired) reemplaza a los early-returns.
+2. **Por Edge:**
+   - Los cinco `*_server.ts` y `getnet_webhook` arman su from-list con `intentUpdateFrom`.
+   - `getnet` (poll) re-consulta un vencido. Sólo una aprobación lo cambia; para el resto devuelve el estado local, sin escribir.
+   - `getnet_checkout` acredita desde `pending` / `expired` el cobro que ya estaba en curso. **Cobrar** con tarjeta sigue exigiendo `pending`: no se cobra un link vencido.
+   - Pagos360 (`syncPagos360Intent`) y Nave (`syncIntent`) re-consultan un vencido. En Nave, `applyPaymentEvaluation` ya acreditaba sobre cualquier estado no `approved`; la baja de la payment_request ya no cancela un vencido.
+   - `mp_point` re-consulta un vencido sólo en `status`, nunca en `cancel`. Por Orders API `_mp_intent_transition` ya aprobaba con `only_pending = false`; en legacy el update ya era `neq approved`.
+3. **Barrido:** una migración nueva recrea `payment_intents_expire_sweep()` con el **mismo cuerpo** de PAY-01. Suma `talo`, `ualabis`, `viumi`, `directo`, `gocuotas`, `getnet`, `pagos360`, `nave`, `nave_point` y `mercadopago_point`. Talo es una transferencia a CVU y usa la ventana de 4 días del cupón, como pedía PAY-01. Mismos `SECURITY DEFINER`, `search_path = public, pg_temp`, `revoke` a public / anon / authenticated y `grant` a service_role. El cron `payment-intents-expire` llama por nombre y no se toca.
+4. **Idempotencia y venta:** se hace lo mismo que PAY-01 con MP.
+   - El update sigue siendo condicional (`.in("status", from)`) y la auditoría sólo se escribe si cambió una fila. Un reintento del webhook o un poll en paralelo no repiten la transición.
+   - La aprobación tardía **no** crea la venta sola. El barrido no vence intents con cobro en espera vivo, venta pausada sin usar o link de percepción vigente. Si igual hay uno vencido / cancelado, el trigger `pending_charges_on_intent_status` lo marca `paid` con `needs_review` y `paused_sales_on_intent` marca `needs_review`.
+   - El pago queda `approved` sin `sale_id` y la conciliación de Cobros QR lo muestra como "aprobado sin venta". Por eso no hay doble venta ni doble pago.
+
+### Alternativas descartadas
+
+- **Seguir sin vencer esos proveedores**: los intents abandonados quedan `pending` para siempre y ensucian Cobros QR (el problema que resolvió PAY-01).
+- **Cancelar del lado del proveedor al vencer**: la decisión de PAY-01 fue no llamar al proveedor. Además, algunos (Talo, transferencia) no se pueden cancelar.
+- **Dejar que un vencido pase a rejected / cancelled**: no aporta nada, porque el pago no entró, y perdería la marca de "vencido por el barrido".
+
+### Riesgos
+
+- Un intent de Mercado Pago Point que quedó en el lector más de 72 h se vence. Si el lector lo cobra después, se acredita en el próximo `status` (poll o conciliación), no por webhook (como antes).
+- Pagos360 y los polls sólo detectan la aprobación tardía si alguien re-consulta el intent. Talo, Ualá Bis, Viumi, Directo, GO Cuotas, Getnet y Nave también la reciben por webhook.
+
+### Deploy
+
+Redeploy de las Edges: `talo`, `talo_webhook`, `ualabis`, `ualabis_webhook`, `viumi`, `viumi_webhook`, `directo`, `directo_webhook`, `gocuotas`, `gocuotas_webhook`, `getnet`, `getnet_webhook`, `getnet_checkout`, `pagos360`, `nave`, `nave_point`, `nave_webhook`, `mp_point` y `pending_charges_sync` (importa los `*_server.ts`). **Orden:** primero las Edges y después la migración. Si la migración va antes, un pago tardío sobre un intent recién vencido no se acreditaría hasta el redeploy.
+
+### Verificación
+
+`tests/unit/intentTransitions.test.ts` cubre la from-list de cada proveedor, que cada Edge use la regla y la migración (lista, ventanas, exclusiones, SECURITY DEFINER, grants). Además, `tests/unit/getnetWebhook.test.ts` y `tests/unit/naveWebhook.test.ts` (vencido + aprobación → approved una sola vez; vencido + rechazo / baja → sigue expired) y `tests/integration/rls-intents-expire.test.ts` (los proveedores nuevos se vencen, Talo a los 4 días, un vencido de Getnet aprueba una sola vez). También `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+---
+
 ## ADR-283: Monitor fiscal con numeración por serie, métricas de 24 h (`arca_monitor_stats`) y reproceso en lote (FIS-010)
 
 **Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210110000_fis010_arca_monitor_stats.sql` · **Edge:** sí (`arca_wsfe`, acción `chequear_serie`) · **Base:** ADR-072, ADR-243 (FIS-009)
@@ -10213,3 +10260,34 @@ Recrear los índices con su definición original (está en la migración que los
 ### Rollback
 
 `drop function public.arca_monitor_stats(uuid, integer);` (y su entrada de `grants.expected.json`); redeploy de `arca_wsfe` sin la acción `chequear_serie`. El monitor deja de mostrar métricas y el chequeo manual; nada más depende de esto.
+
+---
+
+## ADR-284: Margen por promoción en `promotion_performance` (PRD-03 · H56)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210120000_prd03_margen_promocion.sql` · **Edge:** no · **Base:** ADR-074 (motor de promociones), ADR-088 (reparto por línea), ADR-174 (costo en la venta)
+
+### Contexto
+
+El reporte de rendimiento de promociones (`promotion_performance`, última versión en `20261102100200_promociones_motor.sql`) daba uso, descuento y facturación, sin margen. Con `sale_items.unit_cost` (ADR-174) y `sale_items.promo_discount` (ADR-088) ya se puede saber cuánto dejó cada promo. Los regalos (`sale_promotions.kind = 'gift'`) sí figuraban en las filas, aunque el modal decía que no.
+
+### Decisión
+
+1. Se recrea `promotion_performance` con la misma firma (grants iguales: `authenticated`, sin `anon`; SECURITY DEFINER con `search_path = public, pg_temp`). Pasa a plpgsql para validar antes de leer.
+2. **Gating server-side:** exige `tenant_has_feature_for(tenant, 'promociones')` (OPTIONAL); sin la feature, `feature_not_in_plan: promociones`. Antes no tenía ningún gate.
+3. **Costo sólo con `reports.costs`** (`has_capability`, como el resto de los reportes con costo). Sin el permiso `cost`, `margin`, `margin_pct`, `cost_coverage` y `approx` vuelven null y `costs_visible = false`; uso, descuento y facturación siguen igual.
+4. **Líneas alcanzadas:** las de la venta con `promo_discount > 0`. Si la venta no tiene ninguna (promo vieja de `sales.promo_id`), todas sus líneas. `sale_promotions.detail.lines` es un arreglo por índice de `p_items` y `sale_items` no guarda ese índice, así que con varias promos de descuento apiladas en una venta cada línea se reparte entre ellas según su parte del descuento de la venta (aproximación; exacto con una sola promo, el caso común).
+5. **Margen** = neto de las líneas con costo (`net_amount`, sin IVA y con su parte de los descuentos; si falta, `subtotal − promo_discount`) − Σ cantidad × `unit_cost`. Las líneas sin costo no entran (no inflan el margen) y bajan `cost_coverage` (% de líneas con costo). `margin_pct = margin / neto con costo`.
+6. **Regalos:** `gifts_value` (valor de lista de lo regalado) separado; el costo de lo regalado (renglón de ese producto en la venta) cuenta como costo y margen negativo de la promo de regalo.
+7. **Costo aproximado:** una línea con `cost_source = 'backfill'` marca `approx` y el modal avisa, igual que Reportes › Gestión (ADR-174).
+8. El cálculo tiene espejo puro en `lib/promotions/margin.ts` (`promoMargin`), que usa el test de integración para el valor esperado.
+
+### Riesgos
+
+- Las devoluciones no se descuentan (igual que antes en este reporte): una venta con promo devuelta sigue sumando su margen.
+- Con promos apiladas el reparto por línea es proporcional al descuento, no el reparto exacto del motor.
+- Un negocio que bajó de plan y conserva ventas con promo ya no ve el reporte (recibe `feature_not_in_plan`).
+
+### Rollback
+
+Recrear `promotion_performance` desde `20261102100200_promociones_motor.sql` (misma firma y grants) y volver `PromotionPerfModal` a las columnas anteriores (los campos nuevos son opcionales en `PromotionPerfReport`).

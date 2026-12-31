@@ -57,6 +57,13 @@ drop index concurrently if exists public.audit_logs_tenant_idx;
 drop index concurrently if exists public.cash_movements_tenant_id_idx;
 drop index concurrently if exists public.stock_movements_store_id_idx;
 
+-- OPS-62 (ADR-274, migración 20270209120000_ops62_catalog_search_prefijo):
+-- prefijo de catalog_search con 1 o 2 caracteres. catalog_items tiene ~1M
+-- filas y 1,3 GB de heap; dentro de la migración (sin CONCURRENTLY) el build
+-- bloquea las escrituras del sync de Tiendita. Correr esta línea antes.
+create index concurrently if not exists catalog_items_titulo_lower_prefix_idx
+  on public.catalog_items (lower(titulo) text_pattern_ops);
+
 -- Verificación: no debe devolver filas (índices inválidos que quedaron de un
 -- CONCURRENTLY cortado).
 select c.relname as invalid_index

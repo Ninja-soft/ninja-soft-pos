@@ -1147,3 +1147,68 @@ export function mpSettlementLine(raw: unknown, now: Date = new Date()): Settleme
     fee_detail: n.fees,
   };
 }
+
+// ── Línea de liquidación desde una orden de Ualá Bis (PAY-19) ────────────────
+//
+// GET /orders (listado, docs/44-uala-bis.md §2): sólo entran las órdenes que
+// movieron plata y ya están cerradas: APPROVED (pagada y desembolsada en la
+// cuenta Ualá) y REFUNDED (devuelta). PENDING, PROCESSED (desembolso
+// pendiente, sin comisiones informadas) y REJECTED no se importan; cuando una
+// PROCESSED pasa a APPROVED entra en la sincronización siguiente.
+// line_key = uuid de la orden: el upsert por (tenant, provider, line_key) hace
+// que repetir la sincronización no duplique. Comisión = commissions[].amount,
+// impuestos (IVA y retenciones) = taxes[].held_tax, neto = bruto − ambos. El
+// bruto se lee en pesos como normalizeUalaOrder (INFERIDO, docs/44 §4). Sin
+// titular ni pagador (ADR-285).
+export const UALA_SETTLEMENT_STATUSES = new Set(["APPROVED", "REFUNDED"]);
+
+export function ualaSettlementLine(raw: unknown): SettlementLineInput | null {
+  const o = obj(raw);
+  if (!o) return null;
+  const s = upper(o.status);
+  if (!UALA_SETTLEMENT_STATUSES.has(s)) return null;
+  const n = normalizeUalaOrder(o);
+  if (!n.external_id || n.gross == null || !n.operation_at) return null;
+  const gross = round2(n.gross);
+  const refunded = s === "REFUNDED" ? gross : 0;
+  const fee = s === "APPROVED" ? n.fee_total : 0;
+  const taxes = s === "APPROVED" ? n.taxes_total : 0;
+  const net = round2(gross - refunded - fee - taxes);
+  let releasedAt: string | null = null;
+  for (const c of arr(o.changelog).map(obj)) {
+    if (upper(c?.new_status) === "APPROVED") releasedAt = isoOrNull(c?.updated_date) ?? releasedAt;
+  }
+  return {
+    provider_key: "ualabis",
+    line_key: n.external_id,
+    external_id: n.external_id,
+    order_id: n.order_id,
+    external_reference: n.external_reference,
+    kind: "payment",
+    status: s === "REFUNDED" ? "refunded" : "approved",
+    operation_at: n.approved_at ?? n.operation_at,
+    release_date: s === "APPROVED" ? (releasedAt ?? isoOrNull(o.updated_date)) : null,
+    released: true,
+    gross,
+    fee,
+    taxes,
+    net,
+    refunded,
+    currency: "ARS",
+    payment_method: "ualabis",
+    payment_type: null,
+    card_brand: n.card?.brand ?? null,
+    last4: n.card?.last4 ?? null,
+    installments: n.installments,
+    lote: null,
+    cupon: null,
+    autorizacion: null,
+    comercio: null,
+    terminal: null,
+    pos_id: null,
+    store_ext_id: null,
+    description: null,
+    payer: null,
+    fee_detail: s === "APPROVED" ? n.fees : [],
+  };
+}

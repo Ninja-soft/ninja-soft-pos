@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Conciliación automática de las liquidaciones de Ualá Bis (PAY-19 · ADR-295).** Ualá Bis pasa a "Automático" en Reportes › Conciliación, igual que Mercado Pago: **Actualizar ahora** trae las órdenes del período con `GET /orders` de la API Cobros Online v2 (paginado por `last_search_key`, con la credencial de cada negocio o sucursal y el switch Sandbox del medio) y el cron diario `settlements-sync` hace lo mismo con los últimos 7 días para los negocios con Ualá Bis conectado, la feature `ualabis`, la conciliación y la automática prendida. Sólo entran las órdenes APPROVED (bruto, comisión, IVA y neto) y REFUNDED, una línea por orden (`line_key` = uuid): repetir la sincronización no duplica. Si Ualá rechaza la credencial (401/403) queda marcado en el estado de la sincronización y no se reintenta. Sin migración; redeploy de la Edge `settlements`.
+
 ---
 
 ## [0.2.17] - 2026-12-31

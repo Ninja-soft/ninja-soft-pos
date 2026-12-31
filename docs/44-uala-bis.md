@@ -67,7 +67,7 @@ Cuenta de Ualá con **Ualá Bis** activo (persona humana o jurídica, [/personas
 - **Cobros en espera / compartir link**: el link de Ualá entra en el circuito de ADR-048 como los demás proveedores (24 h máximo).
 - **Credenciales por negocio o por sucursal** (`payment_secrets`, ADR-057), cifradas en el servidor; nunca viajan al navegador ni a los logs. Al guardarlas, `set_payment_secret` pide un token en el ambiente elegido: si Ualá las rechaza, no se guardan. **Probar conexión** en el modal (action `probe`) prueba las tipeadas o las guardadas y avisa si son del otro ambiente.
 - **Ambiente de prueba real**: el switch Sandbox del medio usa `stage` (pagos simulados). No hicimos cobros reales: todo se testeó con fetch simulado.
-- **Conciliación**: los cobros entran en **Ventas › Cobros QR** (filtro Ualá Bis) y en el reporte de procesadores (por archivo). Un cobro aprobado sin venta queda marcado como siempre.
+- **Conciliación**: los cobros entran en **Ventas › Cobros QR** (filtro Ualá Bis) y en el reporte de procesadores. Desde PAY-19 (ADR-295) la liquidación es **automática**: la Edge `settlements` lista las órdenes con `GET /orders` (paginado por `last_search_key`, todos los días por cron y con **Actualizar ahora**) y guarda una línea por orden APPROVED (bruto, comisión, IVA y neto) o REFUNDED. Un cobro aprobado sin venta queda marcado como siempre.
 - **Devolución total** (action `refund`, dueño o encargado): sólo cobros aprobados sin venta vigente (si hubo venta, se anula primero). Tabla `ualabis_refunds` con una devolución viva por cobro; el resultado llega por el webhook de devolución y se confirma re-consultando la orden (`REFUNDED`).
 - **Registro manual** (`payments.method = 'ualabis'`, número de operación obligatorio): para el QR, el POS Mini / Pro y Tap en tu celu. Se ofrece siempre que el medio esté habilitado, con o sin API.
 - **Plan**: feature `ualabis` OPTIONAL desde Pro; gating real en la Edge (`tenant_has_feature_for`) y en el trigger de `payments` (`payment_method_plan_key('ualabis')`).
@@ -90,5 +90,4 @@ Cuenta de Ualá con **Ualá Bis** activo (persona humana o jurídica, [/personas
 
 - **Autenticación por link** (conectar sin copiar credenciales): pedir a Ualá el alta de NinjaSoft como integración comercial.
 - Datos del procesador (tarjeta, cuotas, comisión real) en el detalle del pago (`payment_provider_data`) a partir de `GET /orders/{uuid}`.
-- Liquidaciones por API (`GET /orders` con `commissions` y `taxes`) en el reporte de procesadores.
 - Si Ualá publica API para el QR, el POS o Tap, integrarlos como los Point de los otros proveedores.

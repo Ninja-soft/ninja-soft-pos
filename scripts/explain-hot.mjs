@@ -95,7 +95,7 @@ select p.offer_id, i.titulo, p.precio
   const like = title.prefix ? `${escaped.toLowerCase()}%` : `%${escaped}%`;
   return `with cand as (
   select o.id as offer_id, o.item_id, o.store_key, o.precio, o.precio_lista,
-         o.disponible, o.updated_at as o_upd
+         o.disponible, o.updated_at as o_upd, i.titulo
     from catalog_items i
     join catalog_offers o on o.item_id = i.id
    where (${title.column} ${title.op} ${lit(like)}
@@ -107,12 +107,15 @@ select p.offer_id, i.titulo, p.precio
   select distinct on (c.item_id) c.*
     from cand c
    order by c.item_id, c.disponible desc, c.o_upd desc, c.offer_id desc
+), top as (
+  select pk.* from picked pk
+   order by pk.disponible desc, pk.titulo, pk.offer_id
+   limit ${limit} offset 0
 )
 select p.offer_id, i.titulo, p.precio
-  from picked p
+  from top p
   join catalog_items i on i.id = p.item_id
- order by p.disponible desc, i.titulo, p.offer_id
- limit ${limit} offset 0`;
+ order by p.disponible desc, p.titulo, p.offer_id`;
 }
 
 /** Condición de título de catalog_search: prefijo con 1 o 2 caracteres, si no trigram. */

@@ -76,7 +76,27 @@ describe("OPS-62 · catalog_search por prefijo con 1 o 2 caracteres", () => {
           "  return query execute format(\n",
       ],
       ["       where (i.titulo ilike $2\n", "       where (%s\n"],
-      ["     limit $4 offset $5\n    $q$\n", "     limit $4 offset $5\n    $q$, v_title)\n"],
+      [
+        "             o.disponible, o.updated_at as o_upd\n        from catalog_items i\n",
+        "             o.disponible, o.updated_at as o_upd, i.titulo  -- OPS-62\n        from catalog_items i\n",
+      ],
+      [
+        "                c.disponible desc, c.o_upd desc, c.offer_id desc\n    )\n",
+        "                c.disponible desc, c.o_upd desc, c.offer_id desc\n" +
+          "    ), top as (\n" +
+          "      -- OPS-62: orden y página sobre los candidatos (el título ya viene en\n" +
+          "      -- cand); la ficha completa se lee sólo para las filas de la página.\n" +
+          "      select pk.* from picked pk\n" +
+          "       order by pk.disponible desc, pk.titulo, pk.offer_id\n" +
+          "       limit $4 offset $5\n" +
+          "    )\n",
+      ],
+      [
+        "      from picked p\n      join catalog_items i on i.id = p.item_id\n" +
+          "     order by p.disponible desc, i.titulo, p.offer_id\n     limit $4 offset $5\n    $q$\n",
+        "      from top p\n      join catalog_items i on i.id = p.item_id\n" +
+          "     order by p.disponible desc, p.titulo, p.offer_id\n    $q$, v_title)\n",
+      ],
     ];
     let expected = base;
     for (const [from, to] of edits) {
@@ -91,7 +111,10 @@ describe("OPS-62 · catalog_search por prefijo con 1 o 2 caracteres", () => {
     expect(q).not.toBeNull();
     expect(q![1]!.match(/%/g)).toEqual(["%"]);
     expect(q![1]).toContain("where (%s\n");
-    expect(q![1]).toContain("order by p.disponible desc, i.titulo, p.offer_id\n     limit $4 offset $5");
+    // Mismo orden que antes (disponibles primero, título, id) y la página
+    // se corta antes de leer la ficha completa.
+    expect(q![1]).toContain("order by pk.disponible desc, pk.titulo, pk.offer_id\n       limit $4 offset $5");
+    expect(q![1]!.trimEnd().endsWith("order by p.disponible desc, p.titulo, p.offer_id")).toBe(true);
   });
 
   it("mantiene permisos: authenticated sí, public y anon no", () => {

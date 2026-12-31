@@ -9892,7 +9892,8 @@ OPS-44 (H1, [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-c
 1. Índice btree `catalog_items_titulo_lower_prefix_idx` sobre `lower(titulo) text_pattern_ops`. `text_pattern_ops` compara por bytes, así sirve para `LIKE 'co%'` aunque la base no use collation C.
 2. `catalog_search` (misma firma y retorno, `create or replace` sobre la copia de `20261115200000_catalogo_sin_ean`): con `char_length(btrim(q)) < 3` la condición del título pasa a `lower(i.titulo) like lower(q) || '%'` (comodines del usuario escapados, como antes). Con 3 o más sigue `titulo ilike '%q%'` (trigram). La condición se elige entre dos constantes y entra con `format('%s')`; el texto del usuario sigue yendo por `USING`.
 3. Sin cambios: EAN (crudo o canónico) y código de la tienda, el camino sin texto, el orden (`disponible desc, titulo, offer_id`), el dedupe por EAN, el límite 1–100 y el offset.
-4. `analyze public.catalog_items` al final de la migración para que el planner tenga estadísticas de la expresión.
+4. El orden y la página (`limit` / `offset`) se resuelven sobre los candidatos, que ya traen el título; la ficha completa (`catalog_items`) se lee sólo para las filas de la página. Antes se juntaba `catalog_items` entero con todos los candidatos para ordenar (en CI, un seq scan de 200k filas por búsqueda). Mismo resultado: el título de un candidato es el de su ítem. Vale para los dos caminos (corto y trigram).
+5. `analyze public.catalog_items` al final de la migración para que el planner tenga estadísticas de la expresión.
 
 **Cambio de comportamiento (aceptado):** con 1 o 2 caracteres ya no se busca por substring en cualquier parte del título, sólo por **comienzo del título**, sin distinguir mayúsculas. `co` encuentra "Coca Cola 2,25L" pero no "Gaseosa Coca Cola"; `en` no encuentra "Leche entera". Con 3 o más caracteres el comportamiento no cambia. En prod, `co` pasa de ~403k ítems con substring a ~60k con prefijo (de ~1,01 M).
 

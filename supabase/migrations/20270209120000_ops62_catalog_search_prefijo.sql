@@ -15,7 +15,10 @@
 --     ("lower(titulo) like 'co%'"), no por substring. Con 3 o más caracteres
 --     sigue el camino trigram ("titulo ilike '%coca%'") sin cambios. EAN y
 --     código de la tienda, sin cambios. Mismo orden (disponibles primero,
---     título, id) y mismo límite / offset.
+--     título, id) y mismo límite / offset. El orden y la página se resuelven
+--     sobre los candidatos (que ya traen el título) y la ficha completa se
+--     lee sólo para las filas de la página (antes se juntaba catalog_items
+--     entero con todos los candidatos para ordenar).
 --   * Sin texto: el camino rápido de 20261115100000, sin cambios.
 --
 -- Última definición previa: 20261115200000_catalogo_sin_ean (misma firma y
@@ -143,7 +146,7 @@ begin
     $q$
     with cand as (
       select o.id as offer_id, o.item_id, o.store_key, o.precio, o.precio_lista,
-             o.disponible, o.updated_at as o_upd
+             o.disponible, o.updated_at as o_upd, i.titulo  -- OPS-62
         from catalog_items i
         join catalog_offers o on o.item_id = i.id
        where (%s
@@ -156,6 +159,12 @@ begin
         from cand c
        order by case when $6 then c.item_id else c.offer_id end,
                 c.disponible desc, c.o_upd desc, c.offer_id desc
+    ), top as (
+      -- OPS-62: orden y página sobre los candidatos (el título ya viene en
+      -- cand); la ficha completa se lee sólo para las filas de la página.
+      select pk.* from picked pk
+       order by pk.disponible desc, pk.titulo, pk.offer_id
+       limit $4 offset $5
     )
     select p.offer_id, p.store_key,
            case when catalog_item_has_ean(i.ean) then i.ean end,
@@ -164,10 +173,9 @@ begin
            catalog_item_attributes(i.atributos, i.medidas),
            case when catalog_item_has_ean(i.ean) then null else catalog_item_ref_code(i.ean, i.codigo_tienda) end,
            i.medidas
-      from picked p
+      from top p
       join catalog_items i on i.id = p.item_id
-     order by p.disponible desc, i.titulo, p.offer_id
-     limit $4 offset $5
+     order by p.disponible desc, p.titulo, p.offer_id
     $q$, v_title)
     using v_stores, v_like, v_eans, v_limit, v_offset, v_dedupe, v_q;
 end;

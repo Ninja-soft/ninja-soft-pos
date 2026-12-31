@@ -2157,6 +2157,20 @@
       "sig": "_promo_card_key(p text)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_promo_customer_facts(p_tenant uuid, p_customer uuid, p_days integer[])"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_promo_customer_ok(p jsonb, p_ctx jsonb)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -2176,6 +2190,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_promo_evaluate(p_tenant uuid, p_lines jsonb, p_ctx jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_promo_has_segments(p jsonb)"
     },
     {
       "anon": true,
@@ -2211,6 +2232,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_promo_sale_list(p_tenant uuid, p_customer uuid, p_store uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_promo_segment_days(p_promos jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_promo_segments_gate()"
     },
     {
       "anon": true,
@@ -10919,6 +10954,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "products_auto_sku()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "promotion_customer_facts(p_customer uuid)"
     },
     {
       "anon": false,

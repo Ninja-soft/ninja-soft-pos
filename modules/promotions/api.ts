@@ -6,8 +6,10 @@
 // está en los tipos generados: cast del nombre de tabla y del payload.
 
 import { createClient } from "@/lib/supabase/client";
+import { customerFactsFromRow } from "@/lib/promotions/engine";
 import type {
   Promotion,
+  PromoCustomerFacts,
   PromoScope,
   PromoActionType,
   PromoVolumeTier,
@@ -54,7 +56,7 @@ export interface PromotionInput {
 }
 
 const COLS =
-  "id, name, is_active, priority, valid_from, valid_to, days_of_week, time_from, time_to, min_amount, scope, scope_category_id, scope_product_id, scope_brand_id, scope_ids, action_type, action_value, buy_qty, pay_qty, volume_tiers, bundle_items, payment_method, card_brands, banks, store_ids, price_list_ids, stackable, max_discount, max_uses_total, max_uses_per_customer, ticket_label, gift_product_id, gift_qty";
+  "id, name, is_active, priority, valid_from, valid_to, days_of_week, time_from, time_to, min_amount, scope, scope_category_id, scope_product_id, scope_brand_id, scope_ids, action_type, action_value, buy_qty, pay_qty, volume_tiers, bundle_items, payment_method, card_brands, banks, store_ids, price_list_ids, stackable, max_discount, max_uses_total, max_uses_per_customer, ticket_label, gift_product_id, gift_qty, customer_group_ids, customer_segments, frequent_min_purchases, frequent_days";
 
 const list = <T>(v: T[] | null | undefined): T[] | null => (v && v.length > 0 ? v : null);
 const posInt = (v: unknown): number | null => {
@@ -205,6 +207,17 @@ export const promotionsApi = {
     const out: Record<string, PromoUsage> = {};
     for (const [k, v] of Object.entries(raw)) out[k] = { total: Number(v.total) || 0, customer: Number(v.customer) || 0 };
     return out;
+  },
+
+  /**
+   * Hechos del cliente para las promos con segmento (PRD-04, ADR-286): los
+   * mismos que calcula create_sale. null sin la feature o sin promos con segmento.
+   */
+  customerFacts: async (customerId: string): Promise<PromoCustomerFacts | null> => {
+    const supabase = createClient();
+    const { data, error } = await supabase.rpc("promotion_customer_facts" as never, { p_customer: customerId } as never);
+    if (error) throw error;
+    return customerFactsFromRow(data);
   },
 
   /** Promos aplicadas en una venta (descuentos y regalos). */

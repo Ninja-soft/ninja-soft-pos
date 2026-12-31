@@ -4,11 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useToast } from "@/components/ui/Toast";
 import { useProductsByIds } from "@/modules/products/hooks";
 import type { Product } from "@/modules/products/api";
-import { useActivePromotions, usePromotionUsage } from "@/modules/promotions/hooks";
+import { useActivePromotions, usePromotionCustomerFacts, usePromotionUsage } from "@/modules/promotions/hooks";
 import { couponsApi } from "@/modules/coupons/api";
 import {
   arPromoClock,
   evaluatePromotions,
+  hasCustomerSegments,
   r2,
   type AppliedPromo,
   type PromoEvaluation,
@@ -106,6 +107,9 @@ export function usePosPricing({
 
   const hasCaps = promos.some((p) => p.max_uses_total != null || p.max_uses_per_customer != null);
   const { data: usage } = usePromotionUsage(customerId, hasCaps);
+  // PRD-04: hechos del cliente para las promos con segmento (mismos que create_sale).
+  const hasSegments = promos.some(hasCustomerSegments);
+  const { data: customerFacts } = usePromotionCustomerFacts(customerId, hasSegments);
 
   // Categoría y marca de cada producto del carrito (alcance por marca).
   const cartProductIds = useMemo(
@@ -138,8 +142,8 @@ export function usePosPricing({
   const subtotal = cartSubtotal(lines);
   const promoLines = useMemo(() => toPromoLines(lines, meta), [lines, meta]);
   const baseCtx = useMemo<PromoContext>(
-    () => ({ ...clock, storeId, priceListId, customerId, usage: usage ?? null }),
-    [clock, storeId, priceListId, customerId, usage],
+    () => ({ ...clock, storeId, priceListId, customerId, usage: usage ?? null, customer: customerFacts ?? null }),
+    [clock, storeId, priceListId, customerId, usage, customerFacts],
   );
 
   // Promociones del carrito sin medio de pago (F9, ADR-074).

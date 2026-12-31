@@ -330,6 +330,8 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "logistics_origin_delete(p_id uuid)": { min: "cashier" },
   "logistics_origin_save(p_id uuid, p jsonb)": { min: "cashier" },
   "logistics_settings_save(p jsonb)": { min: "cashier" },
+  "loyalty_points_adjust(p_customer uuid, p_points integer, p_reason text)": { min: "owner", note: "PRD-06: config.edit (sólo el dueño); además exige la feature fidelizacion y un motivo." },
+  "loyalty_program_save(p_program jsonb)": { min: "owner", note: "PRD-06: config.edit (sólo el dueño); además exige la feature fidelizacion." },
   "margin_settings_save(p_min_margin_pct numeric, p_notify boolean)": { min: "cashier" },
   "mark_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
   "mark_comanda_void_printed(p_void_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con una anulación real la corta role_write_guard (probado en el test de arreglo de OPS-27)." },

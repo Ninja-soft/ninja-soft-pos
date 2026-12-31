@@ -10,7 +10,8 @@ import { describe, expect, it } from "vitest";
 const DIR = join(__dirname, "..", "..", "supabase", "migrations");
 const MIG = "20270209110000_sec69_branch_scope_internal_scope.sql";
 const BASE = "20261013110000_personal_por_sucursal.sql";
-const read = (f: string) => readFileSync(join(DIR, f), "utf8").replace(/\r\n/g, "\n");
+const read = (f: string) =>
+  readFileSync(join(DIR, f), "utf8").replace(/\r\n/g, "\n");
 const sql = read(MIG);
 
 const POLICIES = {
@@ -42,7 +43,10 @@ describe("SEC-69 · migración de alcance por sucursal", () => {
     const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > MIG);
     for (const f of later) {
       for (const name of Object.keys(POLICIES)) {
-        expect(read(f).includes(`create policy ${name} `), `${f}: ${name}`).toBe(false);
+        expect(
+          read(f).includes(`create policy ${name} `),
+          `${f}: ${name}`,
+        ).toBe(false);
       }
     }
   });
@@ -54,20 +58,30 @@ describe("SEC-69 · migración de alcance por sucursal", () => {
       expect(p).toMatch(/as restrictive for select/);
       expect(p).toContain("(select public.internal_scope())");
       expect(p).not.toMatch(/is_internal\(\)/);
-      expect(sql).toContain(`drop policy if exists ${name} on public.${table};`);
+      expect(sql).toContain(
+        `drop policy if exists ${name} on public.${table};`,
+      );
       expect(logic(p)).toBe(logic(policy(read(BASE), name)));
     });
   }
 
   it("rls_internal_scope_leaks() incluye las RESTRICTIVE", () => {
-    const fn = sql.slice(sql.indexOf("create or replace function public.rls_internal_scope_leaks()"));
+    const fn = sql.slice(
+      sql.indexOf(
+        "create or replace function public.rls_internal_scope_leaks()",
+      ),
+    );
     expect(fn.length).toBeGreaterThan(0);
     const body = fn.slice(0, fn.indexOf("$$;"));
     expect(body).not.toMatch(/permissive\s*=/);
     expect(body).toContain("like '%is_internal()%'");
     expect(body).toContain("'tenant_id', 'user_id'");
-    expect(sql).toContain("grant execute on function public.rls_internal_scope_leaks() to service_role;");
-    expect(sql).toContain("revoke all on function public.rls_internal_scope_leaks() from public, anon, authenticated;");
+    expect(sql).toContain(
+      "grant execute on function public.rls_internal_scope_leaks() to service_role;",
+    );
+    expect(sql).toContain(
+      "revoke all on function public.rls_internal_scope_leaks() from public, anon, authenticated;",
+    );
   });
 
   it("ninguna create policy de la migración usa is_internal()", () => {

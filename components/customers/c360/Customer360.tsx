@@ -38,6 +38,7 @@ import { C360Addresses } from "./C360Addresses";
 import { C360Receipts } from "./C360Receipts";
 import { C360Account } from "./C360Account";
 import { C360Attachments } from "./C360Attachments";
+import { C360Loyalty } from "./C360Loyalty";
 
 const fmtDate = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric" }) : "Sin dato";
@@ -340,6 +341,7 @@ export function Customer360({ customerId }: { customerId: string | null }) {
           {customerId && (
             <C360Receipts customerId={customerId} storeId={storeId || null} email={(p.email as string | null) ?? null} />
           )}
+          {customerId && <C360Loyalty customer={{ id: customerId, name: String(p.name) }} />}
           {customerId && accountEnabled !== false && <C360Account customerId={customerId} />}
           {customerId && <C360Notes customerId={customerId} pinned={s.pinned_notes} />}
           {customerId && <C360Attachments customerId={customerId} />}

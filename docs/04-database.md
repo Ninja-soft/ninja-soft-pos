@@ -954,6 +954,15 @@ Migración `20270212100000_prd06_puntos`. No recrea `create_sale`.
 - [x] Constraint triggers diferidos: `sales_loyalty_accrue` (AFTER INSERT, completed con cliente), `sales_loyalty_status` (completed acredita, voided revierte el resto) y `sale_returns_loyalty_reverse` (reversa proporcional acumulada).
 - [x] RPC `customer_points_balance(cliente)`, `loyalty_points_adjust(cliente, puntos, motivo)`; `loyalty_expire_points(límite)` sólo service_role, por pg_cron `loyalty-expire-daily`. Espejo puro en `lib/loyalty/points.ts`.
 
+## 8.24 Extensión H55: canje de puntos a saldo a favor (PRD-07, ADR-298)
+
+Migración `20270212140000_prd07_canje_puntos`. No recrea `create_sale` ni toca gift cards.
+
+- [x] `loyalty_programs.min_redeem_points` (canje mínimo, default 1, CHECK 1..1.000.000). `loyalty_program_save` acepta la clave.
+- [x] `customer_points_ledger.client_request_id` (único parcial por negocio: idempotencia del canje) y `store_credit_movement_id` (FK al saldo a favor generado, con índice). CHECK: ambas sólo en `redeem`.
+- [x] RPC `loyalty_redeem(cliente, puntos, clave)`: `sales.create` + `customers.view`, feature `fidelizacion`, bloqueo FOR UPDATE de la fila del cliente, saldo disponible ≥ puntos, `redeem` en el libro + `store_credit_movements` por puntos × `point_value`, `audit_logs` (`loyalty_points_redeemed`). Misma clave = mismo resultado (`replayed`).
+- [x] `customer_points_balance` suma `available` (saldo − vencido sin escribir), `tier_points` y `program.min_redeem_points`. `customer_360_timeline` suma el tipo `points`.
+
 ## 9. Migraciones iniciales sugeridas
 
 Orden recomendado de migraciones para el Hito 0:

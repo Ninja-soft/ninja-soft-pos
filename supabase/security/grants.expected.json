@@ -15,6 +15,13 @@
       "sig": "_acc_tax_subject_mappings(p_tenant uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_account_link_collect(p_intent uuid, p_actor uuid, p_source text)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -3919,6 +3926,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "account_jsonb_merge(a jsonb, b jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "account_link_cancel(p_intent uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "account_link_retry(p_intent uuid)"
     },
     {
       "anon": false,
@@ -14265,6 +14286,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_ml_warehouse_stock()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_mpi_account_link_collect()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_mpi_account_link_guard()"
     },
     {
       "anon": false,

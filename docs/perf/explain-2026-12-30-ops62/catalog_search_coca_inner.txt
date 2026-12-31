@@ -1,0 +1,78 @@
+-- catalog_search('coca') · consulta interna (como definer)
+with cand as (
+  select o.id as offer_id, o.item_id, o.store_key, o.precio, o.precio_lista,
+         o.disponible, o.updated_at as o_upd, i.titulo
+    from catalog_items i
+    join catalog_offers o on o.item_id = i.id
+   where (i.titulo ilike '%coca%'
+          or i.ean = any (array['coca'])
+          or (i.ean is null and i.store_scope = any ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[]) and i.codigo_tienda = 'coca'))
+     and o.store_key = any ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])
+     and o.vendedor_key = ''
+), picked as (
+  select distinct on (c.item_id) c.*
+    from cand c
+   order by c.item_id, c.disponible desc, c.o_upd desc, c.offer_id desc
+), top as (
+  select pk.* from picked pk
+   order by pk.disponible desc, pk.titulo, pk.offer_id
+   limit 30 offset 0
+)
+select p.offer_id, i.titulo, p.precio
+  from top p
+  join catalog_items i on i.id = p.item_id
+ order by p.disponible desc, p.titulo, p.offer_id
+
+Nested Loop  (cost=18424.03..18677.11 rows=30 width=86) (actual time=89.120..93.350 rows=30 loops=1)
+  Buffers: shared hit=5192 read=4858
+  ->  Limit  (cost=18423.61..18423.68 rows=30 width=114) (actual time=89.071..93.133 rows=30 loops=1)
+        Buffers: shared hit=5072 read=4858
+        ->  Sort  (cost=18423.61..18474.12 rows=20204 width=114) (actual time=89.070..93.129 rows=30 loops=1)
+              Sort Key: pk.disponible DESC, pk.titulo, pk.offer_id
+              Sort Method: top-N heapsort  Memory: 31kB
+              Buffers: shared hit=5072 read=4858
+              ->  Subquery Scan on pk  (cost=15221.26..17826.89 rows=20204 width=114) (actual time=77.309..89.730 rows=10000 loops=1)
+                    Buffers: shared hit=5069 read=4858
+                    ->  Unique  (cost=15221.26..17624.85 rows=20204 width=114) (actual time=77.307..88.281 rows=10000 loops=1)
+                          Buffers: shared hit=5069 read=4858
+                          ->  Gather Merge  (cost=15221.26..17574.34 rows=20204 width=114) (actual time=77.306..85.682 rows=20000 loops=1)
+                                Workers Planned: 2
+                                Workers Launched: 2
+                                Buffers: shared hit=5069 read=4858
+                                ->  Sort  (cost=14221.23..14242.28 rows=8418 width=114) (actual time=73.136..73.464 rows=6667 loops=3)
+                                      Sort Key: o.item_id, o.disponible DESC, o.updated_at DESC, o.id DESC
+                                      Sort Method: quicksort  Memory: 675kB
+                                      Buffers: shared hit=5069 read=4858
+                                      Worker 0:  Sort Method: quicksort  Memory: 669kB
+                                      Worker 1:  Sort Method: quicksort  Memory: 1176kB
+                                      ->  Parallel Hash Join  (cost=4226.90..13672.41 rows=8418 width=114) (actual time=13.183..69.999 rows=6667 loops=3)
+                                            Hash Cond: (o.item_id = i_1.id)
+                                            Buffers: shared hit=5013 read=4858
+                                            ->  Parallel Seq Scan on catalog_offers o  (cost=0.00..9008.00 rows=166667 width=30) (actual time=0.020..41.454 rows=133333 loops=3)
+                                                  Filter: ((vendedor_key = ''::text) AND (store_key = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])))
+                                                  Buffers: shared hit=1025 read=4858
+                                            ->  Parallel Hash  (cost=4174.29..4174.29 rows=4209 width=44) (actual time=12.933..12.935 rows=3333 loops=3)
+                                                  Buckets: 16384  Batches: 1  Memory Usage: 992kB
+                                                  Buffers: shared hit=3924
+                                                  ->  Parallel Bitmap Heap Scan on catalog_items i_1  (cost=202.58..4174.29 rows=4209 width=44) (actual time=0.996..11.497 rows=3333 loops=3)
+                                                        Recheck Cond: ((titulo ~~* '%coca%'::text) OR (ean = ANY ('{coca}'::text[])) OR ((store_scope = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])) AND (codigo_tienda = 'coca'::text) AND (ean IS NULL)))
+                                                        Heap Blocks: exact=1177
+                                                        Buffers: shared hit=3924
+                                                        ->  BitmapOr  (cost=202.58..202.58 rows=10102 width=0) (actual time=2.268..2.270 rows=0 loops=1)
+                                                              Buffers: shared hit=47
+                                                              ->  Bitmap Index Scan on catalog_items_titulo_trgm_idx  (cost=0.00..186.44 rows=10101 width=0) (actual time=2.241..2.241 rows=10000 loops=1)
+                                                                    Index Cond: (titulo ~~* '%coca%'::text)
+                                                                    Buffers: shared hit=42
+                                                              ->  Bitmap Index Scan on catalog_items_ean_scope_key  (cost=0.00..4.43 rows=1 width=0) (actual time=0.021..0.022 rows=0 loops=1)
+                                                                    Index Cond: (ean = ANY ('{coca}'::text[]))
+                                                                    Buffers: shared hit=3
+                                                              ->  Bitmap Index Scan on catalog_items_tienda_codigo_key  (cost=0.00..4.13 rows=1 width=0) (actual time=0.005..0.005 rows=0 loops=1)
+                                                                    Index Cond: ((store_scope = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])) AND (codigo_tienda = 'coca'::text))
+                                                                    Buffers: shared hit=2
+  ->  Index Scan using catalog_items_pkey on catalog_items i  (cost=0.42..8.44 rows=1 width=44) (actual time=0.006..0.006 rows=1 loops=30)
+        Index Cond: (id = pk.item_id)
+        Buffers: shared hit=120
+Planning:
+  Buffers: shared hit=314
+Planning Time: 2.842 ms
+Execution Time: 93.658 ms

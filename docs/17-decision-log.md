@@ -9879,6 +9879,41 @@ SEC-53 (ADR-260) guardó el token del link público de presupuestos sólo como h
 
 ---
 
+## ADR-274: `catalog_search` con 1 o 2 caracteres busca por prefijo del título con un btree `text_pattern_ops` (OPS-62)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decisión de producto: las búsquedas cortas siguen funcionando) · **Migración:** `20270209120000_ops62_catalog_search_prefijo.sql` · **Edge:** no · **Base:** ADR-093, ADR-109, OPS-44 (H1)
+
+### Contexto
+
+OPS-44 (H1, [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md)) midió que `catalog_search` con 1 o 2 caracteres hace un seq scan de `catalog_items` y `catalog_offers`: `titulo ilike '%co%'` no tiene trigramas completos y el GIN `catalog_items_titulo_trgm_idx` no entra. En CI (200k ítems) tarda 372 ms; en prod (~1M ítems, 1,3 GB de heap) la RPC tuvo media de 790 ms y máximo de 1,49 s. Con 3 o más caracteres el trigram ya anda; sin texto, el camino rápido también.
+
+### Decisión
+
+1. Índice btree `catalog_items_titulo_lower_prefix_idx` sobre `lower(titulo) text_pattern_ops`. `text_pattern_ops` compara por bytes, así sirve para `LIKE 'co%'` aunque la base no use collation C.
+2. `catalog_search` (misma firma y retorno, `create or replace` sobre la copia de `20261115200000_catalogo_sin_ean`): con `char_length(btrim(q)) < 3` la condición del título pasa a `lower(i.titulo) like lower(q) || '%'` (comodines del usuario escapados, como antes). Con 3 o más sigue `titulo ilike '%q%'` (trigram). La condición se elige entre dos constantes y entra con `format('%s')`; el texto del usuario sigue yendo por `USING`.
+3. Sin cambios: EAN (crudo o canónico) y código de la tienda, el camino sin texto, el orden (`disponible desc, titulo, offer_id`), el dedupe por EAN, el límite 1–100 y el offset.
+4. El orden y la página (`limit` / `offset`) se resuelven sobre los candidatos, que ya traen el título; la ficha completa (`catalog_items`) se lee sólo para las filas de la página. Antes se juntaba `catalog_items` entero con todos los candidatos para ordenar (en CI, un seq scan de 200k filas por búsqueda). Mismo resultado: el título de un candidato es el de su ítem. Vale para los dos caminos (corto y trigram).
+5. `analyze public.catalog_items` al final de la migración para que el planner tenga estadísticas de la expresión.
+
+**Cambio de comportamiento (aceptado):** con 1 o 2 caracteres ya no se busca por substring en cualquier parte del título, sólo por **comienzo del título**, sin distinguir mayúsculas. `co` encuentra "Coca Cola 2,25L" pero no "Gaseosa Coca Cola"; `en` no encuentra "Leche entera". Con 3 o más caracteres el comportamiento no cambia. En prod, `co` pasa de ~403k ítems con substring a ~60k con prefijo (de ~1,01 M).
+
+### Producción
+
+- Las migraciones corren dentro de una transacción (script de la Management API), así que no puede ir `CONCURRENTLY`. El `create index` toma un lock SHARE sobre `catalog_items`: las lecturas siguen, pero **las escrituras del sync de Tiendita esperan** mientras dura el build.
+- Estimación del build: heap de 1.290 MB, ~1 M filas, `titulo` con ancho medio de 48 bytes, `maintenance_work_mem` 64 MB, 1 worker paralelo. Lectura secuencial de 1,3 GB + sort externo de ~1 M claves (~60–90 MB, algo más que `maintenance_work_mem`): **~20 a 60 s** según la caché; índice resultante de ~60–80 MB.
+- Para no bloquear el sync: correr antes la línea OPS-62 de `scripts/prod-indexes-concurrently.sql` (`create index concurrently if not exists …`) fuera de una ventana de sync; la migración después lo encuentra hecho.
+
+### Riesgos
+
+- Un prefijo de una letra muy frecuente (`c` ≈ 17 % del catálogo en prod) sigue devolviendo muchos candidatos para ordenar por disponibilidad y título. Usa el índice en vez de leer las 1,3 GB, pero puede no ser instantáneo; las filas de `catalog_items` de prod son anchas (~1,4 kB), así que el costo está en el acceso al heap de los candidatos.
+- El índice suma escritura en cada upsert del sync (una clave btree más por fila nueva o con título cambiado).
+
+### Rollback
+
+`drop index if exists public.catalog_items_titulo_lower_prefix_idx;` y re-aplicar `catalog_search` de `20261115200000_catalogo_sin_ean.sql` (sección 5) con `create or replace`.
+
+---
+
 ## ADR-273: Las policies RESTRICTIVE por sucursal usan `internal_scope()` y el guard las vigila (SEC-69)
 
 **Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209110000_sec69_branch_scope_internal_scope.sql` · **Edge:** ninguna · **Base:** ADR-049 (alcance por sucursal), ADR-052 (`internal_scope()`), ADR-152 (guard ampliado)

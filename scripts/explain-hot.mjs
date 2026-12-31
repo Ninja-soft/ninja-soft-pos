@@ -70,8 +70,9 @@ export function likePattern(word) {
   return `%${word.toLowerCase().replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_")}%`;
 }
 
-// Consulta interna de catalog_search (20261115200000_catalogo_sin_ean) con los
-// valores ya resueltos (dedupe_by_ean = true, tiendas del catálogo).
+// Consulta interna de catalog_search (20270209120000_ops62_catalog_search_prefijo)
+// con los valores ya resueltos (dedupe_by_ean = true, tiendas del catálogo).
+// Con 1 o 2 caracteres el título se busca por prefijo (OPS-62, ADR-274).
 function catalogSearchInner(q, limit = 30) {
   if (q === "") {
     return `with picked as (
@@ -89,13 +90,15 @@ select p.offer_id, i.titulo, p.precio
   join catalog_items i on i.id = p.item_id
  order by i.titulo, p.offer_id`;
   }
-  const like = `%${q.replace(/%/g, "\\%").replace(/_/g, "\\_")}%`;
+  const escaped = q.replace(/%/g, "\\%").replace(/_/g, "\\_");
+  const title = catalogTitleCondition(q);
+  const like = title.prefix ? `${escaped.toLowerCase()}%` : `%${escaped}%`;
   return `with cand as (
   select o.id as offer_id, o.item_id, o.store_key, o.precio, o.precio_lista,
-         o.disponible, o.updated_at as o_upd
+         o.disponible, o.updated_at as o_upd, i.titulo
     from catalog_items i
     join catalog_offers o on o.item_id = i.id
-   where (i.titulo ilike ${lit(like)}
+   where (${title.column} ${title.op} ${lit(like)}
           or i.ean = any (array[${lit(q)}])
           or (i.ean is null and i.store_scope = any (${lit(STORES)}::text[]) and i.codigo_tienda = ${lit(q)}))
      and o.store_key = any (${lit(STORES)}::text[])
@@ -104,12 +107,22 @@ select p.offer_id, i.titulo, p.precio
   select distinct on (c.item_id) c.*
     from cand c
    order by c.item_id, c.disponible desc, c.o_upd desc, c.offer_id desc
+), top as (
+  select pk.* from picked pk
+   order by pk.disponible desc, pk.titulo, pk.offer_id
+   limit ${limit} offset 0
 )
 select p.offer_id, i.titulo, p.precio
-  from picked p
+  from top p
   join catalog_items i on i.id = p.item_id
- order by p.disponible desc, i.titulo, p.offer_id
- limit ${limit} offset 0`;
+ order by p.disponible desc, p.titulo, p.offer_id`;
+}
+
+/** Condición de título de catalog_search: prefijo con 1 o 2 caracteres, si no trigram. */
+export function catalogTitleCondition(q) {
+  return [...q].length < 3
+    ? { prefix: true, column: "lower(i.titulo)", op: "like" }
+    : { prefix: false, column: "i.titulo", op: "ilike" };
 }
 
 // Consulta interna de product_search (20270207220000_plt49) para una palabra.
@@ -170,7 +183,7 @@ const Z_MOVES = `select payment_method, sum(amount)
  * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string }[]}
  */
 export const CASES = [
-  ...["", "co", "coca"].flatMap((q) => {
+  ...["", "c", "co", "coca"].flatMap((q) => {
     const slug = q || "vacio";
     return [
       { id: `catalog_search_${slug}`, title: `catalog_search('${q}') · RPC`, as: "cashier", sql: `select * from catalog_search(${lit(CATALOG)}::uuid, ${lit(q)}, 30, 0)` },

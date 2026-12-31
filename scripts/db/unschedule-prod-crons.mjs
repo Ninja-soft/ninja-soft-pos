@@ -84,6 +84,12 @@ select 'sec70_http_responses=' || case
   when exists (select 1 from pg_extension where extname = 'pg_net')
   then (select count(*) from net._http_response where status_code is not null)::text
   else '0' end;
+-- Informativo: pedidos que salieron y murieron sin respuesta (con el egress
+-- cortado, los crons de la ventana terminan acá).
+select 'sec70_http_failed=' || case
+  when exists (select 1 from pg_extension where extname = 'pg_net')
+  then (select count(*) from net._http_response where status_code is null)::text
+  else '0' end;
 `;
 
 // Canario: nunca a prod. Si el egress está cortado, pg_net lo cierra con error

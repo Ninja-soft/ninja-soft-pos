@@ -8,7 +8,8 @@
 //   · breakdownFromSnapshot: importes de la venta (ImpNeto, ImpIVA, ImpOpEx,
 //     ImpTotConc, ImpTrib, AlicIva y Tributos) desde el desglose del motor de
 //     impuestos (sale_tax_lines, ADR-068). Notas de crédito: proporcional al
-//     total acreditado, en centavos por resto mayor (siempre cierra).
+//     total acreditado, en centavos por resto mayor (siempre cierra). Notas
+//     de débito (FIS-012): debitBreakdown, con la proporción de la factura.
 // =============================================================================
 
 export type Letter = "A" | "B" | "C" | "M" | "E";
@@ -381,6 +382,11 @@ export function scaleBreakdown(full: Breakdown, targetTotal: number, prior: Read
     }
   }
   const { parts, bases: tribBases } = takePart(rem, remBases, tribAt, tC);
+  return assemble(full, parts, tribBases);
+}
+
+/** Arma el comprobante a partir de los componentes repartidos (orden de componentsOf). */
+function assemble(full: Breakdown, parts: number[], tribBases: number[]): Breakdown {
   let k = 0;
   const totConc = parts[k++] as number;
   const opEx = parts[k++] as number;
@@ -406,4 +412,25 @@ export function scaleBreakdown(full: Breakdown, targetTotal: number, prior: Read
     Iva: iva,
     Tributos: tributos,
   };
+}
+
+/**
+ * FIS-012: nota de débito por un importe (recargo, interés) sobre una
+ * factura. Reparte el importe con la proporción de la factura asociada: cada
+ * alícuota (base e IVA juntos), exento, no gravado y cada tributo, en
+ * centavos por resto mayor, así la suma da exacto el importe. A diferencia de
+ * la NC, no tiene tope: puede superar el total de la factura (no descuenta
+ * nada de lo facturado ni de lo acreditado). La base imponible de cada
+ * tributo se escala con el mismo factor.
+ */
+export function debitBreakdown(full: Breakdown, targetTotal: number): Breakdown {
+  const tC = cents(targetTotal);
+  const fullC = cents(full.ImpTotal);
+  const { comps, bases } = componentsOf(full);
+  const parts = allocate(tC, comps);
+  // Entero (BigInt), como allocate: base × importe pasa 2^53 en montos grandes.
+  const tribBases = bases.map((b) =>
+    fullC > 0 && b > 0 ? Number((BigInt(b) * BigInt(tC) * 2n + BigInt(fullC)) / (2n * BigInt(fullC))) : 0,
+  );
+  return assemble(full, parts, tribBases);
 }

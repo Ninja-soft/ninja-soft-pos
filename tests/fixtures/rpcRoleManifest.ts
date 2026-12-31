@@ -100,6 +100,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "appointment_deposit_register(p_appointment_id uuid, p_amount numeric, p_method text, p_reference text, p_cash_shift_id uuid)": { min: "cashier" },
   "arca_certificate_delete(p_id uuid)": { min: "cashier" },
   "arca_document_retry(p_id uuid)": { min: "cashier" },
+  "arca_enqueue_debit_note(p_sale_id uuid, p_amount numeric, p_reason text, p_idempotency_key text)": { min: "manager" },
   "arca_enqueue_sale_manual(p_sale_id uuid)": { min: "cashier" },
   "arca_set_environment(p_environment text, p_reason text)": { min: "owner" },
   "arca_settings_save(p jsonb)": { min: "cashier" },

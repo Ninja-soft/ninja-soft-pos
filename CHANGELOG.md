@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Facturación · nota de débito del negocio: ND A, B o C (FIS-012 · ADR-288).** Desde el detalle de una venta con factura aprobada, el dueño o un encargado hace una nota de débito por un recargo o un interés, con motivo. Sale con la letra de la factura (nunca se recalcula), su punto de venta y receptor, asociada a ella (`CbtesAsoc`), y el importe se reparte con la misma proporción de alícuotas de la factura (`debitBreakdown`, centavos por resto mayor). RPC nueva `arca_enqueue_debit_note` (rol y plan `facturacion_afip` en el servidor, factura aprobada, sucursal del usuario, idempotente, auditada); `fiscal_documents.origin = 'debit'`. Una venta con ND no se anula, el reproceso la deja como ND y no se sube a Mercado Libre; el Libro IVA la toma. No mueve stock ni cuenta corriente. Tests `tests/unit/fis012NotaDebito.test.ts`, `tests/unit/fis012Migration.test.ts`, `tests/components/DebitNoteModal.test.tsx` y `tests/integration/rls-fis012-nota-debito.test.ts`. Migración `20270211100000_fis012_nota_debito.sql`; hay que redeployar `arca_wsfe` (y `platform_invoicing`, que comparte el worker).
+
 ---
 
 ## [0.2.16] - 2026-12-31

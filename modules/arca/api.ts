@@ -161,7 +161,8 @@ export interface FiscalDocument {
   /** PLT-53: null en una NC financiera sin factura asociada. */
   sale_id: string | null;
   return_id: string | null;
-  origin: "sale" | "return" | "void" | "financial_credit";
+  /** FIS-012: "debit" = nota de débito asociada a la factura de la venta. */
+  origin: "sale" | "return" | "void" | "financial_credit" | "debit";
   /** PLT-53: la NC financiera de la que sale el comprobante. */
   financial_credit_id?: string | null;
   environment: ArcaEnv;
@@ -191,6 +192,24 @@ export interface FiscalDocument {
   informed_at: string | null;
   approved_at: string | null;
   created_at: string;
+}
+
+/** FIS-012: pedido y respuesta de arca_enqueue_debit_note. */
+export interface DebitNoteInput {
+  saleId: string;
+  amount: number;
+  reason: string;
+  idempotencyKey: string;
+}
+
+export interface DebitNoteResult {
+  ok: boolean;
+  duplicate: boolean;
+  id: string;
+  status: FiscalStatus;
+  cbte_tipo: number | null;
+  letter: string | null;
+  amount: number;
 }
 
 export interface FiscalEvent {
@@ -335,6 +354,14 @@ export const arcaApi = {
   ticketOnlyClear: () => rpc<void>("sale_ticket_only_clear"),
   retryDocument: (id: string) => rpc<{ ok: boolean; status: string; blocker: string | null }>("arca_document_retry", { p_id: id }),
   enqueueSale: (saleId: string) => rpc<{ ok: boolean; id: string }>("arca_enqueue_sale_manual", { p_sale_id: saleId }),
+  /** FIS-012: nota de débito (recargo, interés) sobre la factura aprobada de la venta. */
+  enqueueDebitNote: (v: DebitNoteInput) =>
+    rpc<DebitNoteResult>("arca_enqueue_debit_note", {
+      p_sale_id: v.saleId,
+      p_amount: v.amount,
+      p_reason: v.reason,
+      p_idempotency_key: v.idempotencyKey,
+    }),
   deleteCertificate: (id: string) => rpc<{ ok: boolean }>("arca_certificate_delete", { p_id: id }),
 
   documents: async (filter: DocFilter, limit = 50, scope?: MonitorScope): Promise<FiscalDocument[]> => {

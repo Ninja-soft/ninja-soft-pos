@@ -110,8 +110,8 @@ describe("OPS-67 · explain-hot del sync del catálogo", () => {
       "sync_close_20000_full",
       "sync_close_5000_full_few",
       "sync_close_20000_full_few",
-      "sync_close_5000_full_few_any",
-      "sync_close_20000_full_few_any",
+      "sync_close_5000_full_few_prev",
+      "sync_close_20000_full_few_prev",
     ]);
     for (const c of sync) {
       expect(c.as).toBe("definer");
@@ -123,5 +123,35 @@ describe("OPS-67 · explain-hot del sync del catálogo", () => {
       expect(eh.explainSql(c)).not.toContain("auto_explain");
     }
     expect(eh.nestedPlans("psql:<stdin>:12: NOTICE:  duration: 1.2 ms  plan:\n  Seq Scan on x")).toBe("duration: 1.2 ms  plan:\n  Seq Scan on x");
+  });
+});
+
+describe("OPS-67 · cierre del sync con id = any(array)", () => {
+  const CLOSE = "20270209170000_ops67_catalog_close_any.sql";
+  const fnOf = (src: string) => {
+    const start = src.indexOf("create or replace function public.catalog_sync_close_store_batch(");
+    expect(start).toBeGreaterThanOrEqual(0);
+    return src.slice(start, src.indexOf("$function$;", start)).replace(/\r\n/g, "\n").replace(/--.*$/gm, "");
+  };
+
+  it("es la última definición y sólo cambia el UPDATE de faltantes", () => {
+    const defs = files.filter((f) => read(f).includes("function public.catalog_sync_close_store_batch("));
+    expect(defs[defs.length - 1]).toBe(CLOSE);
+    const prev = fnOf(read("20261115200000_catalogo_sin_ean.sql"));
+    const next = fnOf(read(CLOSE));
+    expect(next).toContain("where o.id = any (array(select c.id from _close_page c where c.stale));");
+    expect(next).not.toMatch(/from _close_page c\s+where c\.stale and o\.id = c\.id/);
+    const strip = (s: string) =>
+      s
+        .replace(/\s*from _close_page c\s+where c\.stale and o\.id = c\.id;/, "<MARK>")
+        .replace(/\s*where o\.id = any \(array\(select c\.id from _close_page c where c\.stale\)\);/, "<MARK>")
+        .replace(/\s+/g, " ");
+    expect(strip(next)).toBe(strip(prev));
+  });
+
+  it("reafirma los grants: sólo service_role", () => {
+    const sql = read(CLOSE);
+    expect(sql).toMatch(/revoke all on function public\.catalog_sync_close_store_batch\([^)]*\)\s+from public, anon, authenticated;/);
+    expect(sql).toMatch(/grant execute on function public\.catalog_sync_close_store_batch\([^)]*\)\s+to service_role;/);
   });
 });

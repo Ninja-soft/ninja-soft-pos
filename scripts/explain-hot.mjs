@@ -310,22 +310,20 @@ export const SYNC_CLOSE_MOSTLY_SEEN = `update public.catalog_offers set feed_see
 analyze public.catalog_offers;`;
 
 /**
- * Variante del cierre para comparar en la misma base: el UPDATE de faltantes
- * por `id = any(array(...))` (index scan del PK por cada id viejo) en vez del
- * join con _close_page, que no tiene estadísticas (es temporal) y deja al
- * planner suponer la mitad de la página como vieja. Se recrea como postgres
- * dentro de la transacción del caso (el rollback la descarta).
+ * Cierre previo a OPS-67 (20261115200000, ADR-118), para comparar en la misma
+ * base: marcaba faltantes con un join a _close_page, que no tiene estadísticas
+ * (es temporal) y deja al planner suponer un tercio de la página como vieja.
+ * La vigente (20270209170000) usa `id = any(array(...))`. Se recrea como
+ * postgres dentro de la transacción del caso (el rollback la descarta).
  */
-export function syncCloseAnyArraySetup() {
+export function syncClosePrevSetup() {
   const src = fs.readFileSync(path.join(ROOT, "supabase", "migrations", "20261115200000_catalogo_sin_ean.sql"), "utf8");
   const start = src.indexOf("create or replace function public.catalog_sync_close_store_batch(");
   const end = src.indexOf("$function$;", start) + "$function$;".length;
   if (start < 0 || end < start) throw new Error("explain-hot: no encontré catalog_sync_close_store_batch");
   const fn = src.slice(start, end);
-  const from = `      from _close_page c
-     where c.stale and o.id = c.id;`;
-  if (!fn.includes(from)) throw new Error("explain-hot: cambió el UPDATE de catalog_sync_close_store_batch");
-  return fn.replace(from, `     where o.id = any (array(select c.id from _close_page c where c.stale));`);
+  if (!fn.includes("where c.stale and o.id = c.id;")) throw new Error("explain-hot: cambió el cierre previo");
+  return fn;
 }
 
 /** auto_explain de las sentencias anidadas (plpgsql), como NOTICE al cliente. */
@@ -406,8 +404,8 @@ export const CASES = [
     nested: true,
   })),
   ...[
-    ["", "join con _close_page (vigente)", ""],
-    ["_any", "id = any(array(...))", syncCloseAnyArraySetup()],
+    ["", "id = any(array(...)) (vigente, OPS-67)", ""],
+    ["_prev", "join con _close_page (previa)", syncClosePrevSetup()],
   ].flatMap(([suffix, label, fn]) =>
     [5000, 20000].map((limit) => ({
       id: `sync_close_${limit}_full_few${suffix}`,

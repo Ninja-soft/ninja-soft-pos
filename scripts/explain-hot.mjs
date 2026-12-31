@@ -298,6 +298,34 @@ export function syncCloseSql({ full, limit }) {
   return `select public.catalog_sync_close_store_batch(${lit(SYNC_RUN)}::uuid, 'PERF_A', ${full}, null, null, ${limit}, 0)`;
 }
 
+/**
+ * Cierre realista de una completa: casi todas las ofertas de PERF_A vinieron
+ * en la corrida (feed_seen_at = started_at, now() de la transacción) y sólo
+ * 1 de cada 100 quedó vieja y se marca faltante.
+ */
+export const SYNC_CLOSE_MOSTLY_SEEN = `update public.catalog_offers set feed_seen_at = now()
+ where store_key = 'PERF_A' and id % 100 <> 0;
+analyze public.catalog_offers;`;
+
+/**
+ * Variante del cierre para comparar en la misma base: el UPDATE de faltantes
+ * por `id = any(array(...))` (index scan del PK por cada id viejo) en vez del
+ * join con _close_page, que no tiene estadísticas (es temporal) y deja al
+ * planner suponer la mitad de la página como vieja. Se recrea como postgres
+ * dentro de la transacción del caso (el rollback la descarta).
+ */
+export function syncCloseAnyArraySetup() {
+  const src = fs.readFileSync(path.join(ROOT, "supabase", "migrations", "20261115200000_catalogo_sin_ean.sql"), "utf8");
+  const start = src.indexOf("create or replace function public.catalog_sync_close_store_batch(");
+  const end = src.indexOf("$function$;", start) + "$function$;".length;
+  if (start < 0 || end < start) throw new Error("explain-hot: no encontré catalog_sync_close_store_batch");
+  const fn = src.slice(start, end);
+  const from = `      from _close_page c
+     where c.stale and o.id = c.id;`;
+  if (!fn.includes(from)) throw new Error("explain-hot: cambió el UPDATE de catalog_sync_close_store_batch");
+  return fn.replace(from, `     where o.id = any (array(select c.id from _close_page c where c.stale));`);
+}
+
 /** auto_explain de las sentencias anidadas (plpgsql), como NOTICE al cliente. */
 export const AUTO_EXPLAIN_NESTED = `set local auto_explain.log_min_duration = 0;
 set local auto_explain.log_analyze = on;
@@ -375,6 +403,19 @@ export const CASES = [
     setup: syncRunSetup(true),
     nested: true,
   })),
+  ...[
+    ["", "join con _close_page (vigente)", ""],
+    ["_any", "id = any(array(...))", syncCloseAnyArraySetup()],
+  ].flatMap(([suffix, label, fn]) =>
+    [5000, 20000].map((limit) => ({
+      id: `sync_close_${limit}_full_1pct${suffix}`,
+      title: `catalog_sync_close_store_batch(PERF_A, ${limit}, completa, 1 % faltantes) · ${label}`,
+      as: "definer",
+      sql: syncCloseSql({ full: true, limit }),
+      setup: [syncRunSetup(true), SYNC_CLOSE_MOSTLY_SEEN, fn].filter(Boolean).join("\n"),
+      nested: true,
+    })),
+  ),
 ];
 
 /** SQL que corre un caso: rol authenticated + claims (o definer), explain, rollback. */

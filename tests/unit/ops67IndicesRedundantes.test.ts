@@ -108,6 +108,10 @@ describe("OPS-67 · explain-hot del sync del catálogo", () => {
       "sync_close_5000_full",
       "sync_close_5000_incremental",
       "sync_close_20000_full",
+      "sync_close_5000_full_1pct",
+      "sync_close_20000_full_1pct",
+      "sync_close_5000_full_1pct_any",
+      "sync_close_20000_full_1pct_any",
     ]);
     for (const c of sync) {
       expect(c.as).toBe("definer");

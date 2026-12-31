@@ -24,7 +24,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runSeed, runSql } from "./seed-demo.mjs";
+import { runSeed, runSql, runSqlFull } from "./seed-demo.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const SEED_LOAD_FILE = path.join(ROOT, "supabase", "seed-load.sql");
@@ -235,6 +235,78 @@ export function topProductsInner({ since = "now() - interval '60 days'", initPla
  limit 12`;
 }
 
+// OPS-67: sync del catálogo Tiendita (lo que más tiempo de base consume en
+// prod, §2 del informe). Las dos RPC escriben, así que corren como postgres
+// dentro de la transacción del caso (el rollback descarta todo) sobre el
+// catálogo perf de seed-perf.sql. Son plpgsql: el EXPLAIN de la llamada sólo
+// da el tiempo total; los planes de cada sentencia de adentro salen de
+// auto_explain (log_nested_statements) en una pasada aparte (`nested`).
+export const SYNC_RUN = "10ad0000-0000-4000-8008-000000000001";
+/** Productos por llamada a catalog_sync_upsert_catalog (MAX_BATCH_ITEMS de la Edge). */
+export const SYNC_BATCH_ITEMS = 50;
+
+/** Corrida de sync de prueba (completa o incremental), iniciada ahora. */
+export function syncRunSetup(full) {
+  return `insert into public.catalog_sync_runs (id, trigger, status, force_full, started_at, feed)
+values (${lit(SYNC_RUN)}, 'manual', 'ok', ${full}, now(), jsonb_build_object('full', ${full}));`;
+}
+
+/**
+ * Lote de SYNC_BATCH_ITEMS productos del feed en _perf_payload (temporal de la
+ * transacción), con la forma que manda la Edge:
+ *   unchanged: productos y ofertas existentes, iguales a lo guardado;
+ *   changed:   los mismos con título y precio nuevos;
+ *   new:       EAN que no existen, con 2 ofertas cada uno.
+ * Sólo toma EAN que catalog_item_ean() deja igual, para que el upsert caiga
+ * sobre la fila existente.
+ */
+export function syncPayloadSetup(kind) {
+  if (kind === "new") {
+    return `create temporary table _perf_payload on commit drop as
+select jsonb_agg(jsonb_build_object(
+         'ean', '7799' || lpad(k::text, 9, '0'), 'scope', '',
+         'titulo', 'Perf nuevo OPS-67 #' || k, 'marca', 'Marca perf', 'categoria_path', 'Almacen > Perf nuevo',
+         'ofertas', jsonb_build_array(
+           jsonb_build_object('store_key', 'PERF_A', 'vendedor_key', '', 'precio', 100 + k, 'precio_lista', 120 + k, 'disponible', true),
+           jsonb_build_object('store_key', 'PERF_B', 'vendedor_key', '', 'precio', 101 + k, 'precio_lista', 121 + k, 'disponible', true)))) as p
+  from generate_series(1, ${SYNC_BATCH_ITEMS}) k;`;
+  }
+  const changed = kind === "changed";
+  return `create temporary table _perf_payload on commit drop as
+select jsonb_agg(jsonb_build_object(
+         'ean', i.ean, 'scope', '',
+         'titulo', i.titulo${changed ? " || ' v2'" : ""}, 'descripcion', i.descripcion, 'marca', i.marca,
+         'categoria_path', i.categoria_path,
+         'ofertas', (select jsonb_agg(jsonb_build_object(
+                       'store_key', o.store_key, 'vendedor_key', o.vendedor_key, 'vendedor', o.vendedor,
+                       'ean_origen', o.ean_origen, 'id_origen', o.id_origen,
+                       'precio', o.precio${changed ? " + 1" : ""}, 'precio_lista', o.precio_lista,
+                       'disponible', o.disponible, 'estado', o.estado, 'url', o.url,
+                       'first_seen_at', o.first_seen_at, 'last_seen_at', o.last_seen_at))
+                       from public.catalog_offers o where o.item_id = i.id))) as p
+  from (select * from public.catalog_items
+         where ean between '7790000100000' and '7790000101999'
+           and public.catalog_item_ean(ean) = ean
+         order by ean
+         limit ${SYNC_BATCH_ITEMS}) i;`;
+}
+
+const SYNC_UPSERT = `select public.catalog_sync_upsert_catalog(${lit(SYNC_RUN)}::uuid, (select p from _perf_payload))`;
+
+/** Un lote del cierre de PERF_A (~80k ofertas) desde el principio. */
+export function syncCloseSql({ full, limit }) {
+  return `select public.catalog_sync_close_store_batch(${lit(SYNC_RUN)}::uuid, 'PERF_A', ${full}, null, null, ${limit}, 0)`;
+}
+
+/** auto_explain de las sentencias anidadas (plpgsql), como NOTICE al cliente. */
+export const AUTO_EXPLAIN_NESTED = `set local auto_explain.log_min_duration = 0;
+set local auto_explain.log_analyze = on;
+set local auto_explain.log_buffers = on;
+set local auto_explain.log_timing = on;
+set local auto_explain.log_nested_statements = on;
+set local auto_explain.log_level = 'notice';
+set local client_min_messages = notice;`;
+
 /**
  * Casos: id (nombre del archivo), título, quién corre (cajero/dueño) y SQL.
  * "definer": como postgres (dueño de las funciones SECURITY DEFINER, sin RLS),
@@ -242,7 +314,9 @@ export function topProductsInner({ since = "now() - interval '60 days'", initPla
  * corre dentro de la RPC.
  * "setup": SQL opcional que corre como postgres antes de cambiar de rol, dentro
  * de la misma transacción (se descarta con el rollback).
- * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string, setup?: string }[]}
+ * "nested": además, una pasada con auto_explain para ver los planes de las
+ * sentencias de una función plpgsql (OPS-67).
+ * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string, setup?: string, nested?: boolean }[]}
  */
 export const CASES = [
   ...["", "c", "co", "coca"].flatMap((q) => {
@@ -275,10 +349,36 @@ export const CASES = [
     { id: `top_products_${as}_inner_prev`, title: `top_products · consulta interna previa · ${who}`, as, sql: topProductsInner({ initPlan: false }) },
     { id: `top_products_${as}_inner_prev_literal`, title: `top_products · previa con literal timestamptz · ${who}`, as, sql: topProductsInner({ initPlan: false, since: `${lit(DAY_M60_TS)}::timestamptz` }) },
   ]),
+  // OPS-67: sync del catálogo (escriben; rollback).
+  ...[
+    ["unchanged_full", "unchanged", true, "sin cambios · completa"],
+    ["unchanged_incremental", "unchanged", false, "sin cambios · incremental"],
+    ["changed", "changed", true, "título y precio nuevos · completa"],
+    ["new", "new", true, "productos nuevos · completa"],
+  ].map(([slug, kind, full, label]) => ({
+    id: `sync_upsert_${slug}`,
+    title: `catalog_sync_upsert_catalog(${SYNC_BATCH_ITEMS} productos, ${label})`,
+    as: "definer",
+    sql: SYNC_UPSERT,
+    setup: `${syncRunSetup(full)}\n${syncPayloadSetup(kind)}`,
+    nested: true,
+  })),
+  ...[
+    [5000, true],
+    [5000, false],
+    [20000, true],
+  ].map(([limit, full]) => ({
+    id: `sync_close_${limit}_${full ? "full" : "incremental"}`,
+    title: `catalog_sync_close_store_batch(PERF_A, ${limit}, ${full ? "completa: marca faltantes" : "incremental: sólo cuenta"})`,
+    as: "definer",
+    sql: syncCloseSql({ full, limit }),
+    setup: syncRunSetup(true),
+    nested: true,
+  })),
 ];
 
 /** SQL que corre un caso: rol authenticated + claims (o definer), explain, rollback. */
-export function explainSql(c) {
+export function explainSql(c, { nested = false } = {}) {
   const user = c.as === "owner" ? OWNER : CASHIER;
   const role =
     c.as === "definer"
@@ -287,8 +387,9 @@ export function explainSql(c) {
 select set_config('request.jwt.claims', ${lit(claimsFor(user))}, true) \\g /dev/null
 `;
   const setup = c.setup ? `${c.setup}\n` : "";
+  const auto = nested ? `${AUTO_EXPLAIN_NESTED}\n` : "";
   return `begin;
-${setup}${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
+${setup}${auto}${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
 ${c.sql};
 rollback;
 `;
@@ -303,6 +404,15 @@ export function executionMs(plan) {
 /** Nodos de scan secuencial sobre tablas (no sobre CTEs ni funciones). */
 export function seqScans(plan) {
   return [...plan.matchAll(/Seq Scan on (\w+)/g)].map((m) => m[1]);
+}
+
+/** NOTICE de auto_explain del stderr de psql, sin el prefijo "psql:<stdin>:N: NOTICE:". */
+export function nestedPlans(stderr) {
+  return stderr
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^psql:[^:]*:\d+: /, "").replace(/^NOTICE:  /, ""))
+    .join("\n")
+    .trim();
 }
 
 function parseArgs(argv) {
@@ -335,8 +445,13 @@ function main() {
     // Una pasada para calentar caché y una medida: la segunda es la que queda.
     runSql(explainSql(c), process.env, "explain-hot");
     const plan = runSql(explainSql(c), process.env, "explain-hot").trim();
-    fs.writeFileSync(path.join(out, `${c.id}.txt`), `-- ${c.title} (como ${c.as})\n${c.sql}\n\n${plan}\n`);
-    const row = { id: c.id, title: c.title, as: c.as, ms: executionMs(plan), seq_scans: seqScans(plan) };
+    // OPS-67: planes de las sentencias de adentro (auto_explain), aparte para
+    // que su sobrecosto no entre en el tiempo medido.
+    const inner = c.nested ? nestedPlans(runSqlFull(explainSql(c, { nested: true }), process.env, "explain-hot").stderr) : "";
+    const setupTxt = c.setup ? `-- setup (postgres, misma transacción):\n${c.setup}\n\n` : "";
+    const innerTxt = inner ? `\n\n-- Sentencias anidadas (auto_explain, pasada aparte):\n${inner}\n` : "";
+    fs.writeFileSync(path.join(out, `${c.id}.txt`), `-- ${c.title} (como ${c.as})\n${setupTxt}${c.sql}\n\n${plan}\n${innerTxt}`);
+    const row = { id: c.id, title: c.title, as: c.as, ms: executionMs(plan), seq_scans: [...new Set([...seqScans(plan), ...seqScans(inner)])] };
     rows.push(row);
     console.log(`[explain-hot] ${c.id}: ${row.ms} ms${row.seq_scans.length ? ` · seq scan: ${row.seq_scans.join(", ")}` : ""}`);
   }

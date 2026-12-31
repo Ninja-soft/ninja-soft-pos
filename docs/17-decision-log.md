@@ -10339,6 +10339,33 @@ Redeploy de la Edge `payment_provider_data` (sin cambio de `verify_jwt`). Sin mi
 
 `tests/unit/processorData.test.ts`: un caso por proveedor nuevo sobre los fixtures de contrato de PAY-05 y fixtures nuevos de Ualá Bis, Talo y dLocal Go en `tests/fixtures/processorPayments.ts`; el chequeo anti-PAN de PAY-05 sobre esos fixtures nuevos y sobre lo normalizado; `scrubProcessorRaw`. `deno check` de `payment_provider_data`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
 
+## ADR-286: Segmentos de cliente en el motor de promociones (PRD-04 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210140000_prd04_segmentos_promo.sql` · **Edge:** no · **Base:** ADR-074 (motor de promociones), PRD-02 (integridad del motor en create_sale)
+
+### Contexto
+
+El motor de promociones (`_promo_eval_core` / `lib/promotions/engine.ts`) sólo conocía sucursal, lista, medio, tarjeta y banco. `customer_groups` y `customers.group_id` existían, pero ninguna promo podía limitarse a un grupo o al historial del cliente. `create_sale` ya le pasa `customer_id` en el contexto (`v_promo_ctx`), así que el motor se puede enriquecer sin recrear `create_sale`.
+
+### Decisión
+
+1. **Columnas en `promotions`:** `customer_group_ids uuid[]`, `customer_segments text[]` (CHECK `new`, `frequent`, `birthday`, `registered`), `frequent_min_purchases` (1..1000) y `frequent_days` (1..3650). null o vacío = sin restricción: las promos existentes se evalúan igual que antes.
+2. **Reglas (iguales en SQL y TS):** con grupos o segmentos, sin cliente no aplica. Grupo: el del cliente tiene que estar en la lista. Segmentos: alcanza con uno. `new` = sin ventas completadas previas; `frequent` = al menos N ventas completadas en los últimos D días (default **3 en 90**; la venta en curso no cuenta); `birthday` = el mes de `birth_date` es el mes de la fecha AR de la venta (mes calendario); `registered` = hay cliente. Grupo y segmento juntos: tienen que cumplirse los dos.
+3. **Hechos del cliente en el servidor:** `_promo_customer_facts(tenant, cliente, días[])` arma `ctx.customer = {group_id, purchases, birth_month, recent: {"<días>": n}}` (sólo las ventanas de las promos activas con `frequent`). `_promo_evaluate` lo calcula y lo agrega **después** de `p_ctx`, así quien llama no puede mandar sus propios hechos. `_promo_applies` llama a `_promo_customer_ok` (puro) antes de las condiciones de cobro. `create_sale` no se recrea.
+4. **Feature `promociones_segmentos`** OPTIONAL (`is_basic=false`, grupo ventas), marcada en los mismos planes globales que `promociones` (hoy Pro, Business y Enterprise; Start no). **Lucas: revisar los planes.** Gating real: trigger `promotions_segments_gate` (BEFORE INSERT/UPDATE) rechaza guardar o cambiar segmentos sin la feature con `feature_not_in_plan: promociones_segmentos` (un UPDATE que no toca los segmentos pasa, para poder pausar o borrar), y valida que los grupos sean del negocio (`invalid_customer_group`). `_promo_evaluate` sin la feature **descarta** las promos con segmento: nunca pasan a valer para todos.
+5. **Paridad con el POS:** RPC `promotion_customer_facts(cliente)` (SECURITY DEFINER, miembro activo, `authenticated`) devuelve los mismos hechos, o null sin cliente, sin las features o sin promos con segmento. `usePosPricing` la pide sólo si hay promos con segmento y cliente elegido y la pone en `ctx.customer`; se invalida después de cada venta. El motor TS (`customerOk`, `hasCustomerSegments`, `segmentDays`, `customerFactsFromRow`) es espejo de las funciones SQL. El simulador ignora el segmento (como los topes): la proyección es un techo.
+6. Grants: funciones nuevas en `supabase/security/grants.expected.json` (helpers puros con `authenticated`, sin `anon`; `_promo_customer_facts` y el trigger sin grants). Las firmas de `_promo_applies` y `_promo_evaluate` no cambian.
+
+### Riesgos
+
+- "Frecuente" y "nuevo" cuentan ventas `completed` del cliente (no anuladas ni en espera) sin descontar devoluciones.
+- Una venta offline se recalcula al sincronizar con los hechos de ese momento. Si cambiaron (por ejemplo, el cliente dejó de ser nuevo), queda el conflicto `promo_changed` de ADR-077.
+- El POS guarda los hechos 30 s: si dos cajas venden al mismo cliente a la vez, el servidor rechaza con `promo_mismatch` y el POS vuelve a calcular.
+
+### Rollback
+
+Recrear `_promo_applies` y `_promo_evaluate` desde `20261102100200_promociones_motor.sql` (mismas firmas; `_promo_applies` con `search_path` de SEC-16), borrar el trigger `promotions_segments_gate` y las funciones nuevas. Las columnas pueden quedar (son nullables y sin efecto).
+
 ---
 
 ## ADR-288: Nota de débito del negocio: ND A, B o C asociada a la factura (FIS-012)

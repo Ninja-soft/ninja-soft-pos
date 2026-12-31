@@ -13,8 +13,9 @@
 //     y con importe > 0 (`excluded` las saca). Recargos, garantía y venta libre
 //     no reciben promos.
 //   · Condiciones: activa, vigencia por fecha (AR), días, franja horaria,
-//     sucursal, lista de precios, medio de pago / marca de tarjeta / banco
-//     (todos los pagos deben cumplir), topes de usos (total y por cliente),
+//     sucursal, lista de precios, segmento de cliente (PRD-04, ADR-286),
+//     medio de pago / marca de tarjeta / banco (todos los pagos deben
+//     cumplir), topes de usos (total y por cliente),
 //     monto mínimo (sobre las líneas que participan) y algo en el alcance.
 //   · Acciones: percent, amount, fixed_price, nxm, second_item, volume_tier,
 //     bundle (combo a precio fijo por juego completo) y gift (aparte).
@@ -96,6 +97,35 @@ export interface Promotion {
   max_uses_per_customer?: number | null;
   /** Texto para el ticket. null = el nombre. */
   ticket_label?: string | null;
+  // ── PRD-04 (ADR-286) ──
+  /** Grupos de clientes (customer_groups). Vacío = cualquiera. */
+  customer_group_ids?: string[] | null;
+  /** Segmentos: alcanza con cumplir uno. Vacío = sin restricción. */
+  customer_segments?: PromoCustomerSegment[] | null;
+  /** Compras mínimas para "frequent" (null = 3). */
+  frequent_min_purchases?: number | null;
+  /** Ventana en días para "frequent" (null = 90). */
+  frequent_days?: number | null;
+}
+
+export type PromoCustomerSegment = "new" | "frequent" | "birthday" | "registered";
+
+/** Defaults de "frecuente" (ADR-286): 3 compras en 90 días. */
+export const FREQUENT_DEFAULT_MIN = 3;
+export const FREQUENT_DEFAULT_DAYS = 90;
+
+/**
+ * Hechos del cliente de la venta (los calcula el servidor:
+ * `_promo_customer_facts`, RPC `promotion_customer_facts`).
+ */
+export interface PromoCustomerFacts {
+  groupId: string | null;
+  /** Ventas completadas previas (0 = cliente nuevo). La venta en curso no cuenta. */
+  purchases: number;
+  /** Mes de cumpleaños (1..12) o null. */
+  birthMonth: number | null;
+  /** Ventas completadas en los últimos N días, por N ("90" → 4). */
+  recent: Record<string, number>;
 }
 
 export interface PromoCartLine {
@@ -139,6 +169,8 @@ export interface PromoContext {
   storeId?: string | null;
   priceListId?: string | null;
   customerId?: string | null;
+  /** Hechos del cliente para las promos con segmento (PRD-04). */
+  customer?: PromoCustomerFacts | null;
   /** Usos por promo (ventas no anuladas), para los topes. */
   usage?: Record<string, PromoUsage> | null;
 }
@@ -256,6 +288,58 @@ function paymentsOk(p: Promotion, ctx: PromoContext): boolean {
   });
 }
 
+/** Hechos del cliente desde el JSON de `promotion_customer_facts` (snake_case). */
+export function customerFactsFromRow(raw: unknown): PromoCustomerFacts | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as { group_id?: unknown; purchases?: unknown; birth_month?: unknown; recent?: unknown };
+  const recent: Record<string, number> = {};
+  if (r.recent && typeof r.recent === "object") {
+    for (const [k, v] of Object.entries(r.recent as Record<string, unknown>)) recent[k] = Number(v) || 0;
+  }
+  const month = Number(r.birth_month);
+  return {
+    groupId: typeof r.group_id === "string" && r.group_id ? r.group_id : null,
+    purchases: Number(r.purchases) || 0,
+    birthMonth: Number.isInteger(month) && month >= 1 && month <= 12 ? month : null,
+    recent,
+  };
+}
+
+/** ¿La promo tiene grupos o segmentos de cliente? */
+export function hasCustomerSegments(p: Promotion): boolean {
+  return arr(p.customer_group_ids).filter(Boolean).length > 0 || arr(p.customer_segments).filter(Boolean).length > 0;
+}
+
+/** Ventanas "frecuente" (días) de las promos con segmento (espejo de _promo_segment_days). */
+export function segmentDays(promos: Promotion[]): number[] {
+  const out = new Set<number>();
+  for (const p of promos) {
+    if (arr(p.customer_segments).includes("frequent")) out.add(p.frequent_days ?? FREQUENT_DEFAULT_DAYS);
+  }
+  return [...out];
+}
+
+/** Grupos y segmentos (espejo de _promo_customer_ok). */
+function customerOk(p: Promotion, ctx: PromoContext): boolean {
+  const groups = arr(p.customer_group_ids).filter(Boolean);
+  const segs = arr(p.customer_segments).filter(Boolean);
+  if (groups.length === 0 && segs.length === 0) return true;
+  const f = ctx.customer;
+  if (!ctx.customerId || !f) return false;
+  if (groups.length > 0 && !(f.groupId && groups.includes(f.groupId))) return false;
+  if (segs.length === 0) return true;
+  const month = Number(ctx.date.slice(5, 7)) || null;
+  const days = p.frequent_days ?? FREQUENT_DEFAULT_DAYS;
+  const min = p.frequent_min_purchases ?? FREQUENT_DEFAULT_MIN;
+  return segs.some((s) => {
+    if (s === "registered") return true;
+    if (s === "new") return (f.purchases ?? 0) === 0;
+    if (s === "birthday") return month != null && f.birthMonth === month;
+    if (s === "frequent") return (f.recent?.[String(days)] ?? 0) >= min;
+    return false;
+  });
+}
+
 // ── Condiciones ───────────────────────────────────────────────────────────────
 
 /** ¿La promo aplica al carrito en este contexto? (no mira el monto del descuento). */
@@ -271,6 +355,7 @@ export function promoApplies(promo: Promotion, lines: PromoCartLine[], ctx: Prom
   if (stores.length > 0 && !(ctx.storeId && stores.includes(ctx.storeId))) return false;
   const lists = arr(promo.price_list_ids);
   if (lists.length > 0 && !(ctx.priceListId && lists.includes(ctx.priceListId))) return false;
+  if (!customerOk(promo, ctx)) return false;
   if (!paymentsOk(promo, ctx)) return false;
   const use = ctx.usage?.[promo.id];
   if (promo.max_uses_total != null && (use?.total ?? 0) >= promo.max_uses_total) return false;
@@ -538,7 +623,8 @@ export interface SimResult {
 
 /** Corre UNA promo (aunque esté en borrador) contra ventas históricas. */
 export function simulatePromotion(promo: Promotion, sales: SimSale[]): SimResult {
-  // Sin condiciones de medio, sucursal, lista ni topes: el histórico no las trae.
+  // Sin condiciones de medio, sucursal, lista, topes ni segmento de cliente: el
+  // histórico no las trae (con segmento, la proyección es un techo).
   const draft: Promotion = {
     ...promo,
     is_active: true,
@@ -549,6 +635,8 @@ export function simulatePromotion(promo: Promotion, sales: SimSale[]): SimResult
     price_list_ids: null,
     max_uses_total: null,
     max_uses_per_customer: null,
+    customer_group_ids: null,
+    customer_segments: null,
   };
   let ticketsWithPromo = 0;
   let totalDiscount = 0;

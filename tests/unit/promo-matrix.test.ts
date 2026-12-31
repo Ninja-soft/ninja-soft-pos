@@ -1,7 +1,16 @@
 import { writeFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
-import { evaluatePromotions, cardKey, r2, arPromoClock } from "@/lib/promotions/engine";
-import { PROMO_CASES, promoSqlArgs } from "../fixtures/promoMatrix";
+import {
+  evaluatePromotions,
+  cardKey,
+  r2,
+  arPromoClock,
+  customerFactsFromRow,
+  hasCustomerSegments,
+  segmentDays,
+  simulatePromotion,
+} from "@/lib/promotions/engine";
+import { PROMO_CASES, promoSqlArgs, promo, line } from "../fixtures/promoMatrix";
 
 // ADR-074: matriz de paridad. La misma tabla corre contra la base en
 // tests/integration/rls-promociones.test.ts (promotion_preview).
@@ -57,6 +66,57 @@ describe("utilidades del motor", () => {
   it("arPromoClock da día, minutos y fecha de Argentina (UTC-3)", () => {
     // 2026-11-05 01:30 UTC = 2026-11-04 22:30 en Argentina (miércoles).
     expect(arPromoClock(new Date("2026-11-05T01:30:00Z"))).toEqual({ weekday: 3, minutes: 22 * 60 + 30, date: "2026-11-04" });
+  });
+});
+
+describe("segmentos de cliente (PRD-04)", () => {
+  it("la matriz cubre cada segmento y los grupos", () => {
+    const segs = new Set(PROMO_CASES.flatMap((c) => c.promos.flatMap((p) => p.customer_segments ?? [])));
+    for (const s of ["new", "frequent", "birthday", "registered"]) expect(segs.has(s as never)).toBe(true);
+    expect(PROMO_CASES.some((c) => c.promos.some((p) => (p.customer_group_ids ?? []).length > 0))).toBe(true);
+  });
+
+  it("los hechos del cliente viajan a SQL en snake_case", () => {
+    const c = PROMO_CASES.find((x) => x.name.startsWith("segmento: frecuente con ventana propia"))!;
+    expect(promoSqlArgs(c).p_ctx.customer).toEqual({ group_id: null, purchases: 7, birth_month: null, recent: { "90": 7, "30": 5 } });
+    expect(promoSqlArgs(PROMO_CASES[0]!).p_ctx.customer).toBeNull();
+  });
+
+  it("customerFactsFromRow normaliza el JSON de promotion_customer_facts", () => {
+    expect(customerFactsFromRow(null)).toBeNull();
+    expect(customerFactsFromRow({ group_id: "g1", purchases: "4", birth_month: 11, recent: { "90": "3" } })).toEqual({
+      groupId: "g1",
+      purchases: 4,
+      birthMonth: 11,
+      recent: { "90": 3 },
+    });
+    expect(customerFactsFromRow({ group_id: null, purchases: 0, birth_month: null, recent: {} })).toEqual({
+      groupId: null,
+      purchases: 0,
+      birthMonth: null,
+      recent: {},
+    });
+  });
+
+  it("hasCustomerSegments y segmentDays (espejo de _promo_has_segments / _promo_segment_days)", () => {
+    expect(hasCustomerSegments(promo({ id: "a" }))).toBe(false);
+    expect(hasCustomerSegments(promo({ id: "a", customer_segments: [], customer_group_ids: [] }))).toBe(false);
+    expect(hasCustomerSegments(promo({ id: "a", customer_group_ids: ["g"] }))).toBe(true);
+    expect(
+      segmentDays([
+        promo({ id: "a", customer_segments: ["frequent"] }),
+        promo({ id: "b", customer_segments: ["frequent"], frequent_days: 30 }),
+        promo({ id: "c", customer_segments: ["birthday"], frequent_days: 7 }),
+        promo({ id: "d", customer_segments: ["frequent"], frequent_days: 90 }),
+      ]).sort((x, y) => x - y),
+    ).toEqual([30, 90]);
+  });
+
+  it("el simulador proyecta la promo con segmento como si todos calificaran", () => {
+    const r = simulatePromotion(promo({ id: "a", customer_segments: ["frequent"] }), [
+      { weekday: 3, minutes: 600, date: "2026-11-04", lines: [line("p", null, null, 1000, 1)] },
+    ]);
+    expect(r.ticketsWithPromo).toBe(1);
   });
 });
 

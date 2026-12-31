@@ -18,6 +18,8 @@
 //        { action: "test_conexion", environment } WSAA + FEDummy + último + PV
 //        { action: "param", environment, table }  tablas FEParamGet*
 //        { action: "ultimo_autorizado", environment, pto_vta, cbte_tipo }
+//        { action: "chequear_serie", environment, pto_vta, cbte_tipo }  (FIS-010) chequeo de
+//                                           numeración ya de una serie ya conocida
 //        { action: "generar_csr", environment, alias?, organization? }
 //        { action: "subir_certificado", environment, cert_pem }
 //        { action: "caea_tareas" }                pedir/informar CAEA ya
@@ -54,7 +56,7 @@ import { cuitIsValid } from "../_shared/arca/padron.ts";
 import { processDocument, type AuthOutcome, type Snapshot, type WorkerDeps } from "../_shared/arca/worker.ts";
 import { runCaeaTasks, type CaeaTasks } from "../_shared/arca/caeaTasks.ts";
 import { isTransientWsaaCode, withRetry } from "../_shared/arca/retry.ts";
-import { runSeriesChecks, seriesCheckWindow, type SeriesRecordStatus, type SeriesToCheck } from "../_shared/arca/seriesCheck.ts";
+import { askUltimo, runSeriesChecks, seriesCheckWindow, type SeriesRecordStatus, type SeriesToCheck } from "../_shared/arca/seriesCheck.ts";
 import {
   buildCaeEmail,
   enqueueOnCae,
@@ -925,6 +927,49 @@ Deno.serve(withJobLog("arca-wsfe", async (req: Request) => {
   }
 
   const env: ArcaEnv = isEnv(body.environment) ? body.environment : ((await loadSettings(admin, tenantId))?.environment ?? "homologacion");
+
+  // FIS-010 (ADR-283): "Chequear ahora" del monitor. Misma consulta y mismo
+  // registro que el cron de FIS-009 (askUltimo + arca_series_check_record),
+  // sólo para una serie que ya está en arca_series_checks. Sólo informa.
+  if (action === "chequear_serie") {
+    const pv = Number(body.pto_vta);
+    const tipo = Number(body.cbte_tipo);
+    if (!Number.isInteger(pv) || pv < 1 || !Number.isInteger(tipo) || tipo < 1) return json({ error: "invalid_request" }, 400);
+    const { data: known } = await admin
+      .from("arca_series_checks")
+      .select("id")
+      .eq("tenant_id", tenantId)
+      .eq("environment", env)
+      .eq("pto_vta", pv)
+      .eq("cbte_tipo", tipo)
+      .maybeSingle();
+    if (!known) return json({ ok: false, error: "serie_desconocida" }, 404);
+    const s = await loadSettings(admin, tenantId);
+    const mode = s?.auth_mode ?? "propio";
+    if (env === "homologacion" && mode === "delegado") return json({ ok: false, error: "no_aplica" }, 400);
+    const emitter = await emitterOf(admin, tenantId);
+    const serie: SeriesToCheck = { tenant_id: tenantId, environment: env, pto_vta: pv, cbte_tipo: tipo, local_last: 0, auth_mode: mode };
+    const r = await askUltimo(
+      {
+        auth: () => authFor(admin, tenantId, env, mode, emitter.cuit, { retry: true }),
+        wsfe: (e) => createWsfeClient({ fetch: fetcher, endpoints: endpointsFor(e, envVars()), queryTimeoutMs: 10_000 }),
+      },
+      serie,
+    );
+    const arcaLast = "nro" in r ? r.nro : null;
+    const err = "error" in r ? r.error : null;
+    const { data: st, error: e } = await admin.rpc("arca_series_check_record", {
+      p_tenant: tenantId,
+      p_env: env,
+      p_pto_vta: pv,
+      p_cbte_tipo: tipo,
+      p_arca_last: arcaLast,
+      p_error: err,
+    });
+    if (e) return json({ ok: false, error: "record_failed" }, 500);
+    await audit("arca_series_check_manual", { environment: env, pto_vta: pv, cbte_tipo: tipo, status: st, arca_last: arcaLast });
+    return json({ ok: true, status: st as SeriesRecordStatus, arca_last: arcaLast, message: err });
+  }
 
   if (action === "test_conexion") {
     const r = await testConnection(admin, tenantId, env, user.id);

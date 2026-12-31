@@ -10176,3 +10176,40 @@ Un lote de cierre de 20.000 ofertas con ~2,5 % viejas baja de 145,6 a 32,7 ms. A
 
 Recrear los índices con su definición original (está en la migración que los creó; lista en `tests/unit/ops67IndicesRedundantes.test.ts`). Para el cierre, recrear `catalog_sync_close_store_batch` desde `20261115200000_catalogo_sin_ean.sql`.
 
+
+---
+
+## ADR-283: Monitor fiscal con numeración por serie, métricas de 24 h (`arca_monitor_stats`) y reproceso en lote (FIS-010)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210110000_fis010_arca_monitor_stats.sql` · **Edge:** sí (`arca_wsfe`, acción `chequear_serie`) · **Base:** ADR-072, ADR-243 (FIS-009)
+
+### Contexto
+
+`components/arca/ArcaMonitor.tsx` mostraba cola, errores, última conexión, dead-letter (sólo el número) y CAEA. Faltaba ver por serie y sucursal la tasa de aprobación y la demora de las últimas 24 h, los desfasajes de numeración que FIS-009 ya graba en `arca_series_checks`, y reprocesar varios comprobantes sin reintentos de una vez.
+
+### Decisión
+
+1. **RPC de lectura `arca_monitor_stats(p_store_id uuid default null, p_pto_vta integer default null)`** (migración nueva): `SECURITY DEFINER`, `STABLE`, `set search_path = public, pg_temp`. Toma el negocio de `current_tenant_id()` (sin parámetro de negocio) y exige `arca_can_manage()` o `internal_scope()`, el mismo criterio que la RLS de `fiscal_document_events`. Además recorta por sucursal con `user_allowed_store_ids()` (como `sales_branch_scope`): comprobantes de sucursales visibles o sin sucursal. Cuenta los eventos de las últimas 24 h con documento y outcome de intento (`aprobado`, `rechazado`, `reintentar`, `requiere_accion`, `dead_letter`), sin los del reenvío por email; devuelve aprobados, rechazados, reintentos, dead-letter, intentos, `p95_ms` (`percentile_cont(0.95)` de `duration_ms`) y el mismo detalle por serie (ambiente, PV, tipo). Grants: `revoke all from public, anon, authenticated` + `grant execute to authenticated`; entrada nueva en `grants.expected.json`.
+2. **"Chequear ahora"** por serie: acción nueva `chequear_serie` de la Edge `arca_wsfe` (dueño o encargado, `arca_edge_guard`). Reusa lo de FIS-009: `askUltimo` (FECompUltimoAutorizado) y `arca_series_check_record` (sigue siendo sólo service_role), así que clasifica, avisa y abre/resuelve el incidente igual que el cron. Sólo para series que ya están en `arca_series_checks` (no crea series nuevas desde el navegador) y no aplica en homologación con delegación. Audita `arca_series_check_manual`. Sólo informa: nunca toca la numeración.
+3. **Semáforo** (`lib/arca/monitor.ts`, puro): verde = coincide y se chequeó en 24 h; ámbar = error al consultar o chequeo de más de 24 h; rojo = `drift_ahead` o `drift_behind`. Cada fila trae el texto en palabras y un `Badge`, no sólo el color.
+4. **Filtro por sucursal y PV** (`Select` del sistema): se aplica a las métricas (RPC), a la numeración, a la lista de comprobantes y al panel de sin reintentos. Los PV salen de sucursales, cajas y series.
+5. **Reproceso en lote** de dead-letter (`status = requiere_accion` y `dead_letter_at` no nulo) con selección múltiple: de a uno por `arca_document_retry` (valida rol, feature y estado, y audita cada uno), hasta **50 por vez** (decisión por defecto de la tarjeta), y después una sola llamada a `emitir` para procesar la cola (si falla, queda para el cron).
+
+### Alternativas descartadas
+
+- **Grabar el chequeo manual con una RPC `authenticated`**: abriría `arca_series_check_record` (que escribe avisos e incidentes) al navegador; el valor de ARCA tiene que venir de la Edge.
+- **RPC de reproceso en lote en SQL**: duplicaría `arca_document_retry`; 50 llamadas secuenciales alcanzan y cada una queda auditada.
+- **Métricas leídas por RLS desde el navegador**: traería cada evento al cliente y no respetaría el alcance por sucursal (la RLS de eventos es por negocio).
+
+### Riesgos
+
+- Hasta desplegar `arca_wsfe`, "Chequear ahora" responde `invalid_action` y el monitor lo muestra como error (el resto funciona con sólo la migración).
+- `arca_monitor_stats` recorre los eventos de 24 h del negocio por `fiscal_document_events_tenant_idx`; con volúmenes muy grandes habría que agregarlos por hora.
+
+### Verificación
+
+`tests/unit/arcaMonitor.test.ts` (semáforo, formatos, lote con tope y forma de la migración/grants), `tests/components/ArcaMonitor.test.tsx`, `tests/integration/fis010-arca-monitor-stats.test.ts` (job `rls`: conteos, p95, filtros, alcance por negocio y rol), `pnpm lint`, `pnpm typecheck`, `pnpm test`. Deploy: migración + `arca_wsfe` con el OK de deploy.
+
+### Rollback
+
+`drop function public.arca_monitor_stats(uuid, integer);` (y su entrada de `grants.expected.json`); redeploy de `arca_wsfe` sin la acción `chequear_serie`. El monitor deja de mostrar métricas y el chequeo manual; nada más depende de esto.

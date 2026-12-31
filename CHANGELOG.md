@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Facturación · monitor fiscal con numeración por serie, métricas de 24 h y reproceso en lote (FIS-010 · ADR-283).** El monitor suma la tarjeta "Numeración" (cada PV y tipo en verde, ámbar o rojo según `arca_series_checks`, con "Chequear ahora": acción nueva `chequear_serie` de `arca_wsfe`, que reusa la consulta y el registro de FIS-009), las métricas de las últimas 24 h (aprobadas, rechazadas, aprobación y demora p95 del intento, total y por serie) desde la RPC de lectura nueva `arca_monitor_stats` (negocio activo, dueño o encargado, alcance por sucursal), filtro por sucursal y punto de venta, y selección múltiple de los comprobantes sin reintentos para reprocesarlos juntos con `arca_document_retry` (hasta 50 por vez). Tests `tests/unit/arcaMonitor.test.ts`, `tests/components/ArcaMonitor.test.tsx`, `tests/integration/fis010-arca-monitor-stats.test.ts`. Migración `20270210110000_fis010_arca_monitor_stats.sql`; requiere deploy de `arca_wsfe`.
+
 ---
 
 ## [0.2.15] - 2026-12-31

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Promociones · margen por promoción en el reporte de rendimiento (PRD-03 · ADR-284).** `promotion_performance` suma por promo el costo (cantidad × `sale_items.unit_cost` de las líneas alcanzadas, ADR-174), el margen (neto sin IVA de las líneas con costo − costo), el % de margen, la cobertura de costo y la marca de costo aproximado (`backfill`); las promos de regalo muestran lo regalado (`gifts_value`) y su costo como margen negativo. El costo sólo llega con `reports.costs` (sin el permiso vuelve null) y el reporte exige la feature `promociones` server-side (`feature_not_in_plan`). `PromotionPerfModal` muestra Margen y Cobertura con sus avisos y el XLSX trae las columnas. Espejo puro `lib/promotions/margin.ts` (`promoMargin`). Tests `tests/unit/promo-margin.test.ts` y `tests/integration/rls-prd03-margen-promocion.test.ts`. Migración `20270210120000_prd03_margen_promocion.sql`.
+
 ---
 
 ## [0.2.15] - 2026-12-31

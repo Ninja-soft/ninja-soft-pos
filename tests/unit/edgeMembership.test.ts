@@ -73,7 +73,12 @@ const MEMBER_FIRST: Record<string, string[]> = {
   mp_qr: ["tenantMpCredential", "rpc"],
   modo_create_qr: ["loadProviderSecret", "intentSecretScope", "rpc"],
   pagos360: ["loadPagos360", "intentSecretScope", "rpc"],
-  payway: ["loadProviderSecret", "intentSecretScope"],
+  payway: ["loadProviderSecret", "intentSecretScope", "rpc"],
+  // PAY-12 (ADR-287): la ronda única de prechecks también va después.
+  mobbex_create_qr: ["loadProviderSecret", "rpc"],
+  getnet: ["loadGetnetSlot", "intentSecretScope", "rpc"],
+  gocuotas: ["loadApiKeyScoped", "intentSecretScope", "rpc"],
+  directo: ["loadCredsScoped", "intentSecretScope", "rpc"],
   pending_charge_share: ["from", "rpc"],
 };
 

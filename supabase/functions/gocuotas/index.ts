@@ -20,6 +20,11 @@
 // Gating real: tenant_has_feature_for(tenant,'gocuotas') en create.
 // Credencial: payment_secrets provider 'gocuotas' { api_key } (set_payment_secret).
 // Ambiente: tenant_payment_methods.sandbox (sandbox.gocuotas.com vs www).
+//
+// Latencia (PAY-12, ADR-287, patrón de ADR-048): auth y body en paralelo;
+// credencial, plan y ambiente en una sola ronda (después de la membresía); el
+// id del intent se genera acá para crear el checkout en GO Cuotas en paralelo
+// con el insert. Tiempos por etapa en el log y en Server-Timing.
 // =============================================================================
 import { buildCheckoutUrl, parseCheckoutResponse } from "../_shared/gocuotas.ts";
 import {
@@ -33,63 +38,71 @@ import {
 import { bodyStoreId, insertIntentWithScope, intentSecretScope } from "../_shared/paymentSecrets.ts";
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
+import { edgeTimer } from "../_shared/timing.ts"; // PAY-12
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-ninja-scope",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const json = (b: unknown, s = 200) =>
-  new Response(JSON.stringify(b), {
-    status: s,
-    headers: { ...cors, "Content-Type": "application/json" },
-  });
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const timer = edgeTimer("gocuotas");
+  const json = (b: unknown, s = 200) =>
+    new Response(JSON.stringify(b), {
+      status: s,
+      headers: { ...cors, ...timer.headers(), "Content-Type": "application/json" },
+    });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
   const url = Deno.env.get("SUPABASE_URL")!;
 
-  // SEC-27: getUser + claim current_tenant_id (401 / 400 no_tenant).
-  const session = await authenticateTenantUser(req, { respond: json });
+  // SEC-27: getUser + claim current_tenant_id (401 / 400 no_tenant), en
+  // paralelo con el body.
+  const [session, body] = await Promise.all([
+    authenticateTenantUser(req, { respond: json }),
+    req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
+  ]);
+  timer.mark("auth");
   if (session instanceof Response) return session;
-
-  let b: Record<string, unknown>;
-  try {
-    b = await req.json();
-  } catch {
-    return json({ error: "invalid_json" }, 400);
-  }
+  if (!body) return json({ error: "invalid_json" }, 400);
+  const b: Record<string, unknown> = body;
   const action = String(b.action ?? "");
 
   // Miembro activo (y no suspendido) del tenant del JWT (SEC-27): 403 si no.
+  // Va ANTES de leer la credencial (SEC-27b).
   const member = await requireTenantMember(session, { respond: json });
+  timer.mark("member");
   if (member instanceof Response) return member;
   const { user, tenantId, admin } = member;
 
-  // ADR-057: al crear, la API Key de la sucursal del POS (si tiene); sobre un
-  // intent, la misma con la que se creó.
-  const cred = await loadApiKeyScoped(
-    admin,
-    tenantId,
-    action === "create"
-      ? { storeId: bodyStoreId(b) }
-      : { scopeStoreId: await intentSecretScope(admin, String(b.intent_id ?? "")) },
-  );
+  // Una sola ronda: credencial, plan y ambiente (los dos últimos sólo en
+  // create). ADR-057: al crear, la API Key de la sucursal del POS (si tiene);
+  // sobre un intent, la misma con la que se creó.
+  const isCreate = action === "create";
+  const [cred, allowed, env] = await Promise.all([
+    isCreate
+      ? loadApiKeyScoped(admin, tenantId, { storeId: bodyStoreId(b) })
+      : intentSecretScope(admin, String(b.intent_id ?? "")).then((scope) =>
+          loadApiKeyScoped(admin, tenantId, { scopeStoreId: scope })
+        ),
+    isCreate
+      ? admin
+          .rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "gocuotas" })
+          .then((r: { data: unknown }) => r.data === true)
+      : Promise.resolve(true),
+    isCreate ? loadEnv(admin, tenantId) : Promise.resolve(null),
+  ]);
+  timer.mark("prechecks");
   if (!cred) return json({ error: "not_connected" }, 400);
   const apiKey = cred.key;
 
   // ── create ─────────────────────────────────────────────────────────────────
-  if (action === "create") {
-    const { data: allowed } = await admin.rpc("tenant_has_feature_for", {
-      p_tenant: tenantId,
-      p_key: "gocuotas",
-    });
-    if (allowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
+  if (isCreate && env) {
+    if (!allowed) return json({ error: "payment_method_not_allowed" }, 403);
 
     const amount = Math.round(Number(b.amount) * 100) / 100;
-    const env = await loadEnv(admin, tenantId);
     const hook = `${url}/functions/v1/gocuotas_webhook`;
     const checkoutInput = {
       amount,
@@ -108,26 +121,28 @@ Deno.serve(async (req: Request) => {
       return json({ error: code }, 400);
     }
 
-    const { data: intent, error: intErr } = await insertIntentWithScope(
+    // Id generado acá: el insert del intent corre en paralelo con el checkout
+    // en GO Cuotas (order_reference_id = intent).
+    const intentId = crypto.randomUUID();
+    // .then() arranca la consulta ya (los builders de supabase-js son perezosos).
+    const insP = insertIntentWithScope(
       admin,
       {
+        id: intentId,
         tenant_id: tenantId,
         amount,
         provider_key: "gocuotas",
         mp_env: intentEnvValue(env),
       },
       cred.scopeStoreId,
-    );
-    if (intErr || !intent) return json({ error: "intent_failed" }, 500);
-    const intentId = (intent as { id: string }).id;
+    ).then((r) => r);
 
-    const fail = async (detail: string) => {
-      await admin.from("mp_payment_intents").update({ status: "rejected" }).eq("id", intentId);
-      return json({ error: "gocuotas_error", detail: detail.slice(0, 300) }, 502);
-    };
-
-    let created: ReturnType<typeof parseCheckoutResponse> = null;
-    let status = 0;
+    // Resultado del proveedor; los errores se responden recién después de que
+    // el insert terminó (el rechazo actualiza el intent).
+    type Outcome =
+      | { ok: true; urlInit: string }
+      | { ok: false; error: "gocuotas_auth_failed" | "gocuotas_error"; detail: string };
+    let outcome: Outcome;
     try {
       const r = await fetch(
         buildCheckoutUrl(env, {
@@ -140,27 +155,42 @@ Deno.serve(async (req: Request) => {
           headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
         },
       );
-      status = r.status;
+      const status = r.status;
       const text = await r.text();
       if (status === 401 || status === 403) {
-        await admin.from("mp_payment_intents").update({ status: "rejected" }).eq("id", intentId);
-        return json({ error: "gocuotas_auth_failed", detail: text.slice(0, 300) }, 502);
-      }
-      if (r.ok) {
-        try {
-          created = parseCheckoutResponse(JSON.parse(text));
-        } catch {
-          created = null;
+        outcome = { ok: false, error: "gocuotas_auth_failed", detail: text };
+      } else {
+        let created: ReturnType<typeof parseCheckoutResponse> = null;
+        if (r.ok) {
+          try {
+            created = parseCheckoutResponse(JSON.parse(text));
+          } catch {
+            created = null;
+          }
         }
+        outcome = created
+          ? { ok: true, urlInit: created.urlInit }
+          : { ok: false, error: "gocuotas_error", detail: `${status} ${text}` };
       }
-      if (!created) return fail(`${status} ${text}`);
     } catch (e) {
-      return fail(String(e));
+      outcome = { ok: false, error: "gocuotas_error", detail: String(e) };
+    }
+
+    const { data: intent, error: intErr } = await insP;
+    timer.mark("provider");
+    if (intErr || !intent) {
+      timer.log({ action, error: "intent_failed" });
+      return json({ error: "intent_failed" }, 500);
+    }
+    if (!outcome.ok) {
+      await admin.from("mp_payment_intents").update({ status: "rejected" }).eq("id", intentId);
+      timer.log({ action, error: outcome.error });
+      return json({ error: outcome.error, detail: outcome.detail.slice(0, 300) }, 502);
     }
 
     const { error: upErr } = await admin
       .from("mp_payment_intents")
-      .update({ init_point: created.urlInit })
+      .update({ init_point: outcome.urlInit })
       .eq("id", intentId);
     if (upErr) return json({ error: "intent_failed" }, 500);
 
@@ -172,8 +202,10 @@ Deno.serve(async (req: Request) => {
       action: "gocuotas_checkout_created",
       after_data: { amount, env },
     });
+    timer.mark("save");
+    timer.log({ action });
 
-    return json({ intent_id: intentId, init_point: created.urlInit });
+    return json({ intent_id: intentId, init_point: outcome.urlInit });
   }
 
   // ── status / cancel ─────────────────────────────────────────────────────────

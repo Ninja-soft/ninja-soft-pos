@@ -10366,6 +10366,37 @@ El motor de promociones (`_promo_eval_core` / `lib/promotions/engine.ts`) sólo 
 
 Recrear `_promo_applies` y `_promo_evaluate` desde `20261102100200_promociones_motor.sql` (mismas firmas; `_promo_applies` con `search_path` de SEC-16), borrar el trigger `promotions_segments_gate` y las funciones nuevas. Las columnas pueden quedar (son nullables y sin efecto).
 
+## ADR-287: QR más rápido en el resto de las Edges de cobro y token cacheado de Getnet (PAY-12)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada
+- **Relacionadas:** ADR-048 (cobros en espera y QR más rápido), SEC-27b (membresía antes de la credencial), ADR-282 (PAY-26, transiciones de intent)
+
+### Contexto
+
+`mp_qr`, `mp_create_qr`, `pagos360` y `modo_create_qr` ya usaban el patrón de ADR-048 (prechecks en una ronda, intent en paralelo con el proveedor, `Server-Timing` con `_shared/timing.ts`). `mobbex_create_qr`, `payway`, `getnet`, `nave`, `gocuotas` y `directo` seguían en serie: auth, body, gating, credencial, ambiente, insert del intent y recién ahí el proveedor. Getnet además pedía un token OAuth nuevo en cada cobro. Nave lo cacheaba con la clave `ambiente:client_id`, sin el secreto.
+
+### Decisión
+
+1. **Mismo patrón en las 6 Edges.** Auth y body en paralelo. La membresía sigue antes de leer la credencial (SEC-27b). Después, una sola ronda (`Promise.all`) con gating de plan, credencial, ambiente y lo que cada una necesita antes del proveedor: el cliente de la venta en Mobbex y Directo, y la marca del negocio en Directo. Las respuestas de error salen en el mismo orden que antes y **la llamada al proveedor no sale si el gating falla** (decisión por defecto de la tarjeta).
+2. **Id del intent generado en la Edge.** En Mobbex, Getnet (Web Checkout), Nave, GO Cuotas y Directo el insert corre en paralelo con el pedido al proveedor (la referencia y la URL del webhook con token ya llevan el id). Payway y el checkout propio de Getnet no llaman a un proveedor: el intent se inserta con su `init_point` en un solo paso (antes era insert + update). Si el insert falla, la Edge responde `intent_failed` como antes y el POS no muestra el QR.
+3. **`Server-Timing` en todas las respuestas** (`edgeTimer`) y una línea JSON por etapa en el log (`auth`, `member`, `prechecks`, `token`/`token_cached`, `provider`, `save`). En Nave también en las respuestas de `authMember`.
+4. **Token cacheado por instancia** (`_shared/tokenCache.ts`, puro): clave ambiente + client_id + huella FNV del client_secret (nunca el secreto en claro), vence con `expires_in` menos 60 s (10 min si no viene). Getnet (`resolveGetnetAuthCached`, opcional en `getnetAuth`): sólo la Edge `getnet` lo usa, en create y status. Ante un 401 con un token de la caché, lo descarta (`forgetGetnetToken`), pide uno nuevo y reintenta **una** vez. Nave ya tenía caché y re-auth ante 401: ahora la clave suma la huella del secreto. `loadNaveConnection` lee credencial y ambiente en paralelo.
+5. **Sin cambios de contrato:** mismas actions, mismas respuestas y mismos códigos de error, mismo auth y `verify_jwt`. Las transiciones de intent de PAY-26 (`_shared/intentTransitions.ts`) no se tocan. `lib/pos/warmEdge.ts` ya precalentaba las 6 Edges.
+
+### Alternativas descartadas
+
+- **Cachear el token de Getnet también en `getnet_webhook` y `payment_provider_data`:** quedan como estaban (opt-in). Este PR no toca su manejo de 401.
+- **Leer la credencial en la misma ronda que la membresía:** SEC-27b lo prohíbe (un no-miembro dispararía la lectura de secretos ajenos).
+
+### Deploy
+
+Redeploy, sin cambio de `verify_jwt`: `mobbex_create_qr`, `payway`, `getnet`, `nave`, `gocuotas` y `directo`. Por los `_shared` tocados (`nave.ts`, `nave_server.ts`, `getnet.ts`, `getnet_server.ts`), redeployar también `nave_point`, `nave_webhook`, `clover_point` y `payment_provider_data`. Los cambios de Getnet son aditivos para `getnet_webhook`, `getnet_checkout` y `set_payment_secret`, que se pueden redeployar con la tanda. Sin migración.
+
+### Verificación
+
+`tests/unit/pay12QrTiming.test.ts` revisa con el AST cada Edge (más `modo_create_qr` y `pagos360` como referencia): `edgeTimer` y `Server-Timing` en el helper `json`, auth y body en la misma ronda, gating en la ronda de la credencial y después de la membresía, proveedor después del chequeo de gating, id generado e insert sin bloquear al proveedor, y las claves de la respuesta de create. `tests/unit/tokenCache.test.ts` prueba la clave sin secreto, el vencimiento y la renovación, el descarte tras un 401 y que Nave no reusa el token con otro secreto. `tests/unit/edgeMembership.test.ts` suma las Edges nuevas a "membresía antes de la credencial". `deno check` de las 6 Edges y de las que importan los `_shared` tocados. Queda pendiente el curl en prod que pide la tarjeta (`Server-Timing` en un create sin credenciales), después del redeploy.
+
 ---
 
 ## ADR-288: Nota de débito del negocio: ND A, B o C asociada a la factura (FIS-012)

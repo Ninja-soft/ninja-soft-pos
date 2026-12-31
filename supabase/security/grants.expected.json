@@ -9719,6 +9719,27 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "payment_provider_alert_key(p_provider text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "payment_provider_alert_rules()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=5s,lock_timeout=2s",
+      "secdef": true,
+      "sig": "payment_provider_alerts_collect()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "payment_terminals_rules()"
@@ -17189,6 +17210,15 @@
       "kind": "r",
       "name": "payment_plans",
       "policies": 7,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "payment_provider_alerts",
+      "policies": 1,
       "rls": true
     },
     {

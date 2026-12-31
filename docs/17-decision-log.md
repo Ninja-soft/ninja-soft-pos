@@ -10073,3 +10073,43 @@ Redeploy de la Edge `pending_charges_sync` (sin migración). El incidente abiert
 ### Verificación
 
 `tests/unit/jobLog.test.ts` (403 forbidden sin fila ni incidente y con `job_auth_rejected`; 503 / 401 / 403 con otro código siguen siendo error), `tests/unit/cronAuth.test.ts` (sin header 403, sin token cargado 503 `cron_secret_not_configured`), `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+---
+
+## ADR-279: Las bases efímeras de CI no salen a internet: egress de Docker cortado antes de `supabase start` y verificado con un canario de pg_net (SEC-70)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-208 (OPS-58), ADR-242 (OPS-61), ADR-278 (OPS-68)
+
+### Contexto
+
+ADR-278 dejó claro el origen de los 403 en `pending_charges_sync`: los `supabase start` de CI (`restore-drill.yml`, `perf.yml`, también `ci.yml` y `ci-cli-canary.yml`) aplican migraciones viejas que programan jobs pg_cron con la URL de las Edge de **producción** fija, y desde la primera hasta `20270205120000_ops61_cron_urls_from_secret` (~1 min) pg_cron de la base de CI las dispara por pg_net (`user_agent pg_net/0.20.4`, IPs de runners). La Edge rechaza (secreto ajeno), pero una base de CI nunca debería llegar a prod. Las migraciones aplicadas son inmutables (lint M6) y una migración nueva corre después de la ventana; `unschedule-prod-crons.mjs` (ADR-208) corre recién al terminar `supabase start`.
+
+Migraciones con la URL de prod literal (todas anteriores al cutoff de `cronMigrationsLint`, `20270201200000`): `20260608420000_email_autosend` (`dispatch-system-emails`; además siembra el **anon JWT de prod** en `platform_secrets.internal_cron.apikey`), `20261011200100_cuenta_corriente_v2_rpc` (`account-reminders`), `20261014100000_cobros_en_espera` (`pending-charges-sync`, cada 2 min: el único que se veía), `20261024100100_conciliacion_procesadores` (`settlements-sync`), `20261025100100_nubceo_cron` (`nubceo-sync`), `20261101100200_arca_cron` (`arca-wsfe`), `20261110200300_canales_delivery_cron` (`delivery-channels`), `20261110300300_envios_cron` (`shipping-worker`), `20261110400300_mercadolibre_cron` (`ml-worker`, `ml-tokens`, `ml-reconcile`), `20261110500000_catalogo_sync_railway` y `20261111400000_catalogo_sync_config` (`catalog-sync-continue`), `20261126100000_cobranza_360` (`platform-mp-reconcile`), `20261127100300_ml_gestor_cron` (`ml-reputation`), `20261130100000_cotizacion_dolar_api` y `20261225100000_fx_sync_dias_habiles` (`platform-fx-sync`), `20261209100200_mercadolibre_full_cron` (`ml-full-sync`), `20261224100000_addon_email_cobro` (`platform-mp-amount-sync`), `20270114100000_h162_alertas` (`alerts-email`), `20270201200000_sec40_audit_anchors` (`audit-anchor`). OPS-61 los reescribe a `platform_secrets.internal_cron ->> 'url'` (sin `url` en una base nueva quedan sin destino).
+
+Fuera de pg_cron: `20270106100000_billing_robusto` define `platform_request_mp_amount_sync()` con la URL de prod **en el cuerpo de la función** (OPS-61 sólo reescribe `cron.job`), y el trigger `platform_payments_mp_amount_sync` la llama al aprobarse un `platform_payments` de un negocio con suscripción MP. En una base nueva no es una ventana: queda para siempre.
+
+### Decisión
+
+1. **Cortar el egress de los contenedores en el runner, antes de `supabase start`** (`scripts/db/block-container-egress.sh`): una regla en `DOCKER-USER` rechaza toda conexión **nueva** que entra por un bridge de Docker (`br-+`, la red `supabase_network_<project_id>` del CLI, y `docker0`) y sale por una interfaz que no es un bridge. Siguen andando contenedor ↔ contenedor, host ↔ contenedor por los puertos publicados (van por OUTPUT/INPUT, no por FORWARD), las respuestas de conexiones establecidas, el pull de imágenes y el DNS embebido (los hace dockerd en el host). No depende del DNS ni de las IP de prod (Cloudflare). Cubre a la vez la ventana de pg_cron, el trigger de `billing_robusto` y cualquier otro `net.http_post` a un host real. Ningún servicio del stack local necesita internet (`edge_runtime`, `analytics`, `studio` e `inbucket` apagados en `config.toml`).
+2. **Verificarlo después**, en el mismo paso que desprograma los crons: `node scripts/db/unschedule-prod-crons.mjs --assert-egress-blocked` falla si (a) algún pedido de pg_net de la base recibió una **respuesta HTTP** (`net._http_response.status_code` no nulo: llegó a un servidor real durante el arranque) o (b) un pedido **canario** de pg_net a `https://example.com/` (nunca a prod) no termina con error de conexión. Así la regla no puede quedar rota en silencio (cambio de runner, de Docker o de firewall). Sin el flag (dev local) sólo avisa de (a).
+3. Los 6 jobs que levantan Supabase (`ci.yml` `rls` y `e2e-full`, `ci-cli-canary.yml` `rls-latest`, `perf.yml` `carga-3-sucursales` y `explain-hot`, `restore-drill.yml`) corren el script antes de `supabase start` y el flag después. `tests/unit/ciDbEgress.test.ts` falla si un job nuevo que corre `supabase start` / `db reset` no lo hace.
+
+### Alternativas descartadas
+
+- **Hook pre-migración en la base** (`supabase/roles.sql`, que el CLI aplica antes de las migraciones): corre como `postgres` (no superusuario) en un batch transaccional, así que no puede `ALTER SYSTEM SET cron.launch_active_jobs = off` (el mismo truco que usa el CLI al restaurar un backup) ni poner triggers en `cron.job` / `net.http_request_queue` (son de `supabase_admin`). `[db.settings]` de `config.toml` es una lista cerrada de parámetros sin los de pg_cron / pg_net; `config.toml` no se toca.
+- **Arrancar sin migraciones, apagar pg_cron como `supabase_admin` y después `supabase migration up`**: robusto, pero reemplaza el camino de `supabase start` (seed incluido) en 6 jobs y deja de probar lo que se despliega.
+- **Watcher en segundo plano que desprograma apenas aparece el job**: carrera.
+- **Resolver el host de prod a 0.0.0.0** (`/etc/hosts` del runner): los contenedores usan el DNS embebido de Docker, no el `/etc/hosts` del host; y el CLI no expone `--add-host`. Bloquear por IP: las de prod son de Cloudflare, compartidas y cambian.
+- **Red `--internal` vía `supabase start --network-id`**: sin salida, pero no publica puertos al host y los tests usan `127.0.0.1:5432x`.
+- **Squash / baseline de migraciones sin URLs de prod**: arregla también dev local y staging, pero es mucho más grande (reescribe la historia de `schema_migrations` y el drift contra prod). Queda como deuda.
+
+### Riesgos y deuda
+
+- **Dev local** (`pnpm db:start` / `db:reset`, Docker Desktop) **sigue con la ventana**: el firewall de la VM de Docker Desktop no se maneja desde el repo. Mitigan `unschedule-prod-crons.mjs` encadenado (ahora además avisa si algún pedido recibió respuesta) y ADR-278 (el 403 no ensucia `ops_job_runs`). Se cierra con el baseline.
+- **Staging bootstrap** (`scripts/staging-bootstrap.mjs`, manual y raro): `supabase db push` a un proyecto hospedado tiene la misma ventana y no se puede bloquear desde acá. Documentado; se cierra con el baseline.
+- **`platform_request_mp_amount_sync()`** conserva la URL de prod literal en dev local y staging. Seguimiento propuesto (SEC-70b): migración que la arme con `platform_secrets.internal_cron ->> 'url'` y devuelva null sin `url` (en prod ya está cargada, OPS-61). Necesita OK de deploy.
+- Si un test futuro necesita internet desde un contenedor (p. ej. Edge Functions servidas con dependencias remotas), va a fallar con conexión rechazada: es a propósito; habría que abrir sólo ese destino.
+
+### Verificación
+
+`tests/unit/ciDbEgress.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`. En el PR: los jobs `rls`, `e2e-full`, `restore-drill`, `carga-3-sucursales` y `explain-hot` en verde con el paso `--assert-egress-blocked` (canario sin respuesta, 0 respuestas HTTP durante el arranque), y en los logs de prod (lectura) ninguna llamada `pg_net/0.20.4` a `pending_charges_sync` en los minutos de esas corridas.

@@ -15,6 +15,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 - **Pagos · QR más rápido en Mobbex, Payway, Getnet, Nave, GO Cuotas y Directo (PAY-12 · ADR-287).** Estas Edges de cobro ahora siguen el patrón de MP, Pagos360 y MODO. Auth y body van en paralelo. Gating, credencial y ambiente se leen en una sola ronda, después de la membresía. El intent se inserta en paralelo con el pedido al proveedor, que sigue sin salir si el gating falla. Todas las respuestas traen `Server-Timing` y tiempos por etapa en el log. El token OAuth de Getnet queda cacheado por instancia; ante un 401 se renueva y reintenta una vez. Nave suma la huella del secreto a la clave de su caché. No cambian las respuestas, los errores ni el auth. Hay que redeployar `mobbex_create_qr`, `payway`, `getnet`, `nave`, `gocuotas` y `directo`, y también `nave_point`, `nave_webhook`, `clover_point` y `payment_provider_data` por los `_shared` tocados. Sin migración. Tests en `tests/unit/pay12QrTiming.test.ts` y `tests/unit/tokenCache.test.ts`.
 
+### Added
+
+- **Promociones · segmentos de cliente en el motor (PRD-04 · ADR-286).** Las promos pueden limitarse a grupos de clientes (`customer_group_ids`) o a segmentos (`customer_segments`: nuevos, frecuentes con N compras en D días —default 3 en 90—, cumpleañeros del mes AR o cualquier cliente registrado). `_promo_evaluate` calcula los hechos del cliente en el servidor y `_promo_applies` los evalúa, sin recrear `create_sale`; el POS los pide con `promotion_customer_facts` y el motor TS es espejo exacto. Feature nueva `promociones_segmentos` (OPTIONAL, mismos planes que `promociones`), con gating en el trigger de `promotions` (`feature_not_in_plan`) y en el motor (sin la feature, la promo con segmento no aplica). Las promos sin segmento no cambian. La UI es PRD-05. Tests: casos nuevos en `tests/fixtures/promoMatrix.ts`, `tests/unit/createSalePromoIntegrity.test.ts` y `tests/integration/rls-promociones-segmentos.test.ts`. Migración `20270210140000_prd04_segmentos_promo.sql`.
+
 ---
 
 ## [0.2.16] - 2026-12-31

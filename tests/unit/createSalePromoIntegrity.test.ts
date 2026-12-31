@@ -7,7 +7,7 @@
 //      cupón con tope (F9 · H54), en el mismo orden que el POS.
 // La matriz del motor (TS y SQL) está en tests/fixtures/promoMatrix.ts; el
 // comportamiento contra la base, en tests/integration/rls-promociones-create-sale.test.ts.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -159,5 +159,83 @@ describe("create_sale vigente · promos con precio libre, seña, reserva y cupó
     const coupon = B.slice(at("v_coupon_disc := case when v_coupon.discount_type = 'percent'"), at("v_total_pre :="));
     expect(coupon).not.toContain(ws("then v_subtotal * coalesce(v_coupon.discount_value, 0) / 100"));
     expect(coupon).toContain(ws("then round(v_coupon_base * coalesce(v_coupon.discount_value, 0) / 100, 2)"));
+  });
+});
+
+// PRD-04 (ADR-286): segmentos de cliente. create_sale NO se recrea: el motor
+// recibe customer_id en el contexto y _promo_evaluate le agrega los hechos del
+// cliente. Estos chequeos fijan ese contrato; la paridad de las reglas está en
+// los casos "segmento:" / "grupo:" de tests/fixtures/promoMatrix.ts y el
+// comportamiento contra la base, en tests/integration/rls-promociones-segmentos.test.ts.
+describe("create_sale vigente · segmentos de cliente (PRD-04)", () => {
+  const PRD04 = "20270210140000_prd04_segmentos_promo.sql";
+  const migrations = readdirSync(join(process.cwd(), "supabase", "migrations"))
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  /** Cuerpo de la última definición de una función (sin espacios de más). */
+  const lastDef = (fn: string) => {
+    const re = new RegExp(`create or replace function (public\\.)?${fn}\\(`);
+    let found: { file: string; body: string } | null = null;
+    for (const f of migrations) {
+      const sql = read(join("supabase", "migrations", f));
+      const m = re.exec(sql);
+      if (!m) continue;
+      const end = sql.indexOf("$$;", sql.indexOf("$$", m.index) + 2);
+      found = { file: f, body: ws(sql.slice(m.index, end)) };
+    }
+    expect(found, fn).not.toBeNull();
+    return found!;
+  };
+
+  it("PRD-04 no recrea create_sale: el contexto del motor ya lleva el cliente", () => {
+    expect(defs.map((d) => d.file)).not.toContain(PRD04);
+    const ctx = B.slice(at("v_promo_ctx := jsonb_build_object("), at("perform pg_advisory_xact_lock(hashtext('promo_use:'"));
+    expect(ctx).toContain(ws("'customer_id', p_customer_id,"));
+    // El cliente que llega en p_ctx no puede traer sus propios hechos.
+    expect(ctx).not.toContain("'customer',");
+  });
+
+  it("_promo_evaluate vigente calcula los hechos en el servidor y gatea la feature", () => {
+    const ev = lastDef("_promo_evaluate");
+    expect(ev.file).toBe(PRD04);
+    expect(ev.body).toContain(ws("if not tenant_has_feature_for(p_tenant, 'promociones_segmentos') then"));
+    expect(ev.body).toContain(ws("where not _promo_has_segments(x);"));
+    expect(ev.body).toContain(ws("v_facts := _promo_customer_facts(p_tenant, v_cust, _promo_segment_days(v_promos));"));
+    // Los hechos van DESPUÉS de p_ctx en el merge: pisan lo que mande el que llama.
+    expect(ev.body).toContain(ws("coalesce(p_ctx, '{}'::jsonb) || jsonb_build_object("));
+    expect(ev.body).toContain(ws("'customer', v_facts));"));
+    // Sigue siendo SECURITY DEFINER con search_path fijo y la feature base.
+    expect(ev.body).toContain(ws("security definer set search_path = public, pg_temp"));
+    expect(ev.body).toContain(ws("not tenant_has_feature_for(p_tenant, 'promociones')"));
+  });
+
+  it("_promo_applies vigente evalúa el segmento antes que los pagos, igual que promoApplies", () => {
+    const ap = lastDef("_promo_applies");
+    expect(ap.file).toBe(PRD04);
+    expect(ap.body.indexOf("_promo_customer_ok(p, p_ctx)")).toBeGreaterThan(0);
+    expect(ap.body.indexOf("_promo_customer_ok(p, p_ctx)")).toBeLessThan(ap.body.indexOf("_promo_payments_ok(p, p_ctx)"));
+    const ts = ws(read("lib/promotions/engine.ts"));
+    expect(ts.indexOf("if (!customerOk(promo, ctx)) return false;")).toBeGreaterThan(0);
+    expect(ts.indexOf("if (!customerOk(promo, ctx)) return false;")).toBeLessThan(
+      ts.indexOf("if (!paymentsOk(promo, ctx)) return false;"),
+    );
+  });
+
+  it("los defaults de 'frecuente' son los mismos en SQL y TS (3 compras en 90 días)", () => {
+    const ok = lastDef("_promo_customer_ok").body;
+    expect(ok).toContain(ws("v_days int := coalesce(nullif(p ->> 'frequent_days', '')::int, 90);"));
+    expect(ok).toContain(ws("v_min int := coalesce(nullif(p ->> 'frequent_min_purchases', '')::int, 3);"));
+    expect(lastDef("_promo_segment_days").body).toContain(ws("coalesce(nullif(x ->> 'frequent_days', '')::int, 90)"));
+    const ts = read("lib/promotions/engine.ts");
+    expect(ts).toContain("export const FREQUENT_DEFAULT_MIN = 3;");
+    expect(ts).toContain("export const FREQUENT_DEFAULT_DAYS = 90;");
+  });
+
+  it("el POS pide los hechos del cliente con la misma RPC y lee las columnas de segmento", () => {
+    expect(read("modules/promotions/api.ts")).toMatch(
+      /customer_group_ids, customer_segments, frequent_min_purchases, frequent_days/,
+    );
+    expect(read("modules/promotions/api.ts")).toContain('rpc("promotion_customer_facts"');
+    expect(read("modules/pos/screen/usePosPricing.ts")).toContain("customer: customerFacts ?? null");
   });
 });

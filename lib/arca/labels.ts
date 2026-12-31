@@ -531,6 +531,7 @@ export function arcaErrorMessage(e: unknown): string {
   const msg = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e ?? "");
   const map: [RegExp, string][] = [
     [/feature_not_in_plan/, "Tu plan no incluye la facturación electrónica."],
+    [/feature_disabled: arca_debit_notes/, "Las notas de débito todavía no están habilitadas para tu negocio."],
     [/owner_required/, "Sólo el dueño puede pasar a facturar en real."],
     [/forbidden/, "Sólo el dueño o un encargado pueden hacer esto."],
     [/fiscal_data_missing/, "Primero cargá la CUIT y la condición frente al IVA en Configuración > Impuestos."],

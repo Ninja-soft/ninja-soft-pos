@@ -10176,3 +10176,165 @@ Un lote de cierre de 20.000 ofertas con ~2,5 % viejas baja de 145,6 a 32,7 ms. A
 
 Recrear los índices con su definición original (está en la migración que los creó; lista en `tests/unit/ops67IndicesRedundantes.test.ts`). Para el cierre, recrear `catalog_sync_close_store_batch` desde `20261115200000_catalogo_sin_ean.sql`.
 
+
+---
+
+## ADR-282: Las Edges de cobro aceptan `expired` como origen de una aprobación verificada y el barrido de intents suma esos proveedores (PAY-26)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210100000_pay26_expire_sweep_providers.sql` · **Edge:** sí (ver Deploy) · **Base:** PAY-01 (`20270119100200_intents_expire_sweep.sql`), ADR-188, ADR-225
+
+### Contexto
+
+PAY-01 creó `payment_intents_expire_sweep()`, que pasa a `expired` los intents `pending` de más de 72 h (cupón: 4 días) sin llamar al proveedor. Dejó afuera a Talo, Ualá Bis, Viumi, Directo, GO Cuotas, Getnet, Pagos360, Nave / Nave Point y Mercado Pago Point, porque sus Edges sólo acreditaban sobre `pending`. En los `*_server.ts` el update era `.in("status", ["pending", ...])`, en Getnet `.eq("status", "pending")` y `["pending", "rejected"]` en el webhook. En Pagos360, Nave (`syncIntent`) y el poll de `mp_point` había un early-return si el intent no estaba `pending`. Vencerlos habría perdido el pago tardío. Esos intents seguían `pending` para siempre.
+
+### Decisión
+
+1. **Regla compartida pura** en `supabase/functions/_shared/intentTransitions.ts`:
+   - `intentUpdateFrom(provider, next, via)` devuelve `["pending", "expired"]` para `approved`, más los terminales que ya pisaba el webhook de cada proveedor (`rejected` / `cancelled` en Talo, Ualá Bis, Viumi, Directo y GO Cuotas; `rejected` en Getnet).
+   - Cualquier otra decisión sigue saliendo sólo de `pending`: un vencido nunca pasa a `rejected` ni a `cancelled`.
+   - `canReceiveApproval(status)` (pending o expired) reemplaza a los early-returns.
+2. **Por Edge:**
+   - Los cinco `*_server.ts` y `getnet_webhook` arman su from-list con `intentUpdateFrom`.
+   - `getnet` (poll) re-consulta un vencido. Sólo una aprobación lo cambia; para el resto devuelve el estado local, sin escribir.
+   - `getnet_checkout` acredita desde `pending` / `expired` el cobro que ya estaba en curso. **Cobrar** con tarjeta sigue exigiendo `pending`: no se cobra un link vencido.
+   - Pagos360 (`syncPagos360Intent`) y Nave (`syncIntent`) re-consultan un vencido. En Nave, `applyPaymentEvaluation` ya acreditaba sobre cualquier estado no `approved`; la baja de la payment_request ya no cancela un vencido.
+   - `mp_point` re-consulta un vencido sólo en `status`, nunca en `cancel`. Por Orders API `_mp_intent_transition` ya aprobaba con `only_pending = false`; en legacy el update ya era `neq approved`.
+3. **Barrido:** una migración nueva recrea `payment_intents_expire_sweep()` con el **mismo cuerpo** de PAY-01. Suma `talo`, `ualabis`, `viumi`, `directo`, `gocuotas`, `getnet`, `pagos360`, `nave`, `nave_point` y `mercadopago_point`. Talo es una transferencia a CVU y usa la ventana de 4 días del cupón, como pedía PAY-01. Mismos `SECURITY DEFINER`, `search_path = public, pg_temp`, `revoke` a public / anon / authenticated y `grant` a service_role. El cron `payment-intents-expire` llama por nombre y no se toca.
+4. **Idempotencia y venta:** se hace lo mismo que PAY-01 con MP.
+   - El update sigue siendo condicional (`.in("status", from)`) y la auditoría sólo se escribe si cambió una fila. Un reintento del webhook o un poll en paralelo no repiten la transición.
+   - La aprobación tardía **no** crea la venta sola. El barrido no vence intents con cobro en espera vivo, venta pausada sin usar o link de percepción vigente. Si igual hay uno vencido / cancelado, el trigger `pending_charges_on_intent_status` lo marca `paid` con `needs_review` y `paused_sales_on_intent` marca `needs_review`.
+   - El pago queda `approved` sin `sale_id` y la conciliación de Cobros QR lo muestra como "aprobado sin venta". Por eso no hay doble venta ni doble pago.
+
+### Alternativas descartadas
+
+- **Seguir sin vencer esos proveedores**: los intents abandonados quedan `pending` para siempre y ensucian Cobros QR (el problema que resolvió PAY-01).
+- **Cancelar del lado del proveedor al vencer**: la decisión de PAY-01 fue no llamar al proveedor. Además, algunos (Talo, transferencia) no se pueden cancelar.
+- **Dejar que un vencido pase a rejected / cancelled**: no aporta nada, porque el pago no entró, y perdería la marca de "vencido por el barrido".
+
+### Riesgos
+
+- Un intent de Mercado Pago Point que quedó en el lector más de 72 h se vence. Si el lector lo cobra después, se acredita en el próximo `status` (poll o conciliación), no por webhook (como antes).
+- Pagos360 y los polls sólo detectan la aprobación tardía si alguien re-consulta el intent. Talo, Ualá Bis, Viumi, Directo, GO Cuotas, Getnet y Nave también la reciben por webhook.
+
+### Deploy
+
+Redeploy de las Edges: `talo`, `talo_webhook`, `ualabis`, `ualabis_webhook`, `viumi`, `viumi_webhook`, `directo`, `directo_webhook`, `gocuotas`, `gocuotas_webhook`, `getnet`, `getnet_webhook`, `getnet_checkout`, `pagos360`, `nave`, `nave_point`, `nave_webhook`, `mp_point` y `pending_charges_sync` (importa los `*_server.ts`). **Orden:** primero las Edges y después la migración. Si la migración va antes, un pago tardío sobre un intent recién vencido no se acreditaría hasta el redeploy.
+
+### Verificación
+
+`tests/unit/intentTransitions.test.ts` cubre la from-list de cada proveedor, que cada Edge use la regla y la migración (lista, ventanas, exclusiones, SECURITY DEFINER, grants). Además, `tests/unit/getnetWebhook.test.ts` y `tests/unit/naveWebhook.test.ts` (vencido + aprobación → approved una sola vez; vencido + rechazo / baja → sigue expired) y `tests/integration/rls-intents-expire.test.ts` (los proveedores nuevos se vencen, Talo a los 4 días, un vencido de Getnet aprueba una sola vez). También `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+---
+
+## ADR-283: Monitor fiscal con numeración por serie, métricas de 24 h (`arca_monitor_stats`) y reproceso en lote (FIS-010)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210110000_fis010_arca_monitor_stats.sql` · **Edge:** sí (`arca_wsfe`, acción `chequear_serie`) · **Base:** ADR-072, ADR-243 (FIS-009)
+
+### Contexto
+
+`components/arca/ArcaMonitor.tsx` mostraba cola, errores, última conexión, dead-letter (sólo el número) y CAEA. Faltaba ver por serie y sucursal la tasa de aprobación y la demora de las últimas 24 h, los desfasajes de numeración que FIS-009 ya graba en `arca_series_checks`, y reprocesar varios comprobantes sin reintentos de una vez.
+
+### Decisión
+
+1. **RPC de lectura `arca_monitor_stats(p_store_id uuid default null, p_pto_vta integer default null)`** (migración nueva): `SECURITY DEFINER`, `STABLE`, `set search_path = public, pg_temp`. Toma el negocio de `current_tenant_id()` (sin parámetro de negocio) y exige `arca_can_manage()` o `internal_scope()`, el mismo criterio que la RLS de `fiscal_document_events`. Además recorta por sucursal con `user_allowed_store_ids()` (como `sales_branch_scope`): comprobantes de sucursales visibles o sin sucursal. Cuenta los eventos de las últimas 24 h con documento y outcome de intento (`aprobado`, `rechazado`, `reintentar`, `requiere_accion`, `dead_letter`), sin los del reenvío por email; devuelve aprobados, rechazados, reintentos, dead-letter, intentos, `p95_ms` (`percentile_cont(0.95)` de `duration_ms`) y el mismo detalle por serie (ambiente, PV, tipo). Grants: `revoke all from public, anon, authenticated` + `grant execute to authenticated`; entrada nueva en `grants.expected.json`.
+2. **"Chequear ahora"** por serie: acción nueva `chequear_serie` de la Edge `arca_wsfe` (dueño o encargado, `arca_edge_guard`). Reusa lo de FIS-009: `askUltimo` (FECompUltimoAutorizado) y `arca_series_check_record` (sigue siendo sólo service_role), así que clasifica, avisa y abre/resuelve el incidente igual que el cron. Sólo para series que ya están en `arca_series_checks` (no crea series nuevas desde el navegador) y no aplica en homologación con delegación. Audita `arca_series_check_manual`. Sólo informa: nunca toca la numeración.
+3. **Semáforo** (`lib/arca/monitor.ts`, puro): verde = coincide y se chequeó en 24 h; ámbar = error al consultar o chequeo de más de 24 h; rojo = `drift_ahead` o `drift_behind`. Cada fila trae el texto en palabras y un `Badge`, no sólo el color.
+4. **Filtro por sucursal y PV** (`Select` del sistema): se aplica a las métricas (RPC), a la numeración, a la lista de comprobantes y al panel de sin reintentos. Los PV salen de sucursales, cajas y series.
+5. **Reproceso en lote** de dead-letter (`status = requiere_accion` y `dead_letter_at` no nulo) con selección múltiple: de a uno por `arca_document_retry` (valida rol, feature y estado, y audita cada uno), hasta **50 por vez** (decisión por defecto de la tarjeta), y después una sola llamada a `emitir` para procesar la cola (si falla, queda para el cron).
+
+### Alternativas descartadas
+
+- **Grabar el chequeo manual con una RPC `authenticated`**: abriría `arca_series_check_record` (que escribe avisos e incidentes) al navegador; el valor de ARCA tiene que venir de la Edge.
+- **RPC de reproceso en lote en SQL**: duplicaría `arca_document_retry`; 50 llamadas secuenciales alcanzan y cada una queda auditada.
+- **Métricas leídas por RLS desde el navegador**: traería cada evento al cliente y no respetaría el alcance por sucursal (la RLS de eventos es por negocio).
+
+### Riesgos
+
+- Hasta desplegar `arca_wsfe`, "Chequear ahora" responde `invalid_action` y el monitor lo muestra como error (el resto funciona con sólo la migración).
+- `arca_monitor_stats` recorre los eventos de 24 h del negocio por `fiscal_document_events_tenant_idx`; con volúmenes muy grandes habría que agregarlos por hora.
+
+### Verificación
+
+`tests/unit/arcaMonitor.test.ts` (semáforo, formatos, lote con tope y forma de la migración/grants), `tests/components/ArcaMonitor.test.tsx`, `tests/integration/fis010-arca-monitor-stats.test.ts` (job `rls`: conteos, p95, filtros, alcance por negocio y rol), `pnpm lint`, `pnpm typecheck`, `pnpm test`. Deploy: migración + `arca_wsfe` con el OK de deploy.
+
+### Rollback
+
+`drop function public.arca_monitor_stats(uuid, integer);` (y su entrada de `grants.expected.json`); redeploy de `arca_wsfe` sin la acción `chequear_serie`. El monitor deja de mostrar métricas y el chequeo manual; nada más depende de esto.
+
+---
+
+## ADR-284: Margen por promoción en `promotion_performance` (PRD-03 · H56)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210120000_prd03_margen_promocion.sql` · **Edge:** no · **Base:** ADR-074 (motor de promociones), ADR-088 (reparto por línea), ADR-174 (costo en la venta)
+
+### Contexto
+
+El reporte de rendimiento de promociones (`promotion_performance`, última versión en `20261102100200_promociones_motor.sql`) daba uso, descuento y facturación, sin margen. Con `sale_items.unit_cost` (ADR-174) y `sale_items.promo_discount` (ADR-088) ya se puede saber cuánto dejó cada promo. Los regalos (`sale_promotions.kind = 'gift'`) sí figuraban en las filas, aunque el modal decía que no.
+
+### Decisión
+
+1. Se recrea `promotion_performance` con la misma firma (grants iguales: `authenticated`, sin `anon`; SECURITY DEFINER con `search_path = public, pg_temp`). Pasa a plpgsql para validar antes de leer.
+2. **Gating server-side:** exige `tenant_has_feature_for(tenant, 'promociones')` (OPTIONAL); sin la feature, `feature_not_in_plan: promociones`. Antes no tenía ningún gate.
+3. **Costo sólo con `reports.costs`** (`has_capability`, como el resto de los reportes con costo). Sin el permiso `cost`, `margin`, `margin_pct`, `cost_coverage` y `approx` vuelven null y `costs_visible = false`; uso, descuento y facturación siguen igual.
+4. **Líneas alcanzadas:** las de la venta con `promo_discount > 0`. Si la venta no tiene ninguna (promo vieja de `sales.promo_id`), todas sus líneas. `sale_promotions.detail.lines` es un arreglo por índice de `p_items` y `sale_items` no guarda ese índice, así que con varias promos de descuento apiladas en una venta cada línea se reparte entre ellas según su parte del descuento de la venta (aproximación; exacto con una sola promo, el caso común).
+5. **Margen** = neto de las líneas con costo (`net_amount`, sin IVA y con su parte de los descuentos; si falta, `subtotal − promo_discount`) − Σ cantidad × `unit_cost`. Las líneas sin costo no entran (no inflan el margen) y bajan `cost_coverage` (% de líneas con costo). `margin_pct = margin / neto con costo`.
+6. **Regalos:** `gifts_value` (valor de lista de lo regalado) separado; el costo de lo regalado (renglón de ese producto en la venta) cuenta como costo y margen negativo de la promo de regalo.
+7. **Costo aproximado:** una línea con `cost_source = 'backfill'` marca `approx` y el modal avisa, igual que Reportes › Gestión (ADR-174).
+8. El cálculo tiene espejo puro en `lib/promotions/margin.ts` (`promoMargin`), que usa el test de integración para el valor esperado.
+
+### Riesgos
+
+- Las devoluciones no se descuentan (igual que antes en este reporte): una venta con promo devuelta sigue sumando su margen.
+- Con promos apiladas el reparto por línea es proporcional al descuento, no el reparto exacto del motor.
+- Un negocio que bajó de plan y conserva ventas con promo ya no ve el reporte (recibe `feature_not_in_plan`).
+
+### Rollback
+
+Recrear `promotion_performance` desde `20261102100200_promociones_motor.sql` (misma firma y grants) y volver `PromotionPerfModal` a las columnas anteriores (los campos nuevos son opcionales en `PromotionPerfReport`).
+
+---
+
+## ADR-285: Datos del procesador para Mobbex, MODO, Pagos360, Ualá Bis, Viumi, Talo, dLocal Go y Directo (PAY-11)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada
+- **Relacionadas:** ADR-061 (datos del procesador), PAY-05 (fixtures de contrato y anti-PAN)
+
+### Contexto
+
+`normalizeProcessorPayment` (`_shared/processorData.ts`) sólo cubría Mercado Pago, Payway, Nave, GO Cuotas, Clover y Getnet. Para el resto, `payment_provider_data` respondía `no_api` y el detalle de la venta (`ProcessorDataPanel`) no mostraba estado, cuotas, comisión ni neto, aunque cada Edge de cobro ya re-consulta al proveedor con el id guardado en el intent.
+
+### Decisión
+
+1. **Normalizadores nuevos** (archivo puro, sin imports): `normalizeMobbexOperation`, `normalizeModoIntention`, `normalizePagos360Request`, `normalizeUalaOrder`, `normalizeViumiOrder`, `normalizeTaloPayment`, `normalizeDlocalPayment` y `normalizeDirectoOrder`, cableados en el `switch`. Leen sólo los campos que ya leen las Edge de cobro o que figuran en la doc pública citada en `tests/fixtures/payments/` y en `docs/44`, `47`, `48` y `49`:
+   - **Mobbex:** estado por código (mismo criterio que `mobbexStatus`), id, referencia y bruto = `requestedTotal` (lo que pidió el checkout; `total` puede sumar la financiación que paga el comprador).
+   - **MODO:** sólo estado y monto (`price`). La intención no informa más.
+   - **Pagos360:** `state`, `first_total`, `created_at` y `request_result[].paid_at`. `reverted` = devuelto.
+   - **Ualá Bis:** `commissions[].amount` y `taxes[].held_tax` **sólo en APPROVED** (la doc dice que en otro estado vienen vacíos), cuotas (`customer.card.installments`), marca (`issuer`) y últimos 4 del `pan` enmascarado, y `changelog[]` para la línea de tiempo.
+   - **Viumi:** estado de la orden y del pago, bruto en centavos (`price.amount` o la suma de los ítems, como `orderTotalCents`). Sin comisión ni tarjeta a la vista.
+   - **Talo:** `transaction_fields.commission_amount` y `credited_amount` (neto), `total_refunded` y las devoluciones. Transferencia, sin tarjeta.
+   - **dLocal Go:** `balance_fee` y `balance_amount` como comisión y neto **sólo si `balance_currency` es la moneda del cobro**, marca y últimos 4 de `card`.
+   - **Directo:** estado, capital, cuotas, valor de la cuota y número de crédito (sin importar mayúsculas, igual que `_shared/directo.ts`).
+2. **Nunca se estima** (decisión por defecto de la tarjeta): `finish(d, { estimateNet: false })` en los ocho. Sin comisión ni neto informados, el neto queda `null` (los medios viejos siguen igual). El panel lo dice: "X no informa la comisión ni el neto de este cobro".
+3. **Sin PAN ni titular:** de la tarjeta sólo marca y últimos 4 (`first6` y `holder` en null) y nunca el pagador. `payment_provider_data` guarda el crudo de estos ocho medios pasado por `scrubProcessorRaw` (saca PAN enmascarado, BIN, titular, pagador, documento, CUIT / titular de la cuenta de origen y CVU). Los medios viejos no cambian.
+4. **`payment_provider_data` consulta los ocho medios** con la misma re-consulta que su Edge de cobro y la credencial del intent (`secret_store_id`, ADR-057): Mobbex `GET /p/operations/{mp_payment_id}` o el listado por referencia (sólo con referencia = intent; del listado se guarda sólo la operación elegida), MODO `getIntention(preference_id)` (rechaza otra `externalIntentionId`), Pagos360 `GET /payment-request/{preference_id}`, y `getOrder` / `getPayment` / `getOrderStatus` de los clientes de Ualá Bis, Viumi, Talo, dLocal Go y Directo con el ambiente del intent (`mp_env`).
+
+### Deuda / no informado
+
+- Mobbex: la operación de la API trae más datos (medio, cuotas, tarjeta), pero ninguna Edge los lee ni hay una forma verificada en el repo. Quedan null hasta tener una respuesta real de sandbox.
+- Pagos360: comisión y fecha de acreditación no están en la forma que usa el repo; quedan null.
+- Viumi: no hay campos verificados de tarjeta, cuotas ni comisión en `GET /api/v2/orders/{uuid}`.
+- La conciliación (`settlement_lines`) sigue importando automáticamente sólo MP; el sync de Ualá Bis es PAY-14.
+
+### Alternativas descartadas
+
+- **Estimar el neto con las comisiones estimadas (ADR-099):** la tarjeta pide null si el proveedor no lo informa. El estimado ya vive aparte.
+- **Guardar el crudo completo como en MP:** traería PAN enmascarado, titular y CUIT del pagador de la transferencia a `payment_provider_snapshots`.
+
+### Deploy
+
+Redeploy de la Edge `payment_provider_data` (sin cambio de `verify_jwt`). Sin migración. El front (panel y etiquetas) sale con el deploy de la tanda.
+
+### Verificación
+
+`tests/unit/processorData.test.ts`: un caso por proveedor nuevo sobre los fixtures de contrato de PAY-05 y fixtures nuevos de Ualá Bis, Talo y dLocal Go en `tests/fixtures/processorPayments.ts`; el chequeo anti-PAN de PAY-05 sobre esos fixtures nuevos y sobre lo normalizado; `scrubProcessorRaw`. `deno check` de `payment_provider_data`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.

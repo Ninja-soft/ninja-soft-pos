@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CloudOff, RotateCcw, Send } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -18,12 +18,23 @@ import {
   formatFiscalDate,
   formatFiscalNumber,
 } from "@/lib/arca/labels";
-import type { ArcaConfig, DocFilter, FiscalDocument } from "@/modules/arca/api";
-import { useArcaMutations, useFiscalDocuments, useFiscalEvents } from "@/modules/arca/hooks";
+import { posOptions } from "@/lib/arca/monitor";
+import type { ArcaConfig, DocFilter, FiscalDocument, MonitorScope } from "@/modules/arca/api";
+import {
+  useArcaMutations,
+  useDeadLetterDocuments,
+  useFiscalDocuments,
+  useFiscalEvents,
+  useMonitorStats,
+  useSeriesChecks,
+} from "@/modules/arca/hooks";
+import { DeadLetterPanel, MonitorFilters, SeriesPanel, StatsPanel } from "./ArcaMonitorPanels";
 import { Dot, FiscalStatusBadge, fmtDateTime } from "./shared";
 
 // Monitor de la facturación electrónica (ADR-072): cola, errores con su
-// explicación, última conexión, reproceso, contingencia CAEA.
+// explicación, última conexión, reproceso, contingencia CAEA. FIS-010
+// (ADR-283): filtro por sucursal y PV, métricas de 24 h, numeración por serie
+// con "Chequear ahora" y reproceso en lote de los que se quedaron sin reintentos.
 
 function Stat({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -44,8 +55,20 @@ export function ArcaMonitor({ config, canWrite }: { config: ArcaConfig; canWrite
   const m = useArcaMutations();
   const [filter, setFilter] = useState<DocFilter>("errores");
   const [detail, setDetail] = useState<FiscalDocument | null>(null);
-  const docs = useFiscalDocuments(filter);
+  const [scope, setScope] = useState<MonitorScope>({ storeId: null, ptoVta: null });
+  const docs = useFiscalDocuments(filter, true, scope);
   const events = useFiscalEvents();
+  const series = useSeriesChecks();
+  const stats = useMonitorStats(scope);
+  const dead = useDeadLetterDocuments(scope, config.dead_letter > 0);
+  const pos = useMemo(() => posOptions(config.stores, series.data ?? []), [config.stores, series.data]);
+  const storePos = useMemo(
+    () => (scope.storeId ? new Set(posOptions(config.stores, [], scope.storeId)) : null),
+    [config.stores, scope.storeId],
+  );
+  const visibleSeries = (series.data ?? []).filter(
+    (x) => (scope.ptoVta == null || x.pto_vta === scope.ptoVta) && (!storePos || storePos.has(x.pto_vta)),
+  );
   const s = config.settings;
   const c = config.counts;
   const pending = (c.pendiente ?? 0) + (c.enviando ?? 0);
@@ -109,6 +132,11 @@ export function ArcaMonitor({ config, canWrite }: { config: ArcaConfig; canWrite
       {s?.last_connection_ok === false && s.last_connection_message && (
         <p className="text-sm text-muted-foreground">Último mensaje de ARCA: {s.last_connection_message}</p>
       )}
+
+      <MonitorFilters stores={config.stores} pos={scope.storeId ? [...(storePos ?? [])] : pos} scope={scope} onChange={setScope} />
+      <StatsPanel stats={stats.data} loading={stats.isLoading} failed={stats.isError} />
+      <SeriesPanel series={visibleSeries} loading={series.isLoading} stats={stats.data} canWrite={canWrite} />
+      <DeadLetterPanel docs={dead.data ?? []} canWrite={canWrite} label={docLabel} />
 
       {/* Contingencia */}
       {(s?.caea_enabled || config.caea.length > 0) && (

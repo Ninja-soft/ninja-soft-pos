@@ -28,6 +28,7 @@
 // =============================================================================
 import { readJsonLimited } from "./requestGuard.ts";
 import { checkHookToken } from "./hookToken.ts";
+import { intentUpdateFrom } from "./intentTransitions.ts";
 import {
   decideFor,
   extractWebhookIntentId,
@@ -204,9 +205,10 @@ export async function handleGetnetWebhook(req: Request, wh: WebhookCtx, deps: Ge
     if (d.status === "pending") return ok();
 
     wh.done();
-    // approved puede venir después de que el POS lo dio por rechazado; el
-    // resto de los estados sólo resuelve intents pendientes.
-    const from = d.status === "approved" ? ["pending", "rejected"] : ["pending"];
+    // approved puede venir después de que el POS lo dio por rechazado o de
+    // que el barrido lo venció (PAY-26); el resto de los estados sólo
+    // resuelve intents pendientes.
+    const from = intentUpdateFrom("getnet", d.status, "webhook");
     const { data: changed, error: updErr } = await admin
       .from("mp_payment_intents")
       .update({

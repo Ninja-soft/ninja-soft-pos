@@ -13,6 +13,20 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ---
 
+## [0.2.16] - 2026-12-31
+
+### Added
+
+- **Pagos · datos del procesador para Mobbex, MODO, Pagos360, Ualá Bis, Viumi, Talo, dLocal Go y Directo (PAY-11 · ADR-285).** El detalle de la venta ("Datos del procesador") ya consulta estos medios con la misma re-consulta que usa su Edge de cobro y muestra estado, bruto, cuotas, comisión, impuestos y neto cuando el proveedor los informa: comisión e IVA de Ualá Bis (sólo en órdenes aprobadas), comisión y acreditado de Talo, comisión y saldo de dLocal Go (en la misma moneda), cuotas de Ualá Bis y Directo. Lo que el proveedor no informa queda sin dato y el panel lo aclara; nunca se estima. De la tarjeta sólo se guardan la marca y los últimos 4, y el crudo de estos medios se guarda sin PAN, BIN, titular ni pagador. Hay que redeployar `payment_provider_data`. Sin migración. Tests en `tests/unit/processorData.test.ts`.
+- **Facturación · monitor fiscal con numeración por serie, métricas de 24 h y reproceso en lote (FIS-010 · ADR-283).** El monitor suma la tarjeta "Numeración" (cada PV y tipo en verde, ámbar o rojo según `arca_series_checks`, con "Chequear ahora": acción nueva `chequear_serie` de `arca_wsfe`, que reusa la consulta y el registro de FIS-009), las métricas de las últimas 24 h (aprobadas, rechazadas, aprobación y demora p95 del intento, total y por serie) desde la RPC de lectura nueva `arca_monitor_stats` (negocio activo, dueño o encargado, alcance por sucursal), filtro por sucursal y punto de venta, y selección múltiple de los comprobantes sin reintentos para reprocesarlos juntos con `arca_document_retry` (hasta 50 por vez). Tests `tests/unit/arcaMonitor.test.ts`, `tests/components/ArcaMonitor.test.tsx`, `tests/integration/fis010-arca-monitor-stats.test.ts`. Migración `20270210110000_fis010_arca_monitor_stats.sql`; requiere deploy de `arca_wsfe`.
+- **Promociones · margen por promoción en el reporte de rendimiento (PRD-03 · ADR-284).** `promotion_performance` suma por promo el costo (cantidad × `sale_items.unit_cost` de las líneas alcanzadas, ADR-174), el margen (neto sin IVA de las líneas con costo − costo), el % de margen, la cobertura de costo y la marca de costo aproximado (`backfill`); las promos de regalo muestran lo regalado (`gifts_value`) y su costo como margen negativo. El costo sólo llega con `reports.costs` (sin el permiso vuelve null) y el reporte exige la feature `promociones` server-side (`feature_not_in_plan`). `PromotionPerfModal` muestra Margen y Cobertura con sus avisos y el XLSX trae las columnas. Espejo puro `lib/promotions/margin.ts` (`promoMargin`). Tests `tests/unit/promo-margin.test.ts` y `tests/integration/rls-prd03-margen-promocion.test.ts`. Migración `20270210120000_prd03_margen_promocion.sql`.
+
+### Fixed
+
+- **Pagos · un pago tardío sobre un intent vencido se acredita y el barrido vence al resto de los proveedores (PAY-26 · ADR-282).** Talo, Ualá Bis, Viumi, Directo, GO Cuotas, Getnet (webhook, poll y checkout propio), Pagos360, Nave / Nave Point y el poll de Mercado Pago Point aceptan `expired` como origen de una aprobación verificada. La regla está en `_shared/intentTransitions.ts`. Un vencido nunca pasa a rechazado ni cancelado, y cobrar con tarjeta un link vencido sigue bloqueado. El update sigue siendo condicional, así que no hay doble transición ni doble auditoría. La venta no se crea sola: queda "aprobado sin venta" en Cobros QR, como en PAY-01. La migración `20270210100000_pay26_expire_sweep_providers.sql` suma esos proveedores a `payment_intents_expire_sweep()`, con Talo a 4 días, y conserva el cuerpo, SECURITY DEFINER, search_path y grants de PAY-01. Hay que redeployar las Edges de esos proveedores y `pending_charges_sync` **antes** de aplicar la migración. Tests en `tests/unit/intentTransitions.test.ts`, `getnetWebhook.test.ts`, `naveWebhook.test.ts` y `tests/integration/rls-intents-expire.test.ts`.
+
+---
+
 ## [0.2.15] - 2026-12-31
 
 ### Security

@@ -1,9 +1,9 @@
 // =============================================================================
 // Nave (Banco Galicia / Naranja X, plataforma Ranty): lógica PURA compartida por
 // las Edge Functions `nave` (QR + link), `nave_point` (terminal smart_pos) y
-// `nave_webhook`. Sin APIs de Deno ni imports: la importan las Edge con
-// "../_shared/nave.ts" y Vitest con "@/supabase/functions/_shared/nave"
-// (tests/unit/nave.test.ts). ADR-030.
+// `nave_webhook`. Sin APIs de Deno ni imports de URL (sólo ./tokenCache.ts,
+// también puro): la importan las Edge con "../_shared/nave.ts" y Vitest con
+// "@/supabase/functions/_shared/nave" (tests/unit/nave.test.ts). ADR-030.
 //
 // Contrato (docs oficiales developer-portal-doc-mfe-website-mfe.ranty.io, guía
 // "Nave Dynamic QR Integration" V1.1 y la sección Nave Point):
@@ -22,6 +22,7 @@
 //     en el cuerpo: se valida el host (anti-SSRF) o se construye la URL desde la
 //     base confiable, y se acredita sólo con status.name=APPROVED + monto exacto.
 // =============================================================================
+import { credentialCacheKey } from "./tokenCache.ts";
 
 export type NaveEnv = "sandbox" | "prod";
 export type NaveChannel = "qr" | "point";
@@ -338,7 +339,10 @@ export function createNaveClient(opts: {
 }): NaveClient {
   const f = opts.fetchFn ?? fetch;
   const cache = opts.tokenCache ?? MODULE_TOKEN_CACHE;
-  const key = `${opts.env}:${opts.clientId}`;
+  // PAY-12 (ADR-287): clave con la huella del client_secret (nunca en claro):
+  // otro negocio con el mismo client_id y otro secreto no reusa el token, y
+  // rotar el secreto descarta la entrada vieja.
+  const key = credentialCacheKey([opts.env, opts.clientId, opts.audience || NAVE_AUDIENCE_DEFAULT], opts.clientSecret);
 
   async function fetchToken(): Promise<string> {
     const r = await f(naveAuthUrl(opts.env), {

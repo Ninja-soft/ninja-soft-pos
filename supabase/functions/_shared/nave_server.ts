@@ -60,7 +60,16 @@ export async function loadNaveConnection(
   tenantId: string,
   opts: { storeId?: string | null; scopeStoreId?: string | null } = {},
 ): Promise<NaveConnection | null> {
-  const loaded = await loadProviderSecret(admin, tenantId, "nave", opts);
+  // PAY-12 (ADR-287): credencial y ambiente en la misma ronda.
+  const [loaded, { data: methodRow }] = await Promise.all([
+    loadProviderSecret(admin, tenantId, "nave", opts),
+    admin
+      .from("tenant_payment_methods")
+      .select("sandbox")
+      .eq("tenant_id", tenantId)
+      .eq("provider_key", "nave")
+      .maybeSingle(),
+  ]);
   const sec = (loaded?.secrets ?? {}) as {
     client_id?: string;
     client_secret?: string;
@@ -69,12 +78,6 @@ export async function loadNaveConnection(
     audience?: string;
   };
   if (!sec.client_id || !sec.client_secret) return null;
-  const { data: methodRow } = await admin
-    .from("tenant_payment_methods")
-    .select("sandbox")
-    .eq("tenant_id", tenantId)
-    .eq("provider_key", "nave")
-    .maybeSingle();
   const env = naveEnv((methodRow as { sandbox?: boolean } | null)?.sandbox);
   return {
     env,

@@ -28,50 +28,66 @@ import {
   authMember,
   cancelIntent,
   cors,
-  json,
   loadNaveConnection,
   syncIntent,
   type IntentRow,
 } from "../_shared/nave_server.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope } from "../_shared/paymentSecrets.ts";
+import { edgeTimer } from "../_shared/timing.ts"; // PAY-12
 
 // Vida de la intención: alcanza para escanear o abrir el link en el mostrador.
 const QR_DURATION_SECONDS = 15 * 60;
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  // PAY-12 (ADR-287): tiempos por etapa en el log y en Server-Timing (también
+  // en las respuestas de authMember).
+  const timer = edgeTimer("nave");
+  const json = (b: unknown, s = 200) =>
+    new Response(JSON.stringify(b), {
+      status: s,
+      headers: { ...cors, ...timer.headers(), "Content-Type": "application/json" },
+    });
+  const timed = (r: Response) => {
+    const headers = new Headers(r.headers);
+    for (const [k, v] of Object.entries(timer.headers())) headers.set(k, v);
+    return new Response(r.body, { status: r.status, headers });
+  };
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  const ctx = await authMember(req);
-  if (ctx instanceof Response) return ctx;
+  // Auth + membresía y body en paralelo (PAY-12).
+  const [ctx, body] = await Promise.all([
+    authMember(req),
+    req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
+  ]);
+  timer.mark("auth");
+  if (ctx instanceof Response) return timed(ctx);
   const { admin, tenantId, userId, supabaseUrl } = ctx;
-
-  let b: Record<string, unknown>;
-  try {
-    b = await req.json();
-  } catch {
-    return json({ error: "invalid_json" }, 400);
-  }
+  if (!body) return json({ error: "invalid_json" }, 400);
+  const b: Record<string, unknown> = body;
   const action = String(b.action ?? "");
 
   // ADR-057: al crear, la conexión de la sucursal del POS (si tiene una
-  // propia); sobre un intent, la misma con la que se creó.
-  const conn = await loadNaveConnection(
-    admin,
-    tenantId,
+  // propia); sobre un intent, la misma con la que se creó. PAY-12: en create,
+  // la conexión y el plan van en una sola ronda.
+  const [conn, allowed] = await Promise.all([
     action === "create"
-      ? { storeId: bodyStoreId(b) }
-      : { scopeStoreId: await intentSecretScope(admin, String(b.intent_id ?? "")) },
-  );
+      ? loadNaveConnection(admin, tenantId, { storeId: bodyStoreId(b) })
+      : intentSecretScope(admin, String(b.intent_id ?? "")).then((scope) =>
+          loadNaveConnection(admin, tenantId, { scopeStoreId: scope })
+        ),
+    action === "create"
+      ? admin
+          .rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "nave" })
+          .then((r: { data: unknown }) => r.data === true)
+      : Promise.resolve(true),
+  ]);
+  timer.mark("prechecks");
   if (!conn) return json({ error: "not_connected" }, 400);
 
   // ── create ─────────────────────────────────────────────────────────────────
   if (action === "create") {
-    const { data: allowed } = await admin.rpc("tenant_has_feature_for", {
-      p_tenant: tenantId,
-      p_key: "nave",
-    });
-    if (allowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
+    if (!allowed) return json({ error: "payment_method_not_allowed" }, 403);
     if (!conn.posId) return json({ error: "not_connected", detail: "pos_id" }, 400);
 
     const amount = Math.round(Number(b.amount) * 100) / 100;
@@ -79,15 +95,17 @@ Deno.serve(async (req: Request) => {
       return json({ error: "invalid_amount" }, 400);
     }
 
-    const { data: intent, error: intErr } = await insertIntentWithScope(
+    // Id generado acá: el insert del intent corre en paralelo con la
+    // payment_request en Nave (external_payment_id = intent).
+    const intentId = crypto.randomUUID();
+    // .then() arranca la consulta ya (los builders de supabase-js son perezosos).
+    const insP = insertIntentWithScope(
       admin,
-      { tenant_id: tenantId, amount, provider_key: "nave" },
+      { id: intentId, tenant_id: tenantId, amount, provider_key: "nave" },
       conn.scopeStoreId,
-    );
-    if (intErr || !intent) return json({ error: "intent_failed" }, 500);
-    const intentId = (intent as { id: string }).id;
+    ).then((r) => r);
 
-    const body = buildPaymentRequest({
+    const prBody = buildPaymentRequest({
       externalPaymentId: intentId,
       posId: conn.posId,
       amount,
@@ -99,21 +117,30 @@ Deno.serve(async (req: Request) => {
 
     const fail = async (error: string, detail: string, status = 502) => {
       await admin.from("mp_payment_intents").update({ status: "rejected" }).eq("id", intentId);
+      timer.log({ action, error });
       return json({ error, detail: detail.slice(0, 300) }, status);
     };
 
-    // Sin reintento automático del POST: Nave no documenta idempotencia.
-    let r: Response;
+    // Sin reintento automático del POST: Nave no documenta idempotencia (el
+    // cliente sí re-autentica una vez ante un 401, con el token cacheado).
+    let r: Response | null = null;
+    let callErr = "";
     try {
       r = await conn.client.request(
         "POST",
         `${naveApiBase(conn.env, "qr")}/integrations/payment_requests/ecommerce`,
-        body,
+        prBody,
       );
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "";
-      return fail(msg === "nave_auth_failed" ? "nave_auth_failed" : "nave_unreachable", msg);
+      callErr = e instanceof Error ? e.message : "";
     }
+    const { error: intErr } = await insP;
+    timer.mark("provider");
+    if (intErr) {
+      timer.log({ action, error: "intent_failed" });
+      return json({ error: "intent_failed" }, 500);
+    }
+    if (!r) return fail(callErr === "nave_auth_failed" ? "nave_auth_failed" : "nave_unreachable", callErr);
     if (!r.ok) return fail("nave_error", await r.text());
     const pr = (await r.json().catch(() => null)) as {
       id?: string;
@@ -138,6 +165,8 @@ Deno.serve(async (req: Request) => {
       { provider_key: "nave", payment_request_id: pr.id, amount, env: conn.env },
       userId,
     );
+    timer.mark("save");
+    timer.log({ action });
     return json({ intent_id: intentId, init_point: pr.checkout_url, qr_data: pr.qr_data });
   }
 

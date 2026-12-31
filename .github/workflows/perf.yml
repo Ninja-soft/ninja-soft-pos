@@ -6,6 +6,10 @@ name: Perf
 # base no son 127.0.0.1 / localhost. En pull_request corre sólo si el PR toca
 # la prueba (60 s); a mano, 300 s por defecto. No es check requerido: falla
 # sólo con errores de integridad (la latencia se informa en el resumen).
+#
+# OPS-44: job `explain-hot`, planes de las RPC calientes con volumen sintético
+# (supabase/seed-perf.sql) en el mismo tipo de base local. Los planes quedan
+# como artifact `explain-hot`; nunca corre contra producción.
 
 on:
   workflow_dispatch:
@@ -17,7 +21,9 @@ on:
   pull_request:
     paths:
       - scripts/load-3-sucursales.mjs
+      - scripts/explain-hot.mjs
       - supabase/seed-load.sql
+      - supabase/seed-perf.sql
       - .github/workflows/perf.yml
 
 concurrency:
@@ -68,5 +74,46 @@ jobs:
         with:
           name: load-3-sucursales
           path: tmp/perf/load-3-sucursales.*
+          if-no-files-found: ignore
+          retention-days: 30
+
+  explain-hot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Start Supabase local (aplica migraciones)
+        run: supabase start
+
+      - name: Desprogramar crons que llaman a producción
+        run: node scripts/db/unschedule-prod-crons.mjs
+
+      - name: EXPLAIN de las RPC calientes
+        run: |
+          eval "$(supabase status -o env | sed 's/^/export /')"
+          echo "::add-mask::$SERVICE_ROLE_KEY"
+          node scripts/explain-hot.mjs --out=tmp/perf/explain
+
+      - name: Subir planes
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: explain-hot
+          path: tmp/perf/explain/
           if-no-files-found: ignore
           retention-days: 30

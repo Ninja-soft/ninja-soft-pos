@@ -135,8 +135,22 @@ const PSQL_ARGS = ["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-f", "-"];
  */
 export function runSeed(env = process.env, opts = {}) {
   const { file = SEED_FILE, marker = "seed_demo ", label = "seed-demo" } = opts;
-  const target = resolveTarget(env);
   const sql = fs.readFileSync(file, "utf8");
+  const line = runSql(sql, env, label)
+    .split(/\r?\n/)
+    .find((l) => l.startsWith(marker));
+  return line ? JSON.parse(line.slice(marker.length)) : null;
+}
+
+/**
+ * Corre un SQL contra la base LOCAL (mismo guardarraíl y mismo camino psql /
+ * docker que runSeed) y devuelve el stdout. OPS-44 lo usa para los EXPLAIN.
+ * @param {string} sql
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [label]
+ */
+export function runSql(sql, env = process.env, label = "seed-demo") {
+  const target = resolveTarget(env);
   const r =
     target.kind === "url" && hasPsql()
       ? spawnSync("psql", [target.url, ...PSQL_ARGS], {
@@ -168,10 +182,7 @@ export function runSeed(env = process.env, opts = {}) {
       `${label}: psql terminó con código ${r.status}\n${r.stderr ?? ""}`,
     );
   }
-  const line = (r.stdout ?? "")
-    .split(/\r?\n/)
-    .find((l) => l.startsWith(marker));
-  return line ? JSON.parse(line.slice(marker.length)) : null;
+  return r.stdout ?? "";
 }
 
 function isMain() {

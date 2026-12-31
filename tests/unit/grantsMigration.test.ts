@@ -86,6 +86,11 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270212100000_prd06_puntos.sql",
     sql: "revoke all on customer_points_ledger from anon, authenticated;\ngrant select on customer_points_ledger to authenticated;",
   },
+  // PAY-17 (ADR-293): alarmas de proveedor caído; el negocio sólo lee (escribe el recolector).
+  payment_provider_alerts: {
+    migration: "20270211160000_pay17_alarma_proveedor.sql",
+    sql: "revoke all on table public.payment_provider_alerts from anon, authenticated;\ngrant select on table public.payment_provider_alerts to authenticated;",
+  },
   // PAY-15 (ADR-290): vista del estado central de transacciones; el negocio sólo lee.
   payment_transactions_v: {
     migration: "20270211130000_pay15_estado_transacciones.sql",

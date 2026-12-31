@@ -10553,3 +10553,38 @@ PRD-04 (ADR-286) dejó el motor, las columnas de `promotions` y el gating server
 ### Rollback
 
 Revertir el PR: no hay migración. Las promos con segmento guardadas siguen funcionando con el motor de ADR-286.
+
+---
+
+## ADR-294: Fidelización con puntos: libro append-only y acumulación por venta en triggers diferidos (PRD-06 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212100000_prd06_puntos.sql` · **Edge:** no · **Base:** ADR-187 (clave de idempotencia de create_sale), ADR-077 (venta offline), ADR-052 (internal_scope)
+
+### Contexto
+
+No había tablas de puntos ni de niveles. El saldo a favor (`store_credit_movements`) ya existe y es un medio de pago validado en `create_sale` (`store_credit`). La card PRD-06 pide el schema y la acumulación; el canje, los niveles y la UI son PRD-07.
+
+### Decisión
+
+1. **Canje = saldo a favor.** Los puntos se canjean convirtiéndolos en saldo a favor (PRD-07: `loyalty_redeem` escribe `redeem` en el libro y un `store_credit_movements`). Sin medio de pago nuevo y **sin tocar `create_sale`**.
+2. **`loyalty_programs`**: uno vigente por negocio (único parcial `deleted_at is null`, baja lógica). Cada `amount_per_point` pesos da `points_per_step` puntos, `rounding` floor | round | ceil (default floor), `expiry_days` (null = no vencen), `point_value` (default 1 punto = $1, lo usa PRD-07) y `tiers` jsonb `[{name, min_points}]` (hasta 10, validado por CHECK). Escritura sólo por `loyalty_program_save` (`config.edit`, feature, auditado con antes/después).
+3. **`customer_points_ledger`**: append-only (trigger que rechaza UPDATE con `ledger_append_only`; sin grants de escritura; el DELETE sólo llega por cascada al purgar un negocio). `kind` earn | redeem | expire | reverse | adjust con signo por CHECK; `sale_id`, `return_id`, `amount` (base en pesos), `reason`, `expires_at`. Saldo = Σ points.
+4. **Acumulación en un constraint trigger DIFERIDO** (`AFTER INSERT` en `sales`, `deferrable initially deferred`, sólo `completed` con cliente): corre al commit, con los pagos ya grabados. Base = `total` − lo cobrado con `store_credit` (el saldo que viene de un canje no vuelve a sumar puntos). `AFTER UPDATE OF status` cubre `suspended → completed`. Gating real: `tenant_has_feature_for(tenant, 'fidelizacion')` en `_loyalty_accrue`. Un fallo de puntos **nunca rompe la venta** (se avisa con `raise warning` y se ajusta a mano).
+5. **Idempotencia**: índice único parcial de un `earn` por venta + `on conflict do nothing`. El reintento con la misma `p_client_request_id` (SEC-43) no inserta otra venta (el insert usa `on conflict do nothing`, que no dispara el AFTER INSERT) y `sync_offline_sale` es idempotente por `client_sale_id`; si algún camino lo repitiera, el índice lo frena. La venta offline acredita al sincronizar, sobre la venta real.
+6. **Reversa** (no depende del plan): al anular (`status → voided`) se revierte lo que quede de la venta (una sola reversa de anulación por venta, índice único). Cada devolución (`sale_returns`, trigger diferido: ya con sus renglones) revierte `round(earn × Σ devuelto / total) − lo ya revertido por devoluciones`, sin pasar de lo que queda (una reversa por devolución, índice único). El acumulado evita que el redondeo se sume: tres devoluciones de un tercio revierten el 100 %. La card hablaba de un trigger en `sale_return_items`; se usa `sale_returns` diferido porque ve todos los renglones de la devolución de una vez y da una sola fila idempotente por devolución.
+7. **Saldo y nivel**: `customer_points_balance(cliente)` (miembro con `customers.view`; el cliente tiene que ser del negocio) devuelve saldo, totales por tipo, nivel y siguiente nivel (por puntos ganados netos de reversas; informativos en este PR), si la feature está activa y el programa.
+8. **Ajuste manual**: `loyalty_points_adjust(cliente, puntos, motivo)` — `config.edit` (sólo el dueño; el encargado no), feature, motivo de 3 a 300 caracteres, auditado en `audit_logs` (`loyalty_points_adjusted`).
+9. **Vencimiento FIFO** diario: `loyalty_expire_points(límite)` (sólo service_role / pg_cron `loyalty-expire-daily`, 06:15 UTC). Los débitos (canje, vencimiento, reversa, ajuste negativo) consumen primero lo más viejo: vence `max(0, créditos con expires_at vencido − Σ débitos)`. Idempotente.
+10. **RLS**: `loyalty_programs` por negocio (`tenant_id = current_tenant_id() or internal_scope()`); el libro además exige `customers.view` (el Repartidor no lo ve). Nunca `is_internal()`. Sólo SELECT para `authenticated`; anon nada. Funciones en `grants.expected.json` (triggers y helpers internos sin grants).
+11. **Feature `fidelizacion`** OPTIONAL (`is_basic=false`, grupo clientes), **desde Pro** como dice la card: `true` en pro, business y enterprise, `false` en start; un plan global con otra clave copia `promociones`. **A confirmar por Lucas** (los planes). Copy en `lib/saas/featureInfo.ts`; la comparación de planes la deriva de la matriz. Espejo puro de las reglas en `lib/loyalty/points.ts`.
+
+### Riesgos
+
+- Una reversa posterior a un canje puede dejar el saldo negativo (el cliente canjeó puntos de una venta que después devolvió). PRD-07 debe exigir saldo ≥ puntos al canjear.
+- El vencimiento usa el `expires_at` grabado al ganar: si el dueño saca el vencimiento después, lo ya ganado igual vence.
+- El FIFO atribuye las reversas a lo más viejo, no a la venta revertida: favorece al cliente (vence menos).
+- Las ventas de canales (Mercado Libre, catálogo) con cliente también suman si el programa está activo.
+
+### Rollback
+
+Borrar los triggers `sales_loyalty_accrue`, `sales_loyalty_status` y `sale_returns_loyalty_reverse` (la venta vuelve a ser exactamente la de antes), desprogramar `loyalty-expire-daily`. Las tablas pueden quedar.

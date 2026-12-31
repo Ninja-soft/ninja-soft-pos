@@ -1244,6 +1244,69 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_loyalty_accrue(p_sale uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_ledger_append_only()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_loyalty_points_for(p_amount numeric, p_amount_per_point numeric, p_points_per_step integer, p_rounding text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_returns_after_insert()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_reverse_return(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_reverse_sale(p_sale uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_sales_after_insert()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_sales_after_status()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_loyalty_tiers_ok(p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_margin_assert()"
     },
     {
@@ -5912,6 +5975,13 @@
       "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "customer_points_balance(p_customer uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "customer_search(p_q text, p_limit integer)"
     },
@@ -8098,6 +8168,27 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "lookup_store_credit_voucher(p_code text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "loyalty_expire_points(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "loyalty_points_adjust(p_customer uuid, p_points integer, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "loyalty_program_save(p_program jsonb)"
     },
     {
       "anon": false,
@@ -15989,6 +16080,15 @@
     },
     {
       "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "customer_points_ledger",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16596,6 +16696,15 @@
       "name": "lot_sales",
       "policies": 0,
       "rls": false
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "loyalty_programs",
+      "policies": 1,
+      "rls": true
     },
     {
       "anon": "",

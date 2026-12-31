@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Clientes · fidelización con puntos: schema y acumulación por venta (PRD-06 · ADR-294).** `loyalty_programs` (uno por negocio: cada $X, N puntos, redondeo, vencimiento en días, valor del punto y niveles informativos) y `customer_points_ledger` (libro append-only: earn, redeem, expire, reverse, adjust). Una venta completada con cliente acredita puntos al commit (trigger diferido; lo cobrado con saldo a favor no suma), la anulación los revierte y cada devolución revierte la parte proporcional. Idempotente por venta: el reintento de `create_sale` con la misma clave y la venta offline sincronizada dos veces no acreditan doble. RPC `customer_points_balance`, `loyalty_program_save` y `loyalty_points_adjust` (dueño, con motivo, auditados) y vencimiento FIFO diario (`loyalty_expire_points`, pg_cron `loyalty-expire-daily`). Feature `fidelizacion` OPTIONAL desde Pro (a confirmar por Lucas). `create_sale` no se recrea. El canje y la UI son PRD-07. Migración `20270212100000_prd06_puntos.sql`. Tests `tests/unit/prd06Puntos.test.ts` y `tests/integration/rls-fidelizacion-puntos.test.ts`.
+
 ---
 
 ## [0.2.17] - 2026-12-31

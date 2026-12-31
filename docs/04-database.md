@@ -945,6 +945,15 @@ Migración `20270211130000_pay15_estado_transacciones`. Sin tablas ni índices n
 - [x] Vista `payment_transactions_v` (`security_invoker`): una fila por transacción. `source = 'intent'` (cada `mp_payment_intents`, con su pago `payments.reference = intent`) o `'payment'` (cobro `debit` / `credit` / `qr` sin intent). Columnas: `id`, `tenant_id`, `store_id`, `intent_id`, `payment_id`, `sale_id`, `provider_key`, `method`, `amount`, `refunded` (reintegros hechos: `mp_refunds` approved / in_process, tablas del medio en `refunded` sin repetir la pata, devoluciones `origin = 'provider'` de `payment_disputes`), `state`, `intent_status`, `card_brand`, `card_last4` (nada más de la tarjeta), `in_dispute`, `settled_at` (línea de liquidación `matched` o `payments.reconciled_at`), `created_at`, `updated_at`. Filtra la RLS de las tablas base; para `authenticated` sólo dueño / encargado o `internal_scope()`. Sólo SELECT.
 - [x] `payment_tx_state(intent_status, amount, refunded, open_dispute, chargeback_lost, settled)` (IMMUTABLE): `iniciada | autorizada | rechazada | reversada | anulada | conciliada | en_disputa`; con cobro gana `en_disputa > reversada > conciliada > autorizada`. Espejo en `lib/payments/txState.ts`.
 
+## 8.23 Extensión H55: fidelización con puntos (PRD-06, ADR-294)
+
+Migración `20270212100000_prd06_puntos`. No recrea `create_sale`.
+
+- [x] `loyalty_programs(tenant_id, is_active, amount_per_point, points_per_step, rounding floor|round|ceil, expiry_days, point_value, tiers jsonb, created_by, updated_by, deleted_at)`: uno vigente por negocio (único parcial). RLS de lectura por negocio (`internal_scope()` para el staff); escritura sólo por `loyalty_program_save` (`config.edit`, feature `fidelizacion`, auditado).
+- [x] `customer_points_ledger(tenant_id, customer_id, kind earn|redeem|expire|reverse|adjust, points, sale_id, return_id, amount, reason, expires_at, created_by)`: append-only (UPDATE rechazado por trigger, sin grants de escritura). Saldo = Σ points. Únicos parciales: un `earn` por venta, una reversa de anulación por venta y una por devolución. RLS de lectura por negocio + `customers.view`.
+- [x] Constraint triggers diferidos: `sales_loyalty_accrue` (AFTER INSERT, completed con cliente), `sales_loyalty_status` (completed acredita, voided revierte el resto) y `sale_returns_loyalty_reverse` (reversa proporcional acumulada).
+- [x] RPC `customer_points_balance(cliente)`, `loyalty_points_adjust(cliente, puntos, motivo)`; `loyalty_expire_points(límite)` sólo service_role, por pg_cron `loyalty-expire-daily`. Espejo puro en `lib/loyalty/points.ts`.
+
 ## 9. Migraciones iniciales sugeridas
 
 Orden recomendado de migraciones para el Hito 0:

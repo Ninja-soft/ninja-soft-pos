@@ -1,0 +1,58 @@
+-- Pagos con tarjeta 30 días · cajero (1 sucursal) (como cashier)
+select p.id, p.method, p.amount, p.created_at, row_to_json(ps.*) as sales
+  from payments p
+ inner join lateral (
+   select s.number, s.status, s.store_id
+     from sales s
+    where s.id = p.sale_id and s.status <> 'voided'
+ ) ps on true
+ where p.method = any (array['debit', 'credit'])
+   and p.created_at >= '2026-12-01T00:00:00Z'
+   and p.created_at < '2027-01-01T00:00:00Z'
+ order by p.created_at, p.id
+ limit 1000 offset 0
+
+Limit  (cost=4.13..1370.05 rows=1000 width=67) (actual time=8.301..14.916 rows=1000 loops=1)
+  Buffers: shared hit=7536
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.328..0.328 rows=1 loops=1)
+          Buffers: shared hit=39
+  InitPlan 2
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=4.491..4.492 rows=1 loops=1)
+          Buffers: shared hit=1062
+  InitPlan 3
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.989..0.989 rows=1 loops=1)
+          Buffers: shared hit=221
+  InitPlan 4
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.052..0.052 rows=1 loops=1)
+  InitPlan 5
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=1.041..1.041 rows=1 loops=1)
+          Buffers: shared hit=31
+  InitPlan 6
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.459..0.459 rows=1 loops=1)
+          Buffers: shared hit=3
+  ->  Incremental Sort  (cost=2.57..39663.57 rows=29036 width=67) (actual time=8.300..14.848 rows=1000 loops=1)
+        Sort Key: p.created_at, p.id
+        Presorted Key: p.created_at
+        Full-sort Groups: 31  Sort Method: quicksort  Average Memory: 33kB  Peak Memory: 33kB
+        Buffers: shared hit=7536
+        ->  Nested Loop  (cost=0.85..38583.19 rows=29036 width=67) (actual time=7.815..14.556 rows=1003 loops=1)
+              Buffers: shared hit=7527
+              ->  Index Scan Backward using payments_tenant_created_idx on payments p  (cost=0.42..14068.12 rows=30882 width=51) (actual time=5.836..9.007 rows=1003 loops=1)
+                    Index Cond: ((tenant_id = (InitPlan 3).col1) AND (created_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2027-01-01 00:00:00+00'::timestamp with time zone))
+                    Filter: ((method = ANY ('{debit,credit}'::text[])) AND ((InitPlan 1).col1 OR (store_id = ANY ((InitPlan 2).col1))))
+                    Rows Removed by Filter: 8034
+                    Buffers: shared hit=4485
+              ->  Memoize  (cost=0.43..0.86 rows=1 width=49) (actual time=0.004..0.004 rows=1 loops=1003)
+                    Cache Key: p.sale_id
+                    Cache Mode: logical
+                    Hits: 251  Misses: 752  Evictions: 0  Overflows: 0  Memory Usage: 119kB
+                    Buffers: shared hit=3042
+                    ->  Index Scan using sales_pkey on sales s  (cost=0.42..0.85 rows=1 width=49) (actual time=0.005..0.005 rows=1 loops=752)
+                          Index Cond: (id = p.sale_id)
+                          Filter: ((status <> 'voided'::text) AND (tenant_id = (InitPlan 6).col1) AND ((InitPlan 4).col1 OR (store_id = ANY ((InitPlan 5).col1))))
+                          Buffers: shared hit=3042
+Planning:
+  Buffers: shared hit=698
+Planning Time: 1.432 ms
+Execution Time: 15.109 ms

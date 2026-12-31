@@ -115,6 +115,8 @@ Ningún hallazgo pide un índice nuevo que sea seguro y chico. Los índices de l
 
    **Hecho en OPS-62 (ADR-274, PR #781):** opción (a), prefijo con btree `text_pattern_ops`. Ver §5.
 2. **PERF · `payments_branch_scope` sin recorrer todas las ventas (P2, H2).** Denormalizar `payments.store_id`: se llena por trigger desde la venta, se backfillea y queda con un índice `(tenant_id, store_id, created_at)`. La policy pasa a `store_id = any((select user_allowed_store_ids()))`, como `sales_branch_scope`. Va con migración, backfill y test RLS por sucursal. Hacerlo antes de que un negocio pase de ~500k ventas.
+
+   **Hecho en OPS-63 (ADR-277, PR #784):** índice `(store_id, created_at desc)` en lugar de `(tenant_id, store_id, created_at)`, porque cubre la FK. Ver §8.
 3. **PERF · auditar RPC SECURITY INVOKER con rangos de fecha bajo RLS (P2, H3).** Buscar en las funciones vigentes las que filtran `payments` o `sales` con `current_date`, `now() - interval` o casts de `date` sin parametrizar, y pasarlas a parámetros `timestamptz` o calcular el rango antes en una variable. Sumar un caso a `explain-hot.mjs` por cada una que aparezca. **Hecho en OPS-64 (§7).**
 4. **PERF · `product_search` con catálogos grandes (P3, H4).** Probar que el GIN trigram de `product_search_text` gane cuando el término tiene 3 o más caracteres: subir el `COST` de `product_search_text`/`f_unaccent` o hacer un CTE `materialized` con los ids del GIN y `limit` encima. Medir con 100k artículos.
 
@@ -219,3 +221,22 @@ El caso de H3 (listado de pagos con `created_at >= current_date - 30`, 58 s / 34
 **Lo que se encontró.** El rango de fecha **no** era el problema: `now() - interval '60 days'` es `timestamptz` contra `timestamptz`, el planner lo evalúa para estimar (57.684 filas estimadas contra 19.372 reales del cajero, el desvío es la policy de sucursal) y con un literal el plan y el tiempo son los mismos. Lo caro era `p.tenant_id = current_tenant_id()` **sin subselect** en el cuerpo de la función: quedaba como filtro del index scan de `products` y se evaluaba por fila (20.030 llamadas, cada una con el `exists` de membresía en `tenant_users`): 596 ms y 40.831 buffers de los 726 ms. Con `(select current_tenant_id())` pasa a InitPlan (una vez por consulta) y el index scan baja a 12 ms y 770 buffers. Lo que queda es legítimo con este volumen: el seq scan de `sales` (el rango toma 60 de los 100 días) y de `sale_items`, hash join y merge join con `products`.
 
 **Guard.** `tests/unit/ops64RangosFecha.test.ts` repite la auditoría sobre las migraciones y falla si aparece otra función INVOKER que filtre esas tablas con un rango de fecha: antes de sumarla, medirla con un caso de `explain-hot.mjs` como cajero y como dueño.
+
+## 8. Seguimiento OPS-63: `payments_branch_scope` sobre `payments.store_id` (H2, ADR-277)
+
+**Cambio.** Migración `20270209150000_ops63_payments_store_id.sql`:
+
+- `payments.store_id` (FK nullable a `stores`) con backfill desde `sales`. La completa el trigger `payments_store_id_sync` (BEFORE INSERT / UPDATE OF `sale_id`, `tenant_id`, `store_id`, SECURITY DEFINER), siempre desde la venta del mismo negocio. No se puede fijar a mano. Si cambia la sucursal o el negocio de una venta, `sales_store_id_propagate` la lleva a sus cobros.
+- `payments_branch_scope` pasa a `(select internal_scope()) or store_id = any ((select user_allowed_store_ids())::uuid[])`, igual que `sales_branch_scope`. La semántica es la misma: `sale_id` y `sales.store_id` son NOT NULL. Dentro del `exists`, la RLS de `sales` sumaba `tenant_id = current_tenant_id()`, y eso lo cubre la condición de negocio del trigger.
+- Índice `payments_store_created_idx (store_id, created_at desc)`. Cubre la FK (SEC-19) y los listados de una sucursal.
+
+**Medición.** Job `explain-hot`, PR #784, run <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52902917632>, mismo volumen que §1. Los casos `payments_list_*_prev_policy` recrean la policy previa como `postgres` dentro de la transacción del caso, que se descarta con el rollback. Así se mide antes y después en la misma base y la misma corrida. Planes en [`docs/perf/explain-2026-12-31-ops63/`](explain-2026-12-31-ops63/).
+
+| Caso | Policy previa (ms) | OPS-63 (ms) | Plan |
+|---|---:|---:|---|
+| Pagos con tarjeta 30 días · cajero (1 sucursal) | 43,6 | **15,1** | Sin el hashed SubPlan. `payments_tenant_created_idx` con filtro `store_id = any(InitPlan)` + Memoize sobre `sales_pkey` |
+| Pagos con tarjeta 30 días · dueño (3 sucursales) | 73,3 | **11,1** | Ídem. Antes, el SubPlan hacía un seq scan de las 100k ventas (36 ms) |
+
+Ya no hay seq scan de `sales` y el costo deja de depender del historial de ventas: sólo lee los cobros del rango. En este listado (todo el negocio, por fecha) el planner sigue usando `payments_tenant_created_idx`, y el índice nuevo no entra. Sirve para la FK y para consultas acotadas a una sucursal en negocios donde una sucursal es una fracción chica de los cobros.
+
+**Prod.** Hay ~350 cobros: el backfill y el índice son instantáneos y no hace falta `CONCURRENTLY`.

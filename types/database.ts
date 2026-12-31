@@ -1556,6 +1556,7 @@ export type Database = {
           method: string
           reference: string | null
           sale_id: string
+          store_id: string | null
           tenant_id: string
         }
         Insert: {
@@ -1566,6 +1567,7 @@ export type Database = {
           method: string
           reference?: string | null
           sale_id: string
+          store_id?: string | null
           tenant_id?: string
         }
         Update: {
@@ -1576,6 +1578,7 @@ export type Database = {
           method?: string
           reference?: string | null
           sale_id?: string
+          store_id?: string | null
           tenant_id?: string
         }
         Relationships: [
@@ -1584,6 +1587,13 @@ export type Database = {
             columns: ["sale_id"]
             isOneToOne: false
             referencedRelation: "sales"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "payments_store_id_fkey"
+            columns: ["store_id"]
+            isOneToOne: false
+            referencedRelation: "stores"
             referencedColumns: ["id"]
           },
           {

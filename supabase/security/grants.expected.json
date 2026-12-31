@@ -14152,6 +14152,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_payments_store_id()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_payments_terminal_tx()"
     },
     {
@@ -14510,6 +14517,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_sales_non_fiscal_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_store_id_propagate()"
     },
     {
       "anon": false,

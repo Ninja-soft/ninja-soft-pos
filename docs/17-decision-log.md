@@ -10032,3 +10032,147 @@ El listado baja de 43,6 a 15,1 ms con el cajero y de 73,3 a 11,1 ms con el dueñ
 ### Rollback
 
 Recrear `payments_branch_scope` con la definición de `20261105100000_rls_sucursal_cobros_traslados.sql`. Después, `drop trigger payments_store_id_sync on payments; drop trigger sales_store_id_propagate on sales;`, borrar las dos funciones (y sacarlas de `supabase/security/grants.expected.json`), el índice y la columna.
+
+## ADR-278: Un 403 `forbidden` de un secreto ajeno no es una corrida fallida del cron; sin token cargado, 503 (OPS-68)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** `_shared/jobLog.ts` y `_shared/cronAuth.ts` (redeploy de `pending_charges_sync`; el resto de las Edge de cron lo toman en su próximo deploy) · **Base:** ADR-208 (OPS-58), ADR-242 (OPS-61), ADR-268 (OPS-38)
+
+### Contexto
+
+El 2026-12-31 `ops_job_runs` registró 6 corridas `error` / `forbidden` de `pending-charges-sync` (00:33, 02:29, 06:21 y tres a las 06:23:00 en 200 ms) entre ~30 ok por hora. Evidencia (lecturas de prod):
+
+- En prod hay **un solo** job que llama a la Edge: `pending-charges-sync` (`1-59/2 * * * *`). `cron.job_run_details` tiene una corrida por minuto impar y `net._http_response` una respuesta **200** por minuto (06:21:00 y 06:23:00): el cron propio nunca recibió un 403. No hay schedules duplicados.
+- En los logs de la Edge, los 200 llegan con `user_agent pg_net/0.20.0` desde la IP de la base de prod (AWS us-west-1); los 403 con `pg_net/0.20.4` desde IPs de Azure / AWS us-east (runners de GitHub Actions), con el anon JWT de prod (sembrado por `20260608420000_email_autosend`) y otro `X-Cron-Secret`.
+- Los minutos coinciden con el paso `Start Supabase local (aplica migraciones)` de `restore-drill.yml` y `perf.yml` (`explain-hot`, `carga-3-sucursales`): a las 06:21:44 se abrieron cuatro PR de dependabot, y seis `supabase start` estaban aplicando migraciones a las 06:23:00 (terminan 06:23:02–06:23:18). 00:31 y 02:27 son otros simulacros de restore.
+
+Causa: `20261014100000_cobros_en_espera` programa `pending-charges-sync` con la URL de prod literal. Desde que se aplica esa migración hasta `20270205120000_ops61_cron_urls_from_secret` (que deja la URL sin destino en una base nueva) pasan ~1 min de `supabase start`; si cruza un minuto impar, pg_cron de la base de CI le pega a la Edge de prod con su token aleatorio. `unschedule-prod-crons.mjs` (ADR-208) corre recién después de `supabase start`. Es el único job que se ve porque es el único sin guarda que corre cada 2 min en ese tramo (en 24 h, el único 403 de `pg_net/0.20.4` en todas las Edge). La Edge rechaza bien; lo malo es que withJobLog lo cuenta como corrida fallida y abre un incidente high.
+
+### Decisión
+
+1. **`withJobLog`**: un pedido del cron (POST con `X-Cron-Secret`) respondido **403 `{ error: "forbidden" }`** no es una corrida del job: no escribe `ops_job_runs` ni llama a `ops_incident_upsert`; deja una línea `{"evt":"job_auth_rejected","job_name","http_status","duration_ms"}` (`console.warn`) para que se siga viendo en el log. Cualquier otro 4xx/5xx (incluido un 403 con otro código, un 401 o los 503 de cronAuth) sigue contando como `error`. Helper `isForeignCronRejection(status, error)`.
+2. **`cronAuthDecision`**: si llega un header pero **esta base no tiene token** (`platform_secrets.internal_cron` sin fila o sin `token`) responde **503 `cron_secret_not_configured`** (con `console.error`), no 403. Así el 403 `forbidden` con header queda reservado a "el secreto no coincide con el de esta base".
+
+Por qué es seguro clasificarlo: el cron propio lee el token **en cada corrida** de la misma fila que lee la Edge (`(select secrets ->> 'token' from platform_secrets where key = 'internal_cron')`), así que no puede desfasarse; si la fila falta o no tiene token, ahora es 503 y sí cuenta. Un 403 con header sólo puede venir de alguien que no es esta base (CI, dev local, un branch de Supabase, o un tercero adivinando), y eso no es un fallo del job.
+
+### Alternativas descartadas
+
+- **Cortar la ventana en CI**: el disparo ocurre *durante* `supabase start` (las migraciones se aplican de a una y commitean), antes de cualquier paso nuestro; bloquear la salida del contenedor de la base al host de prod depende del DNS de Docker del runner (frágil). Arreglarlo en la migración vieja no se puede (aplicadas = inmutables) y una migración nueva corre después de la ventana.
+- **Rotar el apikey del cron de prod** para que el gateway rechace a las bases de CI: cambia la autenticación de los 20 crons y de los clientes; desproporcionado para ruido.
+- **Status nuevo `rejected` en `ops_job_runs`**: migración + panel + retención para filas que no son corridas; el log alcanza.
+
+### Riesgos y deuda
+
+- El ruido en el log de la Edge sigue (≈1 línea por `supabase start` que cruza un minuto impar). Se elimina de raíz el día que se haga un squash/baseline de migraciones sin URL de prod.
+- Las otras Edge con withJobLog siguen contando el 403 como error hasta su próximo deploy; hoy sólo `pending_charges_sync` recibe esas llamadas.
+- Un tercero con el anon key que pegue con un secreto falso deja de abrir incidente (sigue en el log como `job_auth_rejected` y en los logs del gateway).
+
+### Deploy
+
+Redeploy de la Edge `pending_charges_sync` (sin migración). El incidente abierto `edge/job:pending-charges-sync` se resuelve solo con la próxima corrida ok.
+
+### Verificación
+
+`tests/unit/jobLog.test.ts` (403 forbidden sin fila ni incidente y con `job_auth_rejected`; 503 / 401 / 403 con otro código siguen siendo error), `tests/unit/cronAuth.test.ts` (sin header 403, sin token cargado 503 `cron_secret_not_configured`), `pnpm lint`, `pnpm typecheck`, `pnpm test`.
+
+---
+
+## ADR-279: Las bases efímeras de CI no salen a internet: egress de Docker cortado antes de `supabase start` y verificado con un canario de pg_net (SEC-70)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-208 (OPS-58), ADR-242 (OPS-61), ADR-278 (OPS-68)
+
+### Contexto
+
+ADR-278 dejó claro el origen de los 403 en `pending_charges_sync`: los `supabase start` de CI (`restore-drill.yml`, `perf.yml`, también `ci.yml` y `ci-cli-canary.yml`) aplican migraciones viejas que programan jobs pg_cron con la URL de las Edge de **producción** fija, y desde la primera hasta `20270205120000_ops61_cron_urls_from_secret` (~1 min) pg_cron de la base de CI las dispara por pg_net (`user_agent pg_net/0.20.4`, IPs de runners). La Edge rechaza (secreto ajeno), pero una base de CI nunca debería llegar a prod. Las migraciones aplicadas son inmutables (lint M6) y una migración nueva corre después de la ventana; `unschedule-prod-crons.mjs` (ADR-208) corre recién al terminar `supabase start`.
+
+Migraciones con la URL de prod literal (todas anteriores al cutoff de `cronMigrationsLint`, `20270201200000`): `20260608420000_email_autosend` (`dispatch-system-emails`; además siembra el **anon JWT de prod** en `platform_secrets.internal_cron.apikey`), `20261011200100_cuenta_corriente_v2_rpc` (`account-reminders`), `20261014100000_cobros_en_espera` (`pending-charges-sync`, cada 2 min: el único que se veía), `20261024100100_conciliacion_procesadores` (`settlements-sync`), `20261025100100_nubceo_cron` (`nubceo-sync`), `20261101100200_arca_cron` (`arca-wsfe`), `20261110200300_canales_delivery_cron` (`delivery-channels`), `20261110300300_envios_cron` (`shipping-worker`), `20261110400300_mercadolibre_cron` (`ml-worker`, `ml-tokens`, `ml-reconcile`), `20261110500000_catalogo_sync_railway` y `20261111400000_catalogo_sync_config` (`catalog-sync-continue`), `20261126100000_cobranza_360` (`platform-mp-reconcile`), `20261127100300_ml_gestor_cron` (`ml-reputation`), `20261130100000_cotizacion_dolar_api` y `20261225100000_fx_sync_dias_habiles` (`platform-fx-sync`), `20261209100200_mercadolibre_full_cron` (`ml-full-sync`), `20261224100000_addon_email_cobro` (`platform-mp-amount-sync`), `20270114100000_h162_alertas` (`alerts-email`), `20270201200000_sec40_audit_anchors` (`audit-anchor`). OPS-61 los reescribe a `platform_secrets.internal_cron ->> 'url'` (sin `url` en una base nueva quedan sin destino).
+
+Fuera de pg_cron: `20270106100000_billing_robusto` define `platform_request_mp_amount_sync()` con la URL de prod **en el cuerpo de la función** (OPS-61 sólo reescribe `cron.job`), y el trigger `platform_payments_mp_amount_sync` la llama al aprobarse un `platform_payments` de un negocio con suscripción MP. En una base nueva no es una ventana: queda para siempre.
+
+### Decisión
+
+1. **Cortar el egress de los contenedores en el runner, antes de `supabase start`** (`scripts/db/block-container-egress.sh`): una regla en `DOCKER-USER` rechaza toda conexión **nueva** que entra por un bridge de Docker (`br-+`, la red `supabase_network_<project_id>` del CLI, y `docker0`) y sale por una interfaz que no es un bridge. Siguen andando contenedor ↔ contenedor, host ↔ contenedor por los puertos publicados (van por OUTPUT/INPUT, no por FORWARD), las respuestas de conexiones establecidas, el pull de imágenes y el DNS embebido (los hace dockerd en el host). No depende del DNS ni de las IP de prod (Cloudflare). Cubre a la vez la ventana de pg_cron, el trigger de `billing_robusto` y cualquier otro `net.http_post` a un host real. Ningún servicio del stack local necesita internet (`edge_runtime`, `analytics`, `studio` e `inbucket` apagados en `config.toml`).
+2. **Verificarlo después**, en el mismo paso que desprograma los crons: `node scripts/db/unschedule-prod-crons.mjs --assert-egress-blocked` falla si (a) algún pedido de pg_net de la base recibió una **respuesta HTTP** (`net._http_response.status_code` no nulo: llegó a un servidor real durante el arranque) o (b) un pedido **canario** de pg_net a `https://example.com/` (nunca a prod) no termina con error de conexión. Así la regla no puede quedar rota en silencio (cambio de runner, de Docker o de firewall). Sin el flag (dev local) sólo avisa de (a).
+3. Los 6 jobs que levantan Supabase (`ci.yml` `rls` y `e2e-full`, `ci-cli-canary.yml` `rls-latest`, `perf.yml` `carga-3-sucursales` y `explain-hot`, `restore-drill.yml`) corren el script antes de `supabase start` y el flag después. `tests/unit/ciDbEgress.test.ts` falla si un job nuevo que corre `supabase start` / `db reset` no lo hace.
+
+### Alternativas descartadas
+
+- **Hook pre-migración en la base** (`supabase/roles.sql`, que el CLI aplica antes de las migraciones): corre como `postgres` (no superusuario) en un batch transaccional, así que no puede `ALTER SYSTEM SET cron.launch_active_jobs = off` (el mismo truco que usa el CLI al restaurar un backup) ni poner triggers en `cron.job` / `net.http_request_queue` (son de `supabase_admin`). `[db.settings]` de `config.toml` es una lista cerrada de parámetros sin los de pg_cron / pg_net; `config.toml` no se toca.
+- **Arrancar sin migraciones, apagar pg_cron como `supabase_admin` y después `supabase migration up`**: robusto, pero reemplaza el camino de `supabase start` (seed incluido) en 6 jobs y deja de probar lo que se despliega.
+- **Watcher en segundo plano que desprograma apenas aparece el job**: carrera.
+- **Resolver el host de prod a 0.0.0.0** (`/etc/hosts` del runner): los contenedores usan el DNS embebido de Docker, no el `/etc/hosts` del host; y el CLI no expone `--add-host`. Bloquear por IP: las de prod son de Cloudflare, compartidas y cambian.
+- **Red `--internal` vía `supabase start --network-id`**: sin salida, pero no publica puertos al host y los tests usan `127.0.0.1:5432x`.
+- **Squash / baseline de migraciones sin URLs de prod**: arregla también dev local y staging, pero es mucho más grande (reescribe la historia de `schema_migrations` y el drift contra prod). Queda como deuda.
+
+### Riesgos y deuda
+
+- **Dev local** (`pnpm db:start` / `db:reset`, Docker Desktop) **sigue con la ventana**: el firewall de la VM de Docker Desktop no se maneja desde el repo. Mitigan `unschedule-prod-crons.mjs` encadenado (ahora además avisa si algún pedido recibió respuesta) y ADR-278 (el 403 no ensucia `ops_job_runs`). Se cierra con el baseline.
+- **Staging bootstrap** (`scripts/staging-bootstrap.mjs`, manual y raro): `supabase db push` a un proyecto hospedado tiene la misma ventana y no se puede bloquear desde acá. Documentado; se cierra con el baseline.
+- **`platform_request_mp_amount_sync()`** conserva la URL de prod literal en dev local y staging. Seguimiento propuesto (SEC-70b): migración que la arme con `platform_secrets.internal_cron ->> 'url'` y devuelva null sin `url` (en prod ya está cargada, OPS-61). Necesita OK de deploy.
+- Si un test futuro necesita internet desde un contenedor (p. ej. Edge Functions servidas con dependencias remotas), va a fallar con conexión rechazada: es a propósito; habría que abrir sólo ese destino.
+
+### Verificación
+
+`tests/unit/ciDbEgress.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`. En el PR: los jobs `rls`, `e2e-full`, `restore-drill`, `carga-3-sucursales` y `explain-hot` en verde con el paso `--assert-egress-blocked` (canario sin respuesta, 0 respuestas HTTP durante el arranque), y en los logs de prod (lectura) ninguna llamada `pg_net/0.20.4` a `pending_charges_sync` en los minutos de esas corridas.
+
+## ADR-280: `platform_request_mp_amount_sync()` arma la URL de la Edge con `platform_secrets.internal_cron ->> 'url'` (SEC-70b)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209180000_sec70b_mp_amount_url.sql` · **Edge:** no · **Base:** ADR-208 (OPS-58), ADR-242 (OPS-61), ADR-279 (SEC-70)
+
+### Contexto
+
+`20270106100000_billing_robusto` definió `platform_request_mp_amount_sync()` con la URL de las Edge de **producción** escrita en el cuerpo (`net.http_post(url := 'https://<ref-prod>.supabase.co/functions/v1/mp_update_subscription_amount', ...)`). El trigger `platform_payments_mp_amount_sync` la llama al aprobarse un `platform_payments` (no `mp_preapproval`) de un negocio con suscripción MP. OPS-61 sólo reescribió `cron.job`, así que en dev local, staging o una base de CI ese pago le pegaba a prod para siempre (ADR-279 lo deja como deuda; en CI lo tapa el corte de egress).
+
+Relevamiento: la última definición de cada función en `supabase/migrations/` y `pg_proc.prosrc` de prod (lectura, 2026-12-31) — es la **única** función con el host de prod. Las otras apariciones del host son bloques `do $cron$` que programan jobs (los reescribió OPS-61). En prod `platform_secrets.internal_cron` tiene `url`, con forma de origen e igual a `https://<ref-prod>.supabase.co`, además de `token` y `apikey` (verificado con booleanos, sin leer los valores).
+
+### Decisión
+
+1. Migración nueva que redefine `platform_request_mp_amount_sync(p_reason text)` con la URL `platform_secrets.internal_cron ->> 'url' || '/functions/v1/mp_update_subscription_amount'`, el mismo secreto del que ya salían los headers (`apikey`, `token`). Igual que OPS-61, exige que la `url` sea un origen (`https?://host[:puerto]`, sin path ni barra final).
+2. Sin `url` o con una `url` inválida: `raise warning`, no llama y devuelve `null` (lo mismo que ya hacía sin `token` / `apikey`). Nunca lanza: el trigger sigue sin poder hacer fallar la aprobación (además ya atrapa cualquier error y lo audita).
+3. Misma firma, `SECURITY DEFINER`, `set search_path to 'public', 'pg_temp'` y grants (sin cambios en `grants.expected.json`). En prod el pedido queda idéntico.
+4. Guard estático `tests/unit/sec70bMpAmountUrl.test.ts`: falla si la última definición de **cualquier** función en las migraciones tiene el host de prod en el cuerpo (complementa a `cronMigrationsLint`, que sólo mira migraciones posteriores a su cutoff, y alcanza a una redefinición que copie un cuerpo viejo).
+
+### Alternativas descartadas
+
+- **Pasar la URL por GUC (`app.settings.*`)**: no se puede fijar en Supabase hospedado sin superusuario y sería un segundo lugar de configuración; `internal_cron.url` ya es la fuente de verdad de los crons (ADR-208 / ADR-242).
+- **Lanzar sin `url`**: rompería la aprobación de pagos en bases nuevas; el monto lo corrige igual el cron `platform-mp-amount-sync`.
+
+### Riesgos
+
+- Si alguien borra `url` de `internal_cron` en prod, el pago por otro medio deja de pedir la sincronización inmediata (WARNING en el log de Postgres, `request_id` null en el audit `platform_mp_amount_sync_requested`) y el monto se corrige recién en el cron diario, que tampoco tendría destino (ya es así desde OPS-61).
+
+### Verificación
+
+`tests/unit/sec70bMpAmountUrl.test.ts` (compara contra la definición de `billing_robusto`: igual salvo la URL y las guardas), `tests/unit/cronMigrationsLint.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`. Deploy: aplicar la migración en prod con el OK de deploy; después, en lectura, `select prosrc !~ 'supabase\.co' from pg_proc where proname = 'platform_request_mp_amount_sync'`.
+
+## ADR-281: Se borran 25 índices redundantes y el cierre del sync marca faltantes por `id = any(array)` (OPS-67)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migraciones:** `20270209160000_ops67_indices_redundantes.sql`, `20270209170000_ops67_catalog_close_any.sql` · **Edge:** no · **Base:** OPS-44 (§3.6 y §3.7), ADR-118 (cierre por lotes), ADR-201 (OPS-57), SEC-19
+
+### Contexto
+
+OPS-44 contó 17 índices redundantes en prod y dejó pendiente un EXPLAIN propio del sync del catálogo Tiendita. Es lo que más tiempo de base consume en prod: `catalog_sync_upsert_catalog` suma 2.174 s y `catalog_sync_close_store_batch` tiene una media de 984 ms.
+
+### Decisión
+
+1. **Índices.** Se recalcularon con una consulta de sólo lectura sobre `pg_index` en prod. Entra un btree que cumple todo esto:
+   - no es único ni PK y no respalda un constraint;
+   - no tiene expresiones ni INCLUDE;
+   - otro índice válido de la misma tabla empieza con sus columnas, con la misma opclass, collation y orden, y con el mismo predicado.
+
+   Son 25, todos de 16 kB o menos y todos creados por migraciones. Se borran por nombre con `drop index if exists` y `lock_timeout = 5s`. Las FKs quedan cubiertas por el índice que los reemplaza, así que SEC-19 y `perf_fk_without_index` siguen en 0.
+2. **Cierre del sync.** El UPDATE de faltantes de `catalog_sync_close_store_batch` deja el join con `_close_page` y pasa a `o.id = any (array(select c.id from _close_page c where c.stale))`. `_close_page` es temporal y no tiene estadísticas: el planner suponía vieja la mitad de la página, y con lotes de 20.000 elegía un hash join con seq scan de todo `catalog_offers`. Con el cambio el plan es un index scan del PK por id viejo. Mismo contrato, firma y grants.
+3. **Medición.** `explain-hot.mjs` suma los casos `sync_*`: corren como `postgres`, en rollback, sobre `seed-perf.sql`. `auto_explain` da los planes de cada sentencia plpgsql. `seed-demo.mjs` expone `runSqlFull` para leer los NOTICE.
+
+### Resultado (CI, 400k ofertas)
+
+Un lote de cierre de 20.000 ofertas con ~2,5 % viejas baja de 145,6 a 32,7 ms. Antes, el UPDATE solo tardaba 118 ms con seq scan y hash a disco; ahora tarda 8,7 ms. El upsert de 50 productos tarda 8 a 13 ms y va todo por índices únicos: el costo de prod (150 ms de media) es I/O y WAL, no el plan. Detalle y tarjetas en §9 de [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md).
+
+### Riesgos
+
+- Con lotes de 5.000 (el default de la Edge desde OPS-57), la previa ya elegía nested loop, así que en prod el arreglo es preventivo. La media de prod del cierre sigue dependiendo de las lecturas del heap, que queda como tarjeta.
+- Un índice borrado podría ser el preferido del planner para alguna consulta de una tabla chica. El reemplazo tiene las mismas columnas iniciales, así que el costo es a lo sumo un índice algo más ancho.
+
+### Rollback
+
+Recrear los índices con su definición original (está en la migración que los creó; lista en `tests/unit/ops67IndicesRedundantes.test.ts`). Para el cierre, recrear `catalog_sync_close_store_batch` desde `20261115200000_catalogo_sin_ean.sql`.
+

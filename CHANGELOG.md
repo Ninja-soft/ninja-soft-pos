@@ -13,6 +13,23 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ---
 
+## [0.2.15] - 2026-12-31
+
+### Security
+
+- **Billing · `platform_request_mp_amount_sync()` ya no llama a la Edge de producción desde otras bases (SEC-70b · ADR-280).** La función (la llama el trigger `platform_payments_mp_amount_sync` al aprobarse un pago por otro medio de un negocio con suscripción MP) tenía la URL de prod fija en el cuerpo; ahora la arma con `platform_secrets.internal_cron ->> 'url'`, como los crons de OPS-61. Sin `url` (o con una que no es un origen) avisa con WARNING y no llama, sin hacer fallar el pago. En prod la `url` ya está cargada y es el mismo origen: el pedido es idéntico. Era la única función con el host de prod (migraciones y `pg_proc` de prod). Tests `tests/unit/sec70bMpAmountUrl.test.ts` (incluye un guard que falla si la última definición de cualquier función tiene el host de prod). Migración `20270209180000_sec70b_mp_amount_url.sql`.
+- **CI · las bases efímeras ya no llegan a producción durante `supabase start` (SEC-70 · ADR-279).** Migraciones viejas (inmutables) programan crons con la URL de las Edge de prod fija y pg_cron los disparaba en el minuto que tarda en aplicarse el resto. Ahora cada job que levanta Supabase corta antes el egress de los contenedores (`scripts/db/block-container-egress.sh`, regla en `DOCKER-USER`) y lo verifica después (`unschedule-prod-crons.mjs --assert-egress-blocked`: ningún pedido de pg_net con respuesta HTTP y un canario a example.com que tiene que fallar). `tests/unit/ciDbEgress.test.ts` lo exige en todo workflow nuevo. Dev local y staging siguen con la ventana (deuda: baseline de migraciones).
+
+### Fixed
+
+- **Ops · `pending-charges-sync` ya no registra `forbidden` por llamadas de bases de CI (OPS-68 · ADR-278).** Los 403 del 2026-12-31 no venían del cron de prod (una corrida y un 200 por minuto impar en `cron.job_run_details` / `net._http_response`) sino de `supabase start` en `restore-drill.yml` / `perf.yml`: mientras aplica las migraciones, el job de `20261014100000` con la URL de prod literal dispara antes de que OPS-61 lo deje sin destino (`pg_net/0.20.4` desde runners de GitHub, varios PR de dependabot a la vez → tres en el mismo segundo). `withJobLog` ya no cuenta un 403 `forbidden` (secreto que no es el de esta base) como corrida: sin fila en `ops_job_runs` ni incidente, una línea `job_auth_rejected` en el log. `cronAuth` responde 503 `cron_secret_not_configured` si esta base no tiene token cargado, para que una falla propia siga contando. Redeploy de `pending_charges_sync`; sin migración. Tests `tests/unit/jobLog.test.ts` y `tests/unit/cronAuth.test.ts`.
+
+### Changed
+
+- **Perf · 25 índices redundantes fuera y cierre del sync del catálogo sin seq scan (OPS-67 · ADR-281).** La migración `20270209160000_ops67_indices_redundantes` borra 25 btree no únicos, recalculados en prod con una consulta de catálogo de sólo lectura. Cada uno está cubierto como prefijo por otro índice de la misma tabla con el mismo predicado, y las FKs siguen cubiertas. `20270209170000_ops67_catalog_close_any`: `catalog_sync_close_store_batch` marca faltantes por `id = any(array)` y deja el join con la tabla temporal, que con lotes de 20.000 llevaba a un seq scan de todo `catalog_offers`. En CI, el lote baja de 146 a 33 ms. `scripts/explain-hot.mjs` suma los casos del upsert y del cierre del sync, en rollback y con `auto_explain` de las sentencias anidadas. `seed-demo.mjs` expone `runSqlFull`. Informe en §9 de `docs/perf/explain-rpc-calientes-2026-12-30.md` y planes en `docs/perf/explain-2026-12-31-ops67/`. Tests en `tests/unit/ops67IndicesRedundantes.test.ts`.
+
+---
+
 ## [0.2.14] - 2026-12-31
 
 ### Added

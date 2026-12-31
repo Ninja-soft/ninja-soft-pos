@@ -200,7 +200,7 @@ En CI, el job `rls` corre el script después de la suite RLS y `tests/integratio
 
 Suite Playwright completo con sesión contra el Supabase local, en `.github/workflows/ci.yml`, en paralelo a `rls`:
 
-1. `supabase start` → `node scripts/db/unschedule-prod-crons.mjs` (ADR-208: la base de CI nunca llama a las Edge de prod).
+1. `bash scripts/db/block-container-egress.sh` → `supabase start` → `node scripts/db/unschedule-prod-crons.mjs --assert-egress-blocked` (ADR-208 / ADR-279: la base de CI nunca llama a las Edge de prod; los contenedores no salen a internet y un canario de pg_net lo verifica).
 2. `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` del stack local a `$GITHUB_ENV` → `pnpm build`.
 3. `node scripts/e2e-local-setup.mjs` justo antes del suite (el access token local dura 1 h; el build no se lo come).
 4. `pnpm start -p 3005` → `pnpm test:e2e --grep-invert "@external|@pwa"` con `E2E_PEDIDOS=1` y `E2E_OFFLINE=1`. `session-end.spec.ts` (proyecto teardown) consume la sesión al final.

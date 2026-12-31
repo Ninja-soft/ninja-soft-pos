@@ -53,12 +53,18 @@ jobs:
       # Sólo la base hace falta para el simulacro: se apagan los servicios
       # que no usa para ahorrar tiempo (Auth, Storage, REST y Realtime quedan:
       # crean sus esquemas al arrancar, igual que en prod).
+      # SEC-70 / ADR-279: los contenedores no salen a internet. Migraciones
+      # viejas (inmutables) programan crons con la URL de prod fija y pg_cron
+      # los dispara mientras `supabase start` aplica el resto (~1 min).
+      - name: Cortar el egress de los contenedores (SEC-70)
+        run: bash scripts/db/block-container-egress.sh
+
       - name: Start Supabase local (aplica migraciones)
         run: supabase start -x studio,imgproxy,edge-runtime,logflare,vector,postgres-meta
 
       # OPS-58 / ADR-208: la base de CI nunca le pega a las Edge de producción.
       - name: Desprogramar crons que llaman a producción
-        run: node scripts/db/unschedule-prod-crons.mjs
+        run: node scripts/db/unschedule-prod-crons.mjs --assert-egress-blocked
 
       - name: Seed demo (OPS-16)
         run: node scripts/seed-demo.mjs

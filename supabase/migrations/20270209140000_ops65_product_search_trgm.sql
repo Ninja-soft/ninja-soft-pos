@@ -18,14 +18,23 @@
 --
 -- Cambio (sin cambio de comportamiento):
 --   * product_search_ids(p_q, p_limit, p_for_sale): SECURITY DEFINER, devuelve
---     sólo los ids de la página. Es la consulta de product_search de PLT-49
---     (20270207220000) tal cual (mismo filtro, mismo orden, mismo límite),
---     sobre el negocio de current_tenant_id() (que ya exige membresía activa o
---     internal_scope()). Sin RLS de por medio el planner elige entre el GIN
---     trigram y el recorrido por nombre según el costo. Las marcas y los
+--     sólo los ids de la página, sobre el negocio de current_tenant_id() (que
+--     ya exige membresía activa o internal_scope()). Arma el filtro igual que
+--     product_search de PLT-49 (20270207220000): mismas palabras, marcas,
+--     códigos alternativos, usage, orden (name, id) y límite. Las marcas y los
 --     códigos alternativos también se leen sin RLS: sus policies de lectura son
 --     "tenant_id = current_tenant_id()", el mismo filtro que ya aplica la
 --     consulta (tests/integration/rls-ops65-product-search.test.ts lo vigila).
+--     Con palabras y con límite busca en dos pasos (ver la función):
+--       1. recorre en orden de nombre las primeras greatest(500, 2 × límite)
+--          filas del negocio y se queda con las que cumplen el filtro; si
+--          junta la página (término frecuente) o no hay más filas, terminó;
+--       2. si no, los candidatos salen del GIN trigram en un CTE materializado
+--          (sin LIMIT encima, el planner no puede elegir el recorrido por
+--          nombre) y se ordenan y cortan ahí.
+--     Antes el planner estimaba bien las coincidencias (2.023 para "coca") pero
+--     suponía que estaban repartidas en el orden por nombre; estaban todas
+--     juntas bajo "Gaseosa…" y recorría 14k filas.
 --   * product_search (SECURITY INVOKER, misma firma y retorno) lee esas filas
 --     de products por id CON la RLS del que llama y las ordena igual. Si la RLS
 --     esconde alguna de la página (hoy no pasa: la policy de products es por
@@ -41,9 +50,9 @@ create index if not exists products_search_text_trgm_idx
   on public.products using gin (public.product_search_text(name, sku, barcode, plu, tags) gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
--- 1) Ids de la página, sin RLS (SECURITY DEFINER). Cuerpo = product_search de
--- 20270207220000_plt49_busqueda_sin_acentos con `select p.id` en vez de
--- `select p.*`. Los bloques nuevos van marcados OPS-65.
+-- 1) Ids de la página, sin RLS (SECURITY DEFINER). Hasta el armado del filtro
+-- es el cuerpo de product_search de 20270207220000_plt49_busqueda_sin_acentos;
+-- los bloques nuevos van marcados OPS-65.
 -- -----------------------------------------------------------------------------
 create or replace function public.product_search_ids(
   p_q        text,
@@ -66,6 +75,12 @@ declare
   v_alt    uuid[];
   v_filter text := '';
   i        int;
+  -- OPS-65
+  v_walk   int := greatest(500, 2 * coalesce(least(p_limit, 1000), 0));  -- filas del paso 1
+  v_ids    uuid[] := '{}';
+  v_rows   int := 0;
+  r        record;
+  -- /OPS-65
 begin
   if v_t is null then
     return;
@@ -103,12 +118,57 @@ begin
     end;
   end if;
 
-  return query execute format(
-    'select p.id from public.products p
+  -- OPS-65: sin palabras, o sin límite, la consulta de siempre.
+  if v_filter = '' or v_limit is null then
+    return query execute format(
+      'select p.id from public.products p
+        where p.tenant_id = $1
+          and p.deleted_at is null
+          and ($2 is not true or p.usage <> %L)%s
+        order by p.name, p.id
+        limit $3',
+      'purchase', v_filter
+    ) using v_t, p_for_sale, v_limit;
+    return;
+  end if;
+
+  -- OPS-65, paso 1: las primeras v_walk filas del negocio en orden (name, id)
+  -- por products_tenant_name_idx, cortando apenas se junta la página. Lo que
+  -- junta es exactamente el principio del resultado: cualquier otra fila que
+  -- cumpla el filtro va después en el orden.
+  for r in execute format(
+    'select p.id, (true%s) as hit from public.products p
       where p.tenant_id = $1
         and p.deleted_at is null
-        and ($2 is not true or p.usage <> %L)%s
+        and ($2 is not true or p.usage <> %L)
       order by p.name, p.id
+      limit $3',
+    v_filter, 'purchase'
+  ) using v_t, p_for_sale, v_walk loop
+    v_rows := v_rows + 1;
+    if r.hit then
+      v_ids := v_ids || r.id;
+      exit when cardinality(v_ids) >= v_limit;
+    end if;
+  end loop;
+
+  if cardinality(v_ids) >= v_limit or v_rows < v_walk then
+    return query select unnest(v_ids);
+    return;
+  end if;
+
+  -- OPS-65, paso 2: término poco frecuente o tardío en el orden. Candidatos
+  -- por el GIN trigram (CTE materializado: sin LIMIT encima, el planner no
+  -- elige el recorrido por nombre) y la página se corta sobre ellos.
+  return query execute format(
+    'with cand as materialized (
+       select p.id, p.name from public.products p
+        where p.tenant_id = $1
+          and p.deleted_at is null
+          and ($2 is not true or p.usage <> %L)%s
+     )
+     select c.id from cand c
+      order by c.name, c.id
       limit $3',
     'purchase', v_filter
   ) using v_t, p_for_sale, v_limit;
@@ -116,7 +176,7 @@ end;
 $$;
 
 comment on function public.product_search_ids(text, int, boolean) is
-  'OPS-65 (ADR-276): ids de la página de product_search del negocio actual, en orden (nombre, id). SECURITY DEFINER para que el GIN trigram entre; product_search vuelve a leer las filas con RLS.';
+  'OPS-65 (ADR-276): ids de la página de product_search del negocio actual (orden name, id). SECURITY DEFINER para que el GIN trigram entre; product_search vuelve a leer las filas con RLS.';
 
 revoke all on function public.product_search_ids(text, int, boolean) from public, anon;
 grant execute on function public.product_search_ids(text, int, boolean) to authenticated, service_role;

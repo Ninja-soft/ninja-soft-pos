@@ -37,21 +37,74 @@ describe("OPS-65 · product_search con el GIN trigram", () => {
     expect(between).toEqual([]);
   });
 
-  it("product_search_ids es la consulta de PLT-49 + sólo el cambio de OPS-65", () => {
+  it("product_search_ids arma el filtro igual que PLT-49 (copia + sólo el cambio de OPS-65)", () => {
     const base = fnBody(read(BASE), "product_search");
     const mine = fnBody(sql, "product_search_ids");
+    // Hasta el armado del filtro (inclusive) es la misma función.
+    const cut = (src: string, marker: string) => src.slice(0, src.indexOf(marker));
+    const baseHead = cut(base, "  return query execute format(");
+    const mineHead = cut(mine, "  -- OPS-65: sin palabras, o sin límite, la consulta de siempre.");
     const edits: [string, string][] = [
       ["create or replace function public.product_search(\n", "create or replace function public.product_search_ids(\n"],
       ["returns setof public.products\n", "returns setof uuid\n"],
       ["stable\nset search_path", "stable\nsecurity definer  -- OPS-65: sin RLS, para que el GIN trigram pueda entrar\nset search_path"],
-      ["    'select p.* from public.products p\n", "    'select p.id from public.products p\n"],
+      [
+        "  i        int;\n",
+        "  i        int;\n" +
+          "  -- OPS-65\n" +
+          "  v_walk   int := greatest(500, 2 * coalesce(least(p_limit, 1000), 0));  -- filas del paso 1\n" +
+          "  v_ids    uuid[] := '{}';\n" +
+          "  v_rows   int := 0;\n" +
+          "  r        record;\n" +
+          "  -- /OPS-65\n",
+      ],
     ];
-    let expected = base;
+    let expected = baseHead;
     for (const [from, to] of edits) {
       expect(expected).toContain(from);
       expected = expected.replace(from, to);
     }
-    expect(mine).toBe(expected);
+    expect(mineHead).toBe(expected);
+  });
+
+  it("las tres consultas de product_search_ids tienen el filtro, el orden y el límite de antes", () => {
+    const base = fnBody(read(BASE), "product_search");
+    const mine = fnBody(sql, "product_search_ids");
+    // Consulta de PLT-49, sin el select.
+    const old = /'select p\.\* (from public\.products p\n[\s\S]*?limit \$3)',\n\s+'purchase', v_filter\n\s+\) using v_t, p_for_sale, v_limit;/.exec(base);
+    expect(old).not.toBeNull();
+    const norm = (x: string) => x.replace(/\s+/g, " ").trim();
+    // a) sin palabras o sin límite: idéntica (select p.id).
+    expect(norm(mine)).toContain(norm(`'select p.id ${old![1]}', 'purchase', v_filter ) using v_t, p_for_sale, v_limit;`));
+    expect(mine).toContain("if v_filter = '' or v_limit is null then");
+    // b) paso 1: mismo where sin el filtro de palabras, que se evalúa como "hit";
+    // mismo orden; corta al juntar la página.
+    expect(norm(mine)).toContain(
+      norm(`'select p.id, (true%s) as hit from public.products p
+        where p.tenant_id = $1
+          and p.deleted_at is null
+          and ($2 is not true or p.usage <> %L)
+        order by p.name, p.id
+        limit $3',
+      v_filter, 'purchase'
+    ) using v_t, p_for_sale, v_walk loop`),
+    );
+    expect(mine).toContain("exit when cardinality(v_ids) >= v_limit;");
+    expect(mine).toContain("if cardinality(v_ids) >= v_limit or v_rows < v_walk then");
+    // c) paso 2: el where de antes en un CTE materializado, mismo orden y límite.
+    expect(norm(mine)).toContain(
+      norm(`'with cand as materialized (
+       select p.id, p.name from public.products p
+        where p.tenant_id = $1
+          and p.deleted_at is null
+          and ($2 is not true or p.usage <> %L)%s
+     )
+     select c.id from cand c
+      order by c.name, c.id
+      limit $3',
+    'purchase', v_filter
+  ) using v_t, p_for_sale, v_limit;`),
+    );
   });
 
   it("product_search sigue SECURITY INVOKER, misma firma y retorno, y lee las filas con RLS", () => {
@@ -104,7 +157,7 @@ describe("OPS-65 · product_search con el GIN trigram", () => {
     expect(PRODUCT_SEARCH_QUERIES).toEqual(expect.arrayContaining(["coca", "perf", "zzzz", "gaseosa coca"]));
     const inner = CASES.find((c) => c.id === "product_search_coca_inner")!;
     expect(inner.as).toBe("definer");
-    expect(inner.sql).toContain("select p.id from public.products p");
+    expect(inner.sql).toContain("with cand as materialized (\nselect p.id, p.name from public.products p");
     expect(productSearchInner("gaseosa coca")).toContain("like '%gaseosa%'");
     expect(productSearchInner("gaseosa coca")).toContain("like '%coca%'");
     expect(productSearchInner("")).not.toContain("like");

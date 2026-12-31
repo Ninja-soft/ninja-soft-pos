@@ -125,22 +125,31 @@ export function catalogTitleCondition(q) {
     : { prefix: false, column: "i.titulo", op: "ilike" };
 }
 
-// Consulta interna de product_search: la de product_search_ids
-// (20270209140000_ops65, SECURITY DEFINER, sin RLS) con las palabras ya
-// resueltas y sin marcas ni códigos alternativos. Antes de OPS-65 (ADR-276)
-// corría como `authenticated` y el LIKE, que no es LEAKPROOF, no podía usar el
-// GIN trigram por delante de la RLS de products.
+// Consulta interna de product_search: el paso 2 de product_search_ids
+// (20270209140000_ops65, SECURITY DEFINER, sin RLS), candidatos por el GIN
+// trigram en un CTE materializado, con las palabras ya resueltas y sin marcas
+// ni códigos alternativos. Sin texto, la consulta de siempre. Antes de OPS-65
+// (ADR-276) corría como `authenticated` y el LIKE, que no es LEAKPROOF, no
+// podía usar el GIN por delante de la RLS de products. El paso 1 (recorrido
+// por nombre de hasta 500 filas) sólo se ve en el tiempo de la RPC.
 export function productSearchInner(q, limit = 50) {
   const filter = q
     .split(/\s+/)
     .filter((w) => w.length >= 2)
     .map((w) => ` and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like ${lit(likePattern(w))})`)
     .join("");
-  return `select p.id from public.products p
+  const where = `from public.products p
  where p.tenant_id = ${lit(TENANT)}
    and p.deleted_at is null
-   and p.usage <> 'purchase'${filter}
+   and p.usage <> 'purchase'`;
+  if (!filter) return `select p.id ${where}
  order by p.name, p.id
+ limit ${limit}`;
+  return `with cand as materialized (
+select p.id, p.name ${where}${filter}
+)
+select c.id from cand c
+ order by c.name, c.id
  limit ${limit}`;
 }
 

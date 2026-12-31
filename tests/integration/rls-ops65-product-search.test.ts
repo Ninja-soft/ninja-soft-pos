@@ -6,7 +6,8 @@
 //
 //   * Mismo resultado y mismo orden que la definición anterior: (name, id),
 //     con empates de nombre, límite, sin límite, p_for_sale, marca y dos
-//     palabras. Se compara contra el orden esperado calculado acá.
+//     palabras, por los dos pasos de product_search_ids (recorrido por nombre
+//     y GIN trigram). Se compara contra el orden esperado calculado acá.
 //   * Otro negocio no ve nada; product_search_ids no devuelve ids de otro
 //     negocio; anon no ejecuta ninguna de las dos.
 //   * psql (DB_URL local): si una policy RESTRICTIVE escondiera filas de la
@@ -48,6 +49,7 @@ const withPsql = isLocal(DB_URL) && hasPsql;
 
 const STAMP = `ops65${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "Rls-test-1234!";
+const FILLERS = 600;
 
 type Row = { id: string; name: string; usage: string; brand: boolean };
 type Ctx = {
@@ -149,6 +151,13 @@ describe.skipIf(!enabled)("OPS-65 · product_search con trigram: mismo resultado
       usage: i === 4 ? "purchase" : "both",
       brand: i === 8, // la galletita matchea "cola" sólo por la marca
     }));
+    // 600 artículos que van antes en el orden por nombre: el paso 1 de
+    // product_search_ids (recorrido de 500 filas) no llega a "Agua Cola…" y la
+    // búsqueda de "cola" sale por el paso 2 (GIN trigram). "${STAMP}" solo sí
+    // junta la página en el paso 1.
+    for (let n = 0; n < FILLERS; n++) {
+      ctx.rows.push({ id: randomUUID(), name: `Aa Relleno ${STAMP} ${String(n).padStart(3, "0")}`, usage: "both", brand: false });
+    }
     const ins = await admin.from("products").insert(
       [
         ...ctx.rows.map((r) => ({
@@ -210,6 +219,17 @@ describe.skipIf(!enabled)("OPS-65 · product_search con trigram: mismo resultado
     expect(r.data!.map((x) => x.id)).toEqual(expected((x) => x.name.toLowerCase().includes("co"), 5));
     const all = await search(ctx.cashier, STAMP, null);
     expect(all.data!.map((x) => x.id)).toEqual(expected(() => true, null));
+    expect(all.data!.length).toBe(9 + FILLERS);
+  });
+
+  it("término frecuente (sale en el paso 1) y término tardío (paso 2), con límite", async () => {
+    for (const limit of [1, 5, 200]) {
+      const r = await search(ctx.cashier, STAMP, limit);
+      expect(r.data!.map((x) => x.id)).toEqual(expected(() => true, limit));
+    }
+    // 2 × límite > 600: el paso 1 recorre todo el negocio y no hace falta el paso 2.
+    const big = await search(ctx.cashier, `cola ${STAMP}`, 400);
+    expect(big.data!.map((x) => x.id)).toEqual(expected(cola, 400));
   });
 
   it("otro negocio no ve los artículos de A, ni por product_search ni por product_search_ids", async () => {

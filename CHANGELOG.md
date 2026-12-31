@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Fixed
+
+- **Ops · `pending-charges-sync` ya no registra `forbidden` por llamadas de bases de CI (OPS-68 · ADR-278).** Los 403 del 2026-12-31 no venían del cron de prod (una corrida y un 200 por minuto impar en `cron.job_run_details` / `net._http_response`) sino de `supabase start` en `restore-drill.yml` / `perf.yml`: mientras aplica las migraciones, el job de `20261014100000` con la URL de prod literal dispara antes de que OPS-61 lo deje sin destino (`pg_net/0.20.4` desde runners de GitHub, varios PR de dependabot a la vez → tres en el mismo segundo). `withJobLog` ya no cuenta un 403 `forbidden` (secreto que no es el de esta base) como corrida: sin fila en `ops_job_runs` ni incidente, una línea `job_auth_rejected` en el log. `cronAuth` responde 503 `cron_secret_not_configured` si esta base no tiene token cargado, para que una falla propia siga contando. Redeploy de `pending_charges_sync`; sin migración. Tests `tests/unit/jobLog.test.ts` y `tests/unit/cronAuth.test.ts`.
+
 ---
 
 ## [0.2.14] - 2026-12-31

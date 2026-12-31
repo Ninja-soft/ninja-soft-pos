@@ -6,6 +6,7 @@ import {
   buildJobRun,
   cronMode,
   extractCounts,
+  isForeignCronRejection,
   resolveJobStatus,
   withJobLog,
 } from "@/supabase/functions/_shared/jobLog";
@@ -199,6 +200,51 @@ describe("withJobLog", () => {
       p_processed: null,
       p_failed: null,
     });
+  });
+
+  it("OPS-68: 403 forbidden (secreto ajeno, p. ej. una base de CI) no es corrida: sin fila ni incidente, una línea job_auth_rejected", async () => {
+    const { waits, fetchMock } = setup();
+    const warn = console.warn as unknown as ReturnType<typeof vi.fn>;
+    const handler = withJobLog("pending-charges-sync", () => jsonRes({ error: "forbidden" }, 403));
+    const res = await handler(cronReq());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden" });
+    await Promise.all(waits);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"evt":"job_auth_rejected"'));
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ job_name: "pending-charges-sync", http_status: 403 });
+    expect(lines[0]).not.toContain("s3cr3t");
+  });
+
+  it("OPS-68: lo que sí es nuestro sigue contando: 503 de cronAuth, 403 con otro código, 401", async () => {
+    for (const [body, status, code] of [
+      [{ error: "cron_secret_not_configured" }, 503, "cron_secret_not_configured"],
+      [{ error: "secret_lookup_failed" }, 503, "secret_lookup_failed"],
+      [{ error: "feature_not_in_plan" }, 403, "feature_not_in_plan"],
+      [{ error: "unauthorized" }, 401, "unauthorized"],
+    ] as const) {
+      const { waits, fetchMock } = setup();
+      await withJobLog("pending-charges-sync", () => jsonRes(body, status))(cronReq());
+      await Promise.all(waits);
+      expect(byRpc(fetchMock, "ops_incident_upsert")).toHaveLength(1);
+      expect(byRpc(fetchMock, "ops_job_run_record")[0]!.body).toMatchObject({
+        p_status: "error",
+        p_http_status: status,
+        p_error: code,
+      });
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("OPS-68: isForeignCronRejection sólo para 403 + forbidden", () => {
+    expect(isForeignCronRejection(403, "forbidden")).toBe(true);
+    expect(isForeignCronRejection(403, null)).toBe(false);
+    expect(isForeignCronRejection(403, "feature_not_in_plan")).toBe(false);
+    expect(isForeignCronRejection(401, "forbidden")).toBe(false);
+    expect(isForeignCronRejection(503, "secret_lookup_failed")).toBe(false);
+    expect(isForeignCronRejection(null, "forbidden")).toBe(false);
   });
 
   it("pedidos que no son del cron (sin X-Cron-Secret) pasan directo, sin registrar", async () => {

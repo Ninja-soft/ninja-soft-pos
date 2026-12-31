@@ -10032,3 +10032,44 @@ El listado baja de 43,6 a 15,1 ms con el cajero y de 73,3 a 11,1 ms con el dueñ
 ### Rollback
 
 Recrear `payments_branch_scope` con la definición de `20261105100000_rls_sucursal_cobros_traslados.sql`. Después, `drop trigger payments_store_id_sync on payments; drop trigger sales_store_id_propagate on sales;`, borrar las dos funciones (y sacarlas de `supabase/security/grants.expected.json`), el índice y la columna.
+
+## ADR-278: Un 403 `forbidden` de un secreto ajeno no es una corrida fallida del cron; sin token cargado, 503 (OPS-68)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** `_shared/jobLog.ts` y `_shared/cronAuth.ts` (redeploy de `pending_charges_sync`; el resto de las Edge de cron lo toman en su próximo deploy) · **Base:** ADR-208 (OPS-58), ADR-242 (OPS-61), ADR-268 (OPS-38)
+
+### Contexto
+
+El 2026-12-31 `ops_job_runs` registró 6 corridas `error` / `forbidden` de `pending-charges-sync` (00:33, 02:29, 06:21 y tres a las 06:23:00 en 200 ms) entre ~30 ok por hora. Evidencia (lecturas de prod):
+
+- En prod hay **un solo** job que llama a la Edge: `pending-charges-sync` (`1-59/2 * * * *`). `cron.job_run_details` tiene una corrida por minuto impar y `net._http_response` una respuesta **200** por minuto (06:21:00 y 06:23:00): el cron propio nunca recibió un 403. No hay schedules duplicados.
+- En los logs de la Edge, los 200 llegan con `user_agent pg_net/0.20.0` desde la IP de la base de prod (AWS us-west-1); los 403 con `pg_net/0.20.4` desde IPs de Azure / AWS us-east (runners de GitHub Actions), con el anon JWT de prod (sembrado por `20260608420000_email_autosend`) y otro `X-Cron-Secret`.
+- Los minutos coinciden con el paso `Start Supabase local (aplica migraciones)` de `restore-drill.yml` y `perf.yml` (`explain-hot`, `carga-3-sucursales`): a las 06:21:44 se abrieron cuatro PR de dependabot, y seis `supabase start` estaban aplicando migraciones a las 06:23:00 (terminan 06:23:02–06:23:18). 00:31 y 02:27 son otros simulacros de restore.
+
+Causa: `20261014100000_cobros_en_espera` programa `pending-charges-sync` con la URL de prod literal. Desde que se aplica esa migración hasta `20270205120000_ops61_cron_urls_from_secret` (que deja la URL sin destino en una base nueva) pasan ~1 min de `supabase start`; si cruza un minuto impar, pg_cron de la base de CI le pega a la Edge de prod con su token aleatorio. `unschedule-prod-crons.mjs` (ADR-208) corre recién después de `supabase start`. Es el único job que se ve porque es el único sin guarda que corre cada 2 min en ese tramo (en 24 h, el único 403 de `pg_net/0.20.4` en todas las Edge). La Edge rechaza bien; lo malo es que withJobLog lo cuenta como corrida fallida y abre un incidente high.
+
+### Decisión
+
+1. **`withJobLog`**: un pedido del cron (POST con `X-Cron-Secret`) respondido **403 `{ error: "forbidden" }`** no es una corrida del job: no escribe `ops_job_runs` ni llama a `ops_incident_upsert`; deja una línea `{"evt":"job_auth_rejected","job_name","http_status","duration_ms"}` (`console.warn`) para que se siga viendo en el log. Cualquier otro 4xx/5xx (incluido un 403 con otro código, un 401 o los 503 de cronAuth) sigue contando como `error`. Helper `isForeignCronRejection(status, error)`.
+2. **`cronAuthDecision`**: si llega un header pero **esta base no tiene token** (`platform_secrets.internal_cron` sin fila o sin `token`) responde **503 `cron_secret_not_configured`** (con `console.error`), no 403. Así el 403 `forbidden` con header queda reservado a "el secreto no coincide con el de esta base".
+
+Por qué es seguro clasificarlo: el cron propio lee el token **en cada corrida** de la misma fila que lee la Edge (`(select secrets ->> 'token' from platform_secrets where key = 'internal_cron')`), así que no puede desfasarse; si la fila falta o no tiene token, ahora es 503 y sí cuenta. Un 403 con header sólo puede venir de alguien que no es esta base (CI, dev local, un branch de Supabase, o un tercero adivinando), y eso no es un fallo del job.
+
+### Alternativas descartadas
+
+- **Cortar la ventana en CI**: el disparo ocurre *durante* `supabase start` (las migraciones se aplican de a una y commitean), antes de cualquier paso nuestro; bloquear la salida del contenedor de la base al host de prod depende del DNS de Docker del runner (frágil). Arreglarlo en la migración vieja no se puede (aplicadas = inmutables) y una migración nueva corre después de la ventana.
+- **Rotar el apikey del cron de prod** para que el gateway rechace a las bases de CI: cambia la autenticación de los 20 crons y de los clientes; desproporcionado para ruido.
+- **Status nuevo `rejected` en `ops_job_runs`**: migración + panel + retención para filas que no son corridas; el log alcanza.
+
+### Riesgos y deuda
+
+- El ruido en el log de la Edge sigue (≈1 línea por `supabase start` que cruza un minuto impar). Se elimina de raíz el día que se haga un squash/baseline de migraciones sin URL de prod.
+- Las otras Edge con withJobLog siguen contando el 403 como error hasta su próximo deploy; hoy sólo `pending_charges_sync` recibe esas llamadas.
+- Un tercero con el anon key que pegue con un secreto falso deja de abrir incidente (sigue en el log como `job_auth_rejected` y en los logs del gateway).
+
+### Deploy
+
+Redeploy de la Edge `pending_charges_sync` (sin migración). El incidente abierto `edge/job:pending-charges-sync` se resuelve solo con la próxima corrida ok.
+
+### Verificación
+
+`tests/unit/jobLog.test.ts` (403 forbidden sin fila ni incidente y con `job_auth_rejected`; 503 / 401 / 403 con otro código siguen siendo error), `tests/unit/cronAuth.test.ts` (sin header 403, sin token cargado 503 `cron_secret_not_configured`), `pnpm lint`, `pnpm typecheck`, `pnpm test`.

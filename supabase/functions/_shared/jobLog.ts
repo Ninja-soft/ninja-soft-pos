@@ -17,6 +17,13 @@
 //     a ops_incident_upsert (source 'edge', key 'job:<name>'): high si es error,
 //     medium si son fallos parciales. ops_job_run_record resuelve ese
 //     incidente con la siguiente corrida ok.
+//   * OPS-68: un 403 { error: "forbidden" } a un pedido del cron NO es una
+//     corrida de este job: el X-Cron-Secret no es el de esta base (el cron
+//     propio lee el token de la misma fila que valida la Edge, y si esa fila no
+//     tiene token cronAuth responde 503, que sí cuenta). En prod son las bases
+//     de CI / dev que aplican las migraciones viejas con la URL de prod fija y
+//     disparan pending-charges-sync mientras `supabase start` corre. Sin fila
+//     ni incidente: sólo una línea {"evt":"job_auth_rejected",...} en el log.
 // Nunca cambia la respuesta: el registro corre en segundo plano
 // (EdgeRuntime.waitUntil cuando existe) y cualquier error del registro se
 // traga. Una excepción del handler se vuelve a lanzar igual que antes (Deno
@@ -120,6 +127,14 @@ export async function cronMode(req: Request): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * OPS-68: respuesta de un llamador que no es el cron de esta base (secreto que
+ * no coincide). No se registra como corrida ni abre incidente.
+ */
+export function isForeignCronRejection(httpStatus: number | null, error: string | null): boolean {
+  return httpStatus === 403 && error === "forbidden";
 }
 
 async function rpc(fn: string, args: Record<string, unknown>, job: string): Promise<void> {
@@ -231,6 +246,21 @@ export function withJobLog(
           } catch {
             // body no JSON: sin números
           }
+        }
+        if (err == null && isForeignCronRejection(httpStatus, counts.error)) {
+          try {
+            console.warn(
+              JSON.stringify({
+                evt: "job_auth_rejected",
+                job_name: jobName,
+                http_status: httpStatus,
+                duration_ms: Math.max(0, Math.round(durationMs)),
+              }),
+            );
+          } catch {
+            // nada
+          }
+          return;
         }
         const run = buildJobRun({
           name: jobName,

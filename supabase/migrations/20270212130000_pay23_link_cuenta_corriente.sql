@@ -54,6 +54,11 @@ comment on column mp_payment_intents.account_movement_id is
 create index if not exists mpi_account_customer_idx
   on mp_payment_intents (tenant_id, customer_id, created_at desc)
   where purpose = 'account_collection';
+-- SEC-19: toda FK con su índice.
+create index if not exists mp_payment_intents_customer_id_fk_idx
+  on mp_payment_intents (customer_id);
+create index if not exists mp_payment_intents_account_movement_id_fk_idx
+  on mp_payment_intents (account_movement_id);
 
 -- -----------------------------------------------------------------------------
 -- B) Guard: alta validada (gating server-side) y sin venta.

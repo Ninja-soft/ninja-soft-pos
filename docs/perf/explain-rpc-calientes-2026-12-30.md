@@ -123,7 +123,11 @@ Ningún hallazgo pide un índice nuevo que sea seguro y chico. Los índices de l
    **Hecho en OPS-65 (ADR-276, PR #782):** ninguna de las dos alcanzaba (la causa era la RLS); ids por una función SECURITY DEFINER en dos pasos. Ver §6.
 5. **CHORE · `catalog_products` (P3).** La tabla está congelada desde ADR-109, ocupa 197 MB y tuvo 0 lecturas desde el reset. Con el OK de Lucas, borrarla o archivarla en una migración. Va aparte porque la migración del catálogo maestro la referencia.
 6. **CHORE · 17 índices redundantes (P3).** Dropearlos en una migración y verificar antes que ninguno respalde un `on conflict` ni una FK. Ganancia chica: son menos de 300 kB en total. Prioridad baja.
+
+   **Hecho en OPS-67 (ADR-281, PR #789):** recalculados son 25, todos borrados. Ver §9.
 7. **PERF · sync del catálogo Tiendita (P2).** Es el mayor consumidor de la base: `catalog_sync_upsert_catalog` suma 2.174 s y tiene picos de 7,6 s, y `catalog_sync_close_store_batch` tiene media de ~1 s. Corresponde un EXPLAIN propio de esas RPC (escriben, así que va con un volumen local, nunca en prod).
+
+   **Hecho en OPS-67 (ADR-281, PR #789):** casos `sync_*` en `explain-hot.mjs`; un arreglo chico en el cierre y tres tarjetas. Ver §9.
 8. **Observación de seguridad (sin cambio acá).** `sales_branch_scope`, `cash_shifts_branch_scope`, `cash_movements_branch_scope` y `czc_branch_scope` todavía usan `is_internal()` en vez de `internal_scope()`. Son policies RESTRICTIVE: la aislación por negocio la sigue dando la policy permisiva de `tenant_id`, así que no hay fuga entre negocios. Pero el staff salta el recorte por sucursal sin el header del panel interno. Hay que confirmar si está cubierto por `rls_internal_scope_leaks` o es deuda.
 
 ## 4. Cómo repetirlo
@@ -240,3 +244,86 @@ El caso de H3 (listado de pagos con `created_at >= current_date - 30`, 58 s / 34
 Ya no hay seq scan de `sales` y el costo deja de depender del historial de ventas: sólo lee los cobros del rango. En este listado (todo el negocio, por fecha) el planner sigue usando `payments_tenant_created_idx`, y el índice nuevo no entra. Sirve para la FK y para consultas acotadas a una sucursal en negocios donde una sucursal es una fracción chica de los cobros.
 
 **Prod.** Hay ~350 cobros: el backfill y el índice son instantáneos y no hace falta `CONCURRENTLY`.
+
+## 9. Seguimiento OPS-67: índices redundantes y EXPLAIN del sync del catálogo (ADR-281)
+
+### Índices redundantes
+
+**Cómo se recalculó.** Consulta de sólo lectura sobre `pg_index` en prod. Un índice A se cuenta como redundante si cumple todo esto:
+
+- es btree, no es único ni PK y no respalda un constraint;
+- no tiene expresiones ni columnas INCLUDE;
+- otro índice B válido de la misma tabla empieza con las mismas columnas, con la misma opclass, collation y orden, y tiene el mismo predicado.
+
+Salen **25**, no 17. OPS-44 no contaba los que cubre un índice único ni los parciales. Todos ocupan 16 kB o menos (≈ 350 kB en total). Todos vienen de migraciones, así que se borran por nombre. Ningún B de la lista es a su vez redundante.
+
+**Cambio.** La migración `20270209160000_ops67_indices_redundantes.sql` hace `drop index if exists` de los 25 con `lock_timeout = 5s`. Son tablas chicas, pero `tenants`, `tenant_users` y `subscriptions` se leen en cada request. Las FKs que cubría A las sigue cubriendo B, que empieza con las mismas columnas. En el job `rls`, SEC-19 (`sec19-fk-indexes.test.ts`) y `perf_fk_without_index` siguen en 0. Como ninguno es único, ningún `on conflict` los infiere.
+
+`tests/unit/ops67IndicesRedundantes.test.ts` tiene la lista y controla tres cosas: que cada índice existía en las migraciones anteriores con esas columnas y ese predicado, que no es único, y que después del drop sigue el índice o el unique que lo cubre. `perf-f4-indices.test.ts` ahora pide `tenant_users_tenant_id_user_id_key` en lugar de `tenant_users_tenant_idx`.
+
+| Tabla | Borrado | Lo cubre |
+|---|---|---|
+| `brands` | `brands_tenant_idx` (parcial) | `brands_tenant_name_idx` (único, mismo predicado) |
+| `channel_product_links` | `channel_product_links_account_idx` (parcial) | `channel_product_links_external_uq` |
+| `coupon_redemptions` | `coupon_redemptions_coupon_idx` | `coupon_redemptions_customer_idx` |
+| `customer_account_movements` | `cust_account_idx` | `cam_customer_created_idx` |
+| `delivery_orders` | `delivery_orders_tenant_idx` (parcial) | `delivery_orders_status_idx` |
+| `dining_reservations` | `dining_reservations_tenant_idx` (parcial) | `dining_reservations_status_idx` |
+| `dunning_events` | `idx_dunning_events_tenant` | unique `(tenant_id, kind, period_key)` |
+| `nubceo_sync` | `nubceo_sync_venta_idx` | unique `(tenant_id, venta_id)`: duplicado |
+| `payment_plans` | `payment_plans_provider_idx` | `payment_plans_scope_code_uk` |
+| `price_list_items` | `idx_price_list_items_list` | `uq_price_list_items_combo` |
+| `product_kit_components` | `pkc_kit_idx` | unique `(kit_product_id, component_product_id)` |
+| `product_serials` | `psl_tenant_idx` | `product_serials_lookup_idx` |
+| `product_stock` | `product_stock_store_idx` | `product_stock_store_product_variant_key` |
+| `stock_reservation_items` | `stock_reservation_items_reservation_idx` | `stock_reservation_items_line_key` |
+| `stock_transfer_items` | `stock_transfer_items_transfer_idx` | `stock_transfer_items_line_key` |
+| `store_credit_movements` | `store_credit_customer_idx` | `store_credit_movements_customer_created_idx` |
+| `subscription_addons` | `idx_subscription_addons_tenant` | unique `(tenant_id, addon_key)` |
+| `subscriptions` | `subscriptions_tenant_idx` | unique `(tenant_id)`: duplicado |
+| `suppliers` | `suppliers_tenant_idx` (parcial) | `suppliers_tenant_lower_name_idx` |
+| `tenant_catalog_purchases` | `tenant_catalog_purchases_tenant_idx` | unique `(tenant_id, catalog_id)` |
+| `tenant_feature_flags` | `tenant_feature_flags_tenant_idx` | unique `(tenant_id, feature_flag_id)` |
+| `tenant_payment_methods` | `tenant_payment_methods_tenant_idx` | unique `(tenant_id, provider_key)` |
+| `tenant_users` | `tenant_users_tenant_idx` | unique `(tenant_id, user_id)` |
+| `tenants` | `tenants_slug_idx` | unique `(slug)`: duplicado |
+| `warehouse_move_items` | `warehouse_move_items_move_idx` | `warehouse_move_items_line_key` |
+
+### EXPLAIN del sync del catálogo
+
+**Cómo se corrió.** `explain-hot.mjs` suma los casos `sync_*`. Corren como `postgres` sobre el catálogo perf de `seed-perf.sql` (400k ofertas, ~80k de la tienda `PERF_A`). Cada caso:
+
+1. abre una transacción;
+2. inserta una corrida de prueba en `catalog_sync_runs` y arma el lote;
+3. llama a la RPC;
+4. hace `rollback`, así que no queda nada escrito.
+
+Las dos RPC son plpgsql y el `EXPLAIN` de la llamada sólo da el tiempo total. Por eso cada caso corre una pasada más con `auto_explain` (`log_nested_statements`, `log_level = notice`), que da el plan de cada sentencia de adentro. Esa pasada va aparte, para que su sobrecosto no entre en el tiempo medido. Job `explain-hot` del PR #789, run <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52923943205>. Los planes están en [`docs/perf/explain-2026-12-31-ops67/`](explain-2026-12-31-ops67/).
+
+| Caso | ms | Lo que pesa |
+|---|---:|---|
+| `upsert` 50 productos (100 ofertas) sin cambios · completa | 8,9 | `insert into _sync_items` 3,2 ms (`jsonb_to_recordset` + `catalog_item_ean` 2 veces por fila). Upsert de ofertas 1 ms: escribe las 100 sólo por `feed_seen_at` |
+| ídem · incremental | 8,2 | No escribe nada: las 100 ofertas descartadas por el `where` de OPS-57 |
+| ídem con título y precio nuevos | 11,8 | 50 productos y 100 ofertas reescritos. El título nuevo actualiza también el GIN trigram y el índice de prefijo |
+| 50 productos nuevos | 12,8 | 50 + 100 inserts |
+| `close_store_batch` 5.000 · completa, todas viejas | 38,3 | UPDATE de las 5.000 (29 ms) |
+| ídem 20.000 · completa, todas viejas | 149,0 | UPDATE de las 20.000 (121 ms, 238k buffers) |
+| ídem 5.000 · incremental (sólo cuenta) | 8,8 | Lectura de la página: `catalog_offers_item_idx` + incremental sort, 1 heap fetch por oferta |
+| ídem 20.000 · completa, ~2,5 % viejas · **previa** | 145,6 | **Hash join con seq scan de las 400k ofertas** (118 ms, hash a disco) para marcar 500 |
+| ídem 20.000 · completa, ~2,5 % viejas · **OPS-67** | **32,7** | Index scan del PK por cada id viejo (8,7 ms) |
+| ídem 5.000 · completa, ~2,5 % viejas · previa / OPS-67 | 11,0 / 10,0 | Con 5.000 la previa ya elegía nested loop |
+
+**S1. El upsert está bien planificado.** Todo va por los únicos: `catalog_items_ean_scope_key` y `catalog_offers_store_item_seller_key`. Los únicos seq scans son de las tablas temporales del lote, que tienen 50 a 100 filas. Un lote de 50 productos tarda 8 a 13 ms con la caché caliente. En prod la media es de 150 ms porque el costo es de I/O, no de plan. Desde el reset de `pg_stat_statements` (2026-11-30, mayormente antes de OPS-57), cada llamada leyó del disco ~85 bloques, ensució ~98 y generó ~394 kB de WAL (5,7 GB en 14.508 llamadas). Los 1,3 GB de `catalog_items` no entran en la caché.
+
+**S2. El cierre marcaba faltantes con un plan que dependía de una estimación ciega. Arreglado.** El UPDATE se hacía con un join a `_close_page`. Como es una tabla temporal, no tiene estadísticas, y el planner estima la página por su tamaño (13.568 filas) y supone que la mitad está vieja (6.784). En una completa normal casi todas las ofertas vinieron en el feed. Con una página de 20.000 y 500 viejas, el planner elige un hash join que lee toda `catalog_offers`. En prod la tabla tiene 1,2 M filas y 500 MB, 3 veces más que acá.
+
+La migración `20270209170000_ops67_catalog_close_any.sql` cambia sólo esa sentencia a `where o.id = any (array(select c.id from _close_page c where c.stale))`. El plan pasa a ser un index scan del PK por cada id viejo: el lote baja de 145,6 a 32,7 ms. Mismo contrato y mismos grants. Hoy la Edge pide lotes de `min(20.000, 10 × batch_rows)`, o sea 5.000 con la config por defecto. En ese tamaño la previa ya elegía nested loop, así que el arreglo es **preventivo**: el plan ya no depende del tamaño del lote ni de la tabla.
+
+Los buffers de prod (~3.400 por llamada) no muestran seq scans de 64k páginas. La media de 984 ms del cierre se explica por las ~430 lecturas de disco por llamada: la página se lee en orden de `item_id` y las ofertas están repartidas por todo el heap (correlación de `item_id` 0,55).
+
+**S3. Lo que queda: tarjetas, sin cambio en este PR.**
+
+1. **PERF · lectura del cierre en orden físico (P3).** Cada completa recorre las 1,2 M ofertas con 1 heap fetch al azar por fila, porque necesita `feed_seen_at`, `disponible` y `estado`. Un keyset por `(store_key, id)` con un índice nuevo leería el heap casi en orden: la correlación de `id` es 0,57. Un índice cubriente no sirve, porque cada completa reescribe `feed_seen_at` y limpia el visibility map. Medirlo en una base con caché fría. En CI todo está en memoria y no se ve.
+2. **PERF · la marca `feed_seen_at` reescribe cada oferta en cada completa (P3).** Es el diseño de OPS-57 y deja 1,2 M versiones de fila por completa. El 76 % son HOT (fillfactor 90), así que no tocan índices, pero sí generan WAL y ensucian páginas. La alternativa es anotar lo visto fuera de la oferta, en una tabla angosta por corrida, y que el cierre compare contra eso. Es un cambio de diseño del sync: sólo si el presupuesto de I/O vuelve a ser un problema.
+3. **PERF · picos de 7,6 s del upsert (P3, hipótesis).** `catalog_items_titulo_trgm_idx` (167 MB) tiene `fastupdate` por defecto, con `gin_pending_list_limit` de 4 MB. Cuando la lista pendiente se llena, la vacía el backend que inserta, dentro de la llamada. Eso encaja con picos aislados en las corridas con muchos títulos nuevos o cambiados. Para confirmarlo hace falta `pgstattuple` (`pgstatginindex`), que no está instalado. Si se confirma, probar `fastupdate = off` y medir el costo por fila.
+

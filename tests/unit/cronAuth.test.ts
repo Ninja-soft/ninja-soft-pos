@@ -55,11 +55,16 @@ describe("cronAuthDecision", () => {
   it("token distinto → 403 forbidden", () => {
     expect(cronAuthDecision("otro", ok("s3cr3t"))).toEqual({ ok: false, status: 403, error: "forbidden" });
   });
-  it("secreto ausente (fila o token vacío) → 403, nunca acepta vacío", () => {
-    expect(cronAuthDecision("x", { data: null, error: null })).toMatchObject({ status: 403 });
-    expect(cronAuthDecision("x", ok(""))).toMatchObject({ status: 403 });
-    expect(cronAuthDecision("", ok(""))).toMatchObject({ status: 403 });
+  it("sin header → 403, nunca acepta vacío", () => {
+    expect(cronAuthDecision("", ok(""))).toEqual({ ok: false, status: 403, error: "forbidden" });
     expect(cronAuthDecision("", { data: null, error: null })).toMatchObject({ status: 403 });
+    expect(cronAuthDecision("", ok("s3cr3t"))).toMatchObject({ status: 403 });
+  });
+  it("OPS-68: header presente pero esta base no tiene token (fila o token vacío) → 503 cron_secret_not_configured", () => {
+    const nc = { ok: false, status: 503, error: "cron_secret_not_configured" };
+    expect(cronAuthDecision("x", { data: null, error: null })).toEqual(nc);
+    expect(cronAuthDecision("x", ok(""))).toEqual(nc);
+    expect(cronAuthDecision("x", { data: { secrets: null }, error: null })).toEqual(nc);
   });
   it("error de la consulta → 503 secret_lookup_failed (aunque el header coincida con nada)", () => {
     expect(cronAuthDecision("s3cr3t", { data: null, error: { message: "canceling statement due to statement timeout" } })).toEqual({
@@ -87,6 +92,12 @@ describe("verifyCronSecret", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { c } = client(new Error("fetch failed"));
     await expect(verifyCronSecret(c, "tok", "fn_x")).resolves.toMatchObject({ status: 503 });
+  });
+  it("OPS-68: sin token cargado → 503 y console.error con ese código", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { c } = client(ok(""));
+    await expect(verifyCronSecret(c, "tok", "fn_x")).resolves.toMatchObject({ status: 503, error: "cron_secret_not_configured" });
+    expect(String(err.mock.calls[0]?.[0])).toContain("cron_secret_not_configured");
   });
   it("token incorrecto → 403 sin loguear error", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});

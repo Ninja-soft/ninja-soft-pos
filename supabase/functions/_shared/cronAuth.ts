@@ -7,6 +7,12 @@
 // de la base se veía como un problema de credenciales. Ahora un error de la
 // consulta responde 503 { error: "secret_lookup_failed" } (y queda en el log);
 // el 403 queda sólo para un secreto ausente o que no coincide.
+// OPS-68: si NUESTRO lado no tiene token cargado (fila sin `token`), es una
+// falla de configuración de la plataforma → 503 cron_secret_not_configured.
+// Así un 403 "forbidden" a un pedido CON X-Cron-Secret significa siempre "ese
+// secreto no es el de esta base" (el cron propio lee el token de la misma fila
+// en cada corrida, no puede desfasarse): lo usa withJobLog (_shared/jobLog.ts)
+// para no contar como corrida fallida a un llamador ajeno (bases de CI).
 // Comparación en tiempo constante (safeEqual).
 // Sin dependencias de Deno: se testea con Vitest (tests/unit/cronAuth.test.ts).
 // =============================================================================
@@ -22,7 +28,7 @@ export function safeEqual(a: string, b: string): boolean {
 export type CronAuthResult =
   | { ok: true }
   | { ok: false; status: 403; error: "forbidden" }
-  | { ok: false; status: 503; error: "secret_lookup_failed" };
+  | { ok: false; status: 503; error: "secret_lookup_failed" | "cron_secret_not_configured" };
 
 /** Resultado crudo de la consulta a platform_secrets ({ data, error } de supabase-js). */
 export interface SecretLookup {
@@ -34,7 +40,9 @@ export interface SecretLookup {
 export function cronAuthDecision(provided: string, lookup: SecretLookup): CronAuthResult {
   if (lookup.error) return { ok: false, status: 503, error: "secret_lookup_failed" };
   const token = String(((lookup.data?.secrets ?? null) as { token?: string } | null)?.token ?? "");
-  if (!provided || !token || !safeEqual(provided, token)) return { ok: false, status: 403, error: "forbidden" };
+  if (!provided) return { ok: false, status: 403, error: "forbidden" };
+  if (!token) return { ok: false, status: 503, error: "cron_secret_not_configured" };
+  if (!safeEqual(provided, token)) return { ok: false, status: 403, error: "forbidden" };
   return { ok: true };
 }
 
@@ -60,7 +68,7 @@ export async function verifyCronSecret(admin: CronSecretClient, provided: string
   }
   const res = cronAuthDecision(provided, lookup);
   if (!res.ok && res.status === 503) {
-    console.error(JSON.stringify({ fn, mode: "cron", error: "secret_lookup_failed", detail: lookup.error?.message ?? null }));
+    console.error(JSON.stringify({ fn, mode: "cron", error: res.error, detail: lookup.error?.message ?? null }));
   }
   return res;
 }

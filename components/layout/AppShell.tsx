@@ -43,6 +43,7 @@ import {
   Wallet,
   Warehouse,
   Hourglass,
+  Link2,
   X,
   ArrowLeftRight,
   ClipboardList,
@@ -328,6 +329,8 @@ const NAV: { groups: Group[] } = {
         // Cobros en espera (ADR-048): QR y links compartidos que esperan el
         // pago. Con candado si el plan no la incluye.
         { href: "/cobros-en-espera", label: "Cobros en espera", icon: Hourglass, feature: "cobros_en_espera" },
+        // Links de pago reutilizables (PAY-25, ADR-300): OPTIONAL Pro+, dueño y encargado.
+        { href: "/links-de-pago", label: "Links de pago", icon: Link2, feature: "links_pago", managersOnly: true },
         // Reservas de stock y retiro en tienda (F16 · H77, ADR-091).
         { href: "/reservas-stock", label: "Reservas y retiros", icon: PackageSearch, feature: "reservas_stock" },
         // Pedidos de salón (F11 · H32, ADR-129): OPTIONAL Pro+.

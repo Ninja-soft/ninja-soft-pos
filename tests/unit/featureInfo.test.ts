@@ -67,6 +67,13 @@ describe("dependencias de features", () => {
     expect(featureRequires("tesoreria")).toEqual(["compras"]);
   });
 
+  it("links de pago reutilizables (PAY-25): Pro, dependen de Mercado Pago y aclaran la conexión", () => {
+    expect(FEATURE_INFO.links_pago?.minPlan).toBe("Pro");
+    expect(featureRequires("links_pago")).toEqual(["mercado_pago"]);
+    expect(FEATURE_INFO.links_pago?.needs).toMatch(/Mercado Pago conectada/);
+    expect(FEATURE_INFO.links_pago?.impact).toMatch(/quedan registrados/);
+  });
+
   it("featureRequires devuelve las dependencias directas", () => {
     expect(featureRequires("pos")).toEqual([]);
   });

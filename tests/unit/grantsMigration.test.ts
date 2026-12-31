@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PAY-25 (ADR-300): links de pago reutilizables; dueño / encargado leen (escriben RPC, Edge y triggers).
+  payment_links: {
+    migration: "20270212160000_pay25_links_reutilizables.sql",
+    sql: "revoke all on payment_links from anon, authenticated;\ngrant select on payment_links to authenticated;",
+  },
   // PRD-12 (ADR-299): señas de venta sobre reservas de stock; el negocio sólo lee (escriben las RPC).
   reservation_deposits: {
     migration: "20270212150000_prd12_sena.sql",

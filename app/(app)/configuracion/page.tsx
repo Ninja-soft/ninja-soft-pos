@@ -108,6 +108,10 @@ const CouponsManager = dynamic(
   () => import("@/components/coupons/CouponsManager").then((m) => m.CouponsManager),
   { loading },
 );
+const LoyaltyProgramCard = dynamic(
+  () => import("@/components/loyalty/LoyaltyProgramCard").then((m) => m.LoyaltyProgramCard),
+  { loading },
+);
 const ZonasManager = dynamic(
   () => import("@/components/delivery/ZonasManager").then((m) => m.ZonasManager),
   { loading },
@@ -433,6 +437,10 @@ function SectionBody({ section }: { section: SettingsSectionKey }) {
         </ScopedSection>
       );
     // Cuenta corriente v2: plazos, cuotas, punitorios, bloqueo y recordatorios.
+    // Fidelización con puntos (PRD-07 · ADR-298): la tarjeta muestra el
+    // candado si falta la feature (gating real en la base).
+    case "fidelizacion":
+      return <LoyaltyProgramCard />;
     case "cuenta-corriente":
       return (
         <>

@@ -8216,6 +8216,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "loyalty_redeem(p_customer uuid, p_points integer, p_client_request_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "margin_alerts(p_min_pct numeric, p_limit integer)"
     },
     {

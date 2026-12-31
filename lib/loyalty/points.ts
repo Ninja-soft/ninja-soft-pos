@@ -96,3 +96,105 @@ export function loyaltyTier(net: number, tiers: LoyaltyTier[]): { tier: LoyaltyT
 function pgRound(x: number): number {
   return Math.sign(x) * Math.round(Math.abs(x));
 }
+
+// ── Canje a saldo a favor (PRD-07 · ADR-298) ─────────────────────────────────
+
+/** Pesos de saldo a favor por un canje (espejo de `loyalty_redeem`: round(puntos × valor, 2)). */
+export function loyaltyRedeemAmount(points: number, pointValue: number): number {
+  if (!(points > 0) || !(pointValue > 0)) return 0;
+  return Math.round(points * pointValue * 100) / 100;
+}
+
+export type RedeemProblem = "invalid_points" | "below_min_redeem" | "insufficient_points" | "loyalty_program_inactive";
+
+/** Valida un canje antes de mandarlo (el servidor vuelve a validar todo). */
+export function loyaltyRedeemProblem(args: {
+  points: number;
+  available: number;
+  minRedeem: number;
+  programActive: boolean;
+}): RedeemProblem | null {
+  const { points, available, minRedeem, programActive } = args;
+  if (!programActive) return "loyalty_program_inactive";
+  if (!Number.isInteger(points) || points <= 0 || points > 1_000_000) return "invalid_points";
+  if (points < Math.max(1, minRedeem)) return "below_min_redeem";
+  if (points > available) return "insufficient_points";
+  return null;
+}
+
+const LOYALTY_ERRORS: Record<string, string> = {
+  insufficient_points: "El cliente no tiene esos puntos disponibles.",
+  below_min_redeem: "No llega al canje mínimo del programa.",
+  invalid_points: "Ingresá una cantidad de puntos válida.",
+  loyalty_program_inactive: "El programa de puntos está pausado.",
+  idempotency_key_mismatch: "El canje ya se procesó con otros datos. Volvé a intentarlo.",
+  customer_not_found: "No encontramos el cliente en tu negocio.",
+  "feature_not_in_plan: fidelizacion": "La fidelización con puntos no está en tu plan.",
+  forbidden: "Tu rol no puede canjear puntos.",
+  invalid_program: "Revisá los valores del programa.",
+  account_inactive: "La cuenta del negocio no está activa.",
+};
+
+/** Mensaje en castellano para un error de las RPC de fidelización. */
+export function loyaltyErrorMessage(e: unknown, fallback = "No se pudo completar la operación."): string {
+  const msg = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  const key = Object.keys(LOYALTY_ERRORS).find((k) => msg.includes(k));
+  return key ? LOYALTY_ERRORS[key]! : fallback;
+}
+
+export const LEDGER_KIND_LABEL: Record<LedgerKind, string> = {
+  earn: "Puntos ganados",
+  redeem: "Canje a saldo a favor",
+  expire: "Puntos vencidos",
+  reverse: "Puntos revertidos",
+  adjust: "Ajuste manual",
+};
+
+export interface LoyaltyProgramDraft {
+  is_active: boolean;
+  amount_per_point: number;
+  points_per_step: number;
+  rounding: LoyaltyRounding;
+  expiry_days: number | null;
+  point_value: number;
+  min_redeem_points: number;
+  tiers: LoyaltyTier[];
+}
+
+export const DEFAULT_PROGRAM: LoyaltyProgramDraft = {
+  is_active: true,
+  amount_per_point: 100,
+  points_per_step: 1,
+  rounding: "floor",
+  expiry_days: null,
+  point_value: 1,
+  min_redeem_points: 1,
+  tiers: [],
+};
+
+/** Errores del formulario del programa (mismos límites que los CHECK de la base). */
+export function loyaltyProgramErrors(d: LoyaltyProgramDraft): Partial<Record<keyof LoyaltyProgramDraft, string>> {
+  const e: Partial<Record<keyof LoyaltyProgramDraft, string>> = {};
+  if (!(d.amount_per_point > 0) || d.amount_per_point > 100_000_000) e.amount_per_point = "Tiene que ser mayor a $0.";
+  if (!Number.isInteger(d.points_per_step) || d.points_per_step < 1 || d.points_per_step > 1_000_000)
+    e.points_per_step = "Un número entero desde 1.";
+  if (!(d.point_value > 0) || d.point_value > 1_000_000) e.point_value = "Tiene que ser mayor a $0.";
+  if (!Number.isInteger(d.min_redeem_points) || d.min_redeem_points < 1 || d.min_redeem_points > 1_000_000)
+    e.min_redeem_points = "Un número entero desde 1.";
+  if (d.expiry_days !== null && (!Number.isInteger(d.expiry_days) || d.expiry_days < 1 || d.expiry_days > 3650))
+    e.expiry_days = "Entre 1 y 3650 días.";
+  if (d.tiers.length > 10) e.tiers = "Hasta 10 niveles.";
+  else if (
+    d.tiers.some(
+      (t) =>
+        t.name.trim().length < 1 ||
+        t.name.trim().length > 40 ||
+        !Number.isInteger(t.min_points) ||
+        t.min_points < 0 ||
+        t.min_points > 1_000_000_000,
+    )
+  )
+    e.tiers = "Cada nivel necesita nombre (hasta 40 letras) y un umbral entero desde 0.";
+  else if (new Set(d.tiers.map((t) => t.min_points)).size !== d.tiers.length) e.tiers = "Dos niveles no pueden tener el mismo umbral.";
+  return e;
+}

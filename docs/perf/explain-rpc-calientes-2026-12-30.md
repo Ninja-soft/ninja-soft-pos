@@ -1,0 +1,132 @@
+# EXPLAIN de las RPC calientes y auditoría de catálogo en prod (OPS-44, 2026-12-30)
+
+Pendientes de "Rendimiento de base (escalado)" en F4 ([`docs/02-roadmap.md`](../02-roadmap.md)):
+
+- la búsqueda sin texto o con 1 o 2 caracteres en catálogos grandes;
+- el `exists` de `payments_branch_scope` y la búsqueda de catálogo bajo RLS, con volumen;
+- las FKs y los índices redundantes del resto del esquema (`--all-tables`).
+
+El trabajo tiene dos partes: planes con volumen sintético en una base local y una auditoría de producción **de sólo lectura**. Este informe no tiene datos de clientes: en prod sólo se leyeron conteos, tamaños, estadísticas y planes.
+
+## 1. Planes con volumen sintético (Supabase local en CI)
+
+### Cómo se corrió
+
+- Script [`scripts/explain-hot.mjs`](../../scripts/explain-hot.mjs). Tiene el guardarraíl de `seed-demo.mjs`: se niega a correr si la base no es 127.0.0.1 o localhost.
+- Job `explain-hot` del workflow [`perf.yml`](../../.github/workflows/perf.yml), PR #778, run <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52880314368> (Postgres 17 de `supabase/postgres:17.11.0.006`, CLI 2.122.0).
+- Volumen: [`supabase/seed-perf.sql`](../../supabase/seed-perf.sql) sobre el negocio de carga de OPS-43, con 3 sucursales y 6 cajeros. Carga 200.000 `catalog_items` y 400.000 `catalog_offers` en 5 tiendas de un catálogo comprado, 20.000 `products`, 600 turnos, 100.000 `sales` (5 % anuladas), 300.000 `payments` y 100.000 `cash_movements`. El seed tarda 28 s en CI.
+- Cada caso corre `explain (analyze, buffers)` dos veces (la primera calienta la caché) y queda la segunda. Corre como `authenticated`, con los claims de un cajero (sucursal 1) o del dueño (3 sucursales), en una transacción con `rollback`.
+- Las RPC SECURITY DEFINER que arman su consulta con EXECUTE sólo muestran un `Function Scan`. Para esas, la consulta interna se explica aparte como el dueño de la función.
+- Planes completos: [`docs/perf/explain-2026-12-30/`](explain-2026-12-30/) (un `.txt` por caso y `summary.json`).
+
+> El hardware de CI no es el de producción y la base es de un solo negocio. Los tiempos sirven para comparar planes entre sí, no como SLA.
+
+### Resultados
+
+| Caso | Como | ms | Plan |
+|---|---|---:|---|
+| `catalog_search('')` · RPC | cajero | 13,0 | Camino rápido: índice `(item_id, store_key)` hacia atrás + `limit` |
+| `catalog_search('co')` · RPC | cajero | **371,7** | Interna: seq scan de `catalog_items` (200k) + `catalog_offers` (400k), hash join, distinct de 128k filas, sort a disco (5 MB × 3 workers) |
+| `catalog_search('coca')` · RPC | cajero | 134,6 | Trigram en `catalog_items`, igual 64k candidatos por el `%coca%` de los títulos sintéticos |
+| `product_search('', 50)` | cajero | 6,6 | Índice `(tenant_id, name)` + `limit` |
+| `product_search('co', 50)` | cajero | 7,9 | Ídem: "co" aparece pronto en el orden por nombre |
+| `product_search('coca', 50)` | cajero | **177,3** | Recorre `products_tenant_name_idx` en orden y evalúa `product_search_text()` en 14.030 filas antes de juntar 50. No usa el GIN trigram |
+| Pagos con tarjeta, 30 días | cajero | 42,1 | `payments_tenant_created_idx` + `sales_pkey`. El `exists` de `payments_branch_scope` es un **hashed SubPlan: seq scan de las ventas del negocio** (33k filas, 23 ms) |
+| Pagos con tarjeta, 30 días | dueño | 60,1 | Ídem: el hashed SubPlan lee las 100k ventas |
+| Ventas del día (página 1 + count) | cajero / dueño | 6,9 / 5,9 | `sales_tenant_created_idx` |
+| Z: totales de ventas del turno | cajero | 7,5 | `sales_shift_idx` (167 filas) |
+| Z: movimientos por medio | cajero | 8,7 | `cash_movements_shift_idx`. La RLS suma un seq scan de `cash_shifts` (600 filas) |
+
+### Hallazgos
+
+**H1. Búsqueda de catálogo con 1 o 2 caracteres (pendiente de la línea 205).** `ilike '%co%'` no tiene trigramas completos, así que el GIN no sirve y el plan es un seq scan de `catalog_items` y `catalog_offers` más un distinct y un sort de todo lo que matchea. En CI tarda 372 ms con 200k productos y 400k ofertas. En prod la tabla es 5 veces más grande (ver §2), el plan es el mismo (un parallel seq scan sobre 1,3 GB de heap) y la RPC tiene media de 790 ms y máximo de 1,49 s. Con 3 o más caracteres el GIN entra: `coca` tarda 135 ms acá, y en prod el plan estimado es un bitmap trigram + nested loop de costo ~2.200. Lo sin texto ya está bien (13 ms).
+
+**H2. `payments_branch_scope` con volumen (pendiente de la línea 209).** El planner resuelve el `exists (… from sales s where s.id = payments.sale_id and s.store_id = any(user_allowed_store_ids()))` como un *hashed SubPlan*. Por cada consulta lee todas las ventas visibles del negocio para armar el set de ids, sin importar el rango de fechas que se pida. Con 100k ventas son 23 a 30 ms de los 42 a 60 ms del listado. El costo crece lineal con el historial: con 1M de ventas serían unos 300 ms por consulta de pagos. La policy de `sales` se aplica de nuevo dentro del subquery: `store_id = any(...)` aparece dos veces en el filtro. Hoy no es un problema (prod tiene ~300 ventas), pero no escala.
+
+**H3. Rangos de fecha que el planner no puede estimar.** En la primera corrida, el listado de pagos usaba `created_at >= current_date - 30`, una expresión que compara un `date` contra un `timestamptz`. Con eso el planner estimó 1 fila en vez de 10.355 y eligió un nested loop con seq scan de `sales` por cada pago: **58 s con el cajero y 346 s con el dueño**, con 175 M de filas descartadas por el join filter. Los planes quedaron en [`payments_list_*_current_date.txt`](explain-2026-12-30/). Con literales `timestamptz`, como manda PostgREST, el mismo listado tarda 42 a 60 ms. El front no arma rangos así (`grep current_date` en `modules/`, `lib/` y `app/` da vacío). El riesgo está en RPC o vistas **SECURITY INVOKER** que filtren `payments` o `sales` con expresiones de fecha bajo RLS. El caso de "ventas del día" con `current_date` también perdía el índice (seq scan, 26 ms).
+
+**H4. `product_search` con un término frecuente pero tardío en el orden alfabético.** El planner prefiere recorrer el índice por nombre y filtrar `product_search_text()`, que llama a `f_unaccent` en cada fila. Estima 160 coincidencias y hay 2.000, todas agrupadas bajo "Gaseosa…". Con 20k artículos tarda 177 ms. Con catálogos de 100k o más artículos, la búsqueda puede pasar de 1 s cuando el término está lejos en el orden por nombre.
+
+**H5. El resto está bien con este volumen.** Las ventas del día y el Z usan sus índices y tardan menos de 10 ms. Las policies no tienen llamadas por fila: las funciones de contexto van como InitPlan.
+
+## 2. Producción: auditoría de catálogo (sólo lectura)
+
+Las consultas se corrieron contra pg_catalog, `pg_stat_user_tables`, `pg_stat_user_indexes` y `pg_stat_statements` (reset del 2026-11-30): las cuatro de `CATALOG_QUERIES` de [`scripts/db-audit-perf.mjs`](../../scripts/db-audit-perf.mjs) más índices redundantes y no usados. Además, se corrió `EXPLAIN` **sin ANALYZE** (no ejecuta nada) de la consulta interna de `catalog_search` sobre el catálogo Tiendita, que es global y no tiene datos de negocios. No se corrió nada que escriba ni `explain analyze` sobre tablas de clientes.
+
+### Tamaños
+
+- Base: 4.076 MB. El catálogo Tiendita ocupa la mayor parte:
+  - `catalog_items`: ~988k filas, 1.771 MB (1.290 MB de heap y 257 MB de índices);
+  - `catalog_offers`: ~1,2 M filas, 500 MB;
+  - `catalog_products`: 197 MB, congelada desde ADR-109 (~350k filas, 0 scans).
+- Las tablas operativas son chicas: `sales` ~300 filas, `payments` ~350, `cash_movements` ~780, `stock_movements` ~620 y `audit_logs` ~4.800.
+
+### `--catalog`
+
+| Chequeo | Resultado |
+|---|---|
+| Policies sin initplan (`bare_policies`) | **0** |
+| FKs sin índice (`fk_without_index`) | 423 en 205 tablas, **ninguna en una tabla de más de 10k filas** (las más grandes con FK sin índice: `tax_suffered_entries`, ~8k filas, y `settlement_lines.payment_id`, ~4,4k) |
+| Tablas con más seq scans que index scans (`hot_seq_scans`) | Sólo tablas chicas de configuración: `catalog_stores` (13 filas), `ml_accounts`, `catalog_sync_config`, `subscriptions`, `tenant_feature_flags`, `ml_rate_buckets`, entre otras. Leer pocas páginas en secuencia es lo correcto ahí |
+| Índices no únicos sin uso desde el reset | 1.293 de 2.189 (69 MB). Los grandes: `catalog_items_titulo_trgm_idx` (167 MB, 5 scans) y los 4 de `catalog_products` (79 MB, 0 scans) |
+| Índices redundantes (prefijo de otro btree) | 17, todos de 16 kB o menos. Coincide con P7 del estático: `tenant_users_tenant_idx`, `tenant_feature_flags_tenant_idx`, `product_stock_store_idx`, `subscription_addons` y otros |
+
+### `--all-tables` (estático sobre las migraciones)
+
+`node scripts/db-audit-perf.mjs --all-tables`: 542 migraciones, 466 tablas, 2.188 índices y 655 policies. Da 560 hallazgos, **ninguno alto**:
+
+- P3 (default o trigger con `current_tenant_id()`): 7 medios y 137 bajos;
+- P5 (FK sin índice): 86 bajos;
+- P6 (falta un índice de listas): 306 bajos;
+- P7 (índice redundante): 24 bajos.
+
+Los P3 medios (`sales`, `payments`, `sale_items`, `stock_movements`, `cash_movements`, `table_order_items` y el guard de caja) ya se esquivan en `create_sale` y `return_sale_v2`, que pasan `tenant_id` explícito (P8 da 0).
+
+### Dónde se va el tiempo de la base (`pg_stat_statements`)
+
+| RPC | Llamadas | Total s | Media ms | Máx ms |
+|---|---:|---:|---:|---:|
+| `catalog_sync_upsert_catalog` | 14.508 | 2.174 | 149,8 | 7.594 |
+| `ml_notification_ingest` | 119.281 | 903 | 7,6 | 4.651 |
+| `catalog_sync_close_store_batch` | 517 | 509 | 983,6 | 5.701 |
+| `ml_accounts_due` | 5.144 | 382 | 74,3 | 1.473 |
+| `ml_rate_take` | 32.533 | 269 | 8,3 | 1.746 |
+| `catalog_recount_step` | 726 | 175 | 240,9 | 4.906 |
+| `ml_gestor_accounts_due` | 4.441 | 174 | 39,1 | 774 |
+| `arca_due_tenants` | 1.301 | 153 | 117,5 | 1.207 |
+
+Las RPC del POS casi no tienen uso real en prod: `catalog_search` 4 llamadas (media 790 ms, máximo 1.491 ms), `create_sale` 4 (media 600 ms, con caché fría), `void_sale` 2 (151 ms) y `close_cash_shift` 2 (104 ms). Con tan pocas muestras, el p95 de prod de `create_sale` no se puede medir todavía. La referencia sigue siendo OPS-43 en CI: p95 85 ms. El costo real de la base hoy es el **sync del catálogo Tiendita** y los **jobs de Mercado Libre**.
+
+### Planes estimados en prod (`EXPLAIN` sin ANALYZE, catálogo global)
+
+- `'co'`: Gather → Parallel Hash Join entre un parallel seq scan de `catalog_offers` y un parallel seq scan de `catalog_items` con filtro `titulo ~~* '%co%'`. Estima ~194k filas, costo ~267k.
+- `'coca'`: Nested Loop → BitmapOr (`catalog_items_titulo_trgm_idx` + `ean_scope_key` + `tienda_codigo_key`) → index scan de `catalog_offers_item_idx`. Costo ~2.200.
+- `''`: Limit → Incremental Sort → index scan backward de `catalog_offers_item_idx`. Costo ~9.
+
+## 3. Recomendaciones y tarjetas de seguimiento
+
+Ningún hallazgo pide un índice nuevo que sea seguro y chico. Los índices de los caminos calientes (ventas del día, Z, pagos por fecha, ventas por turno) ya existen y se usan. Por eso este PR **no agrega migraciones**. Lo que sigue va como tarjetas aparte; cualquier índice se aplica en prod con `scripts/prod-indexes-concurrently.sql`.
+
+1. **PERF · `catalog_search` con 1 o 2 caracteres (P1, H1).** Opciones, de menor a mayor cambio:
+   - (a) con menos de 3 caracteres, buscar sólo por prefijo (`lower(titulo) like 'co%'`) con un btree `text_pattern_ops` sobre `lower(titulo)` en `catalog_items`, o devolver la lista sin texto;
+   - (b) exigir 3 caracteres en la UI y en la RPC.
+
+   Cambia el comportamiento, así que la decisión es de producto. Medir con `explain-hot.mjs --only=catalog_search_co`.
+2. **PERF · `payments_branch_scope` sin recorrer todas las ventas (P2, H2).** Denormalizar `payments.store_id`: se llena por trigger desde la venta, se backfillea y queda con un índice `(tenant_id, store_id, created_at)`. La policy pasa a `store_id = any((select user_allowed_store_ids()))`, como `sales_branch_scope`. Va con migración, backfill y test RLS por sucursal. Hacerlo antes de que un negocio pase de ~500k ventas.
+3. **PERF · auditar RPC SECURITY INVOKER con rangos de fecha bajo RLS (P2, H3).** Buscar en las funciones vigentes las que filtran `payments` o `sales` con `current_date`, `now() - interval` o casts de `date` sin parametrizar, y pasarlas a parámetros `timestamptz` o calcular el rango antes en una variable. Sumar un caso a `explain-hot.mjs` por cada una que aparezca.
+4. **PERF · `product_search` con catálogos grandes (P3, H4).** Probar que el GIN trigram de `product_search_text` gane cuando el término tiene 3 o más caracteres: subir el `COST` de `product_search_text`/`f_unaccent` o hacer un CTE `materialized` con los ids del GIN y `limit` encima. Medir con 100k artículos.
+5. **CHORE · `catalog_products` (P3).** La tabla está congelada desde ADR-109, ocupa 197 MB y tuvo 0 lecturas desde el reset. Con el OK de Lucas, borrarla o archivarla en una migración. Va aparte porque la migración del catálogo maestro la referencia.
+6. **CHORE · 17 índices redundantes (P3).** Dropearlos en una migración y verificar antes que ninguno respalde un `on conflict` ni una FK. Ganancia chica: son menos de 300 kB en total. Prioridad baja.
+7. **PERF · sync del catálogo Tiendita (P2).** Es el mayor consumidor de la base: `catalog_sync_upsert_catalog` suma 2.174 s y tiene picos de 7,6 s, y `catalog_sync_close_store_batch` tiene media de ~1 s. Corresponde un EXPLAIN propio de esas RPC (escriben, así que va con un volumen local, nunca en prod).
+8. **Observación de seguridad (sin cambio acá).** `sales_branch_scope`, `cash_shifts_branch_scope`, `cash_movements_branch_scope` y `czc_branch_scope` todavía usan `is_internal()` en vez de `internal_scope()`. Son policies RESTRICTIVE: la aislación por negocio la sigue dando la policy permisiva de `tenant_id`, así que no hay fuga entre negocios. Pero el staff salta el recorte por sucursal sin el header del panel interno. Hay que confirmar si está cubierto por `rls_internal_scope_leaks` o es deuda.
+
+## 4. Cómo repetirlo
+
+```bash
+pnpm db:start
+eval "$(supabase status -o env | sed 's/^/export /')"
+node scripts/explain-hot.mjs --out=tmp/perf/explain          # seed + todos los casos
+node scripts/explain-hot.mjs --skip-seed --only=payments_list_owner
+```
+
+En CI corre en cada PR que toque `scripts/explain-hot.mjs`, `supabase/seed-perf.sql`, `supabase/seed-load.sql` o `perf.yml`, y también a mano con `workflow_dispatch`. Los planes quedan en el artefacto `explain-hot`.

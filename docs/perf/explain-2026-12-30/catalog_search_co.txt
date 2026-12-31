@@ -1,0 +1,7 @@
+-- catalog_search('co') · RPC (como cashier)
+select * from catalog_search('10ad0000-0000-4000-8004-000000000001'::uuid, 'co', 30, 0)
+
+Function Scan on catalog_search  (cost=0.25..10.25 rows=1000 width=393) (actual time=371.640..371.642 rows=30 loops=1)
+  Buffers: shared hit=10902 read=5498, temp read=1034 written=1037
+Planning Time: 0.023 ms
+Execution Time: 371.675 ms

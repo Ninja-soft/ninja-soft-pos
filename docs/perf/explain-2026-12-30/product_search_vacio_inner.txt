@@ -1,0 +1,29 @@
+-- product_search('', 50) · consulta interna (como cashier)
+select p.* from public.products p
+ where p.tenant_id = '10ad0000-0000-4000-8000-000000000001'
+   and p.deleted_at is null
+   and p.usage <> 'purchase'
+ order by p.name, p.id
+ limit 50
+
+Limit  (cost=0.83..10.70 rows=50 width=946) (actual time=1.211..1.279 rows=50 loops=1)
+  Buffers: shared hit=290
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=1.011..1.011 rows=1 loops=1)
+          Buffers: shared hit=230
+  ->  Incremental Sort  (cost=0.57..3952.30 rows=20030 width=946) (actual time=1.210..1.275 rows=50 loops=1)
+        Sort Key: p.name, p.id
+        Presorted Key: p.name
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 41kB  Peak Memory: 41kB
+        Buffers: shared hit=290
+        ->  Result  (cost=0.41..3050.95 rows=20030 width=946) (actual time=1.040..1.186 rows=51 loops=1)
+              One-Time Filter: ((InitPlan 1).col1 = '10ad0000-0000-4000-8000-000000000001'::uuid)
+              Buffers: shared hit=284
+              ->  Index Scan using products_tenant_name_idx on products p  (cost=0.41..3050.95 rows=20030 width=946) (actual time=0.026..0.163 rows=51 loops=1)
+                    Index Cond: (tenant_id = '10ad0000-0000-4000-8000-000000000001'::uuid)
+                    Filter: ((deleted_at IS NULL) AND (usage <> 'purchase'::text))
+                    Buffers: shared hit=54
+Planning:
+  Buffers: shared hit=570
+Planning Time: 1.129 ms
+Execution Time: 1.376 ms

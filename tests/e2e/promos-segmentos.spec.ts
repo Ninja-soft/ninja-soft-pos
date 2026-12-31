@@ -129,7 +129,8 @@ test.describe("Promociones por segmento de cliente (PRD-05)", () => {
 
     await pickCustomer(page, VIP_CUSTOMER);
     await expect(page.getByText("Beneficio VIP").first()).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText(PROMO).first()).toBeVisible();
+    // El chip va en la misma fila que la promo aplicada a la línea.
+    await expect(page.getByText("Beneficio VIP").first().locator("..")).toContainText(PROMO);
 
     await pickCustomer(page, OTHER_CUSTOMER, VIP_CUSTOMER);
     await expect(page.getByText("Beneficio VIP")).toHaveCount(0, { timeout: 15_000 });

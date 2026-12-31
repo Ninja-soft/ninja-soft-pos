@@ -1,0 +1,140 @@
+[
+  {
+    "id": "catalog_search_vacio",
+    "title": "catalog_search('') · RPC",
+    "as": "cashier",
+    "ms": 13.022,
+    "seq_scans": []
+  },
+  {
+    "id": "catalog_search_vacio_inner",
+    "title": "catalog_search('') · consulta interna",
+    "as": "definer",
+    "ms": 0.265,
+    "seq_scans": []
+  },
+  {
+    "id": "catalog_search_co",
+    "title": "catalog_search('co') · RPC",
+    "as": "cashier",
+    "ms": 371.675,
+    "seq_scans": []
+  },
+  {
+    "id": "catalog_search_co_inner",
+    "title": "catalog_search('co') · consulta interna",
+    "as": "definer",
+    "ms": 512.307,
+    "seq_scans": [
+      "catalog_offers",
+      "catalog_items"
+    ]
+  },
+  {
+    "id": "catalog_search_coca",
+    "title": "catalog_search('coca') · RPC",
+    "as": "cashier",
+    "ms": 134.633,
+    "seq_scans": []
+  },
+  {
+    "id": "catalog_search_coca_inner",
+    "title": "catalog_search('coca') · consulta interna",
+    "as": "definer",
+    "ms": 100.522,
+    "seq_scans": [
+      "catalog_items",
+      "catalog_offers"
+    ]
+  },
+  {
+    "id": "product_search_vacio",
+    "title": "product_search('', 50) · RPC",
+    "as": "cashier",
+    "ms": 6.591,
+    "seq_scans": []
+  },
+  {
+    "id": "product_search_vacio_inner",
+    "title": "product_search('', 50) · consulta interna",
+    "as": "cashier",
+    "ms": 1.376,
+    "seq_scans": []
+  },
+  {
+    "id": "product_search_co",
+    "title": "product_search('co', 50) · RPC",
+    "as": "cashier",
+    "ms": 7.882,
+    "seq_scans": []
+  },
+  {
+    "id": "product_search_co_inner",
+    "title": "product_search('co', 50) · consulta interna",
+    "as": "cashier",
+    "ms": 3.874,
+    "seq_scans": []
+  },
+  {
+    "id": "product_search_coca",
+    "title": "product_search('coca', 50) · RPC",
+    "as": "cashier",
+    "ms": 177.316,
+    "seq_scans": []
+  },
+  {
+    "id": "product_search_coca_inner",
+    "title": "product_search('coca', 50) · consulta interna",
+    "as": "cashier",
+    "ms": 179.839,
+    "seq_scans": []
+  },
+  {
+    "id": "payments_list_cashier",
+    "title": "Pagos con tarjeta 30 días · cajero (1 sucursal)",
+    "as": "cashier",
+    "ms": 42.1,
+    "seq_scans": [
+      "sales"
+    ]
+  },
+  {
+    "id": "payments_list_owner",
+    "title": "Pagos con tarjeta 30 días · dueño (3 sucursales)",
+    "as": "owner",
+    "ms": 60.107,
+    "seq_scans": [
+      "sales"
+    ]
+  },
+  {
+    "id": "sales_today_cashier",
+    "title": "Ventas del día · cajero",
+    "as": "cashier",
+    "ms": 6.944,
+    "seq_scans": []
+  },
+  {
+    "id": "sales_today_owner",
+    "title": "Ventas del día · dueño",
+    "as": "owner",
+    "ms": 5.908,
+    "seq_scans": []
+  },
+  {
+    "id": "z_sales",
+    "title": "Z · totales de ventas del turno",
+    "as": "cashier",
+    "ms": 7.486,
+    "seq_scans": []
+  },
+  {
+    "id": "z_cash_movements",
+    "title": "Z · movimientos por medio",
+    "as": "cashier",
+    "ms": 8.68,
+    "seq_scans": [
+      "cash_shifts"
+    ]
+  }
+]

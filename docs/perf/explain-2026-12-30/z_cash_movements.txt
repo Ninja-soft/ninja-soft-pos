@@ -1,0 +1,53 @@
+-- Z · movimientos por medio (como cashier)
+select payment_method, sum(amount)
+  from cash_movements
+ where cash_shift_id = '10ad0000-0000-4000-8005-000000000011' and tenant_id = (select current_tenant_id())
+ group by payment_method
+
+GroupAggregate  (cost=2049.57..2050.52 rows=1 width=37) (actual time=8.506..8.509 rows=1 loops=1)
+  Group Key: cash_movements.payment_method
+  Buffers: shared hit=1591
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.364..0.364 rows=1 loops=1)
+          Buffers: shared hit=3
+  InitPlan 2
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.263..0.263 rows=1 loops=1)
+          Buffers: shared hit=16
+  InitPlan 13
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=1.023..1.023 rows=1 loops=1)
+          Buffers: shared hit=236
+  ->  Sort  (cost=2048.79..2049.10 rows=125 width=11) (actual time=8.456..8.482 rows=167 loops=1)
+        Sort Key: cash_movements.payment_method
+        Sort Method: quicksort  Memory: 30kB
+        Buffers: shared hit=1591
+        ->  Result  (cost=5.70..2044.43 rows=125 width=11) (actual time=7.604..8.378 rows=167 loops=1)
+              One-Time Filter: ((InitPlan 13).col1 = (InitPlan 1).col1)
+              Buffers: shared hit=1588
+              ->  Bitmap Heap Scan on cash_movements  (cost=5.70..2044.43 rows=125 width=11) (actual time=6.214..6.970 rows=167 loops=1)
+                    Recheck Cond: (cash_shift_id = '10ad0000-0000-4000-8005-000000000011'::uuid)
+                    Filter: ((tenant_id = (InitPlan 1).col1) AND ((InitPlan 2).col1 OR (ANY (cash_shift_id = (hashed SubPlan 12).col1))))
+                    Heap Blocks: exact=167
+                    Buffers: shared hit=1349
+                    ->  Bitmap Index Scan on cash_movements_shift_idx  (cost=0.00..5.66 rows=166 width=0) (actual time=0.024..0.024 rows=167 loops=1)
+                          Index Cond: (cash_shift_id = '10ad0000-0000-4000-8005-000000000011'::uuid)
+                          Buffers: shared hit=3
+                    SubPlan 12
+                      ->  Seq Scan on cash_shifts cs  (cost=1.04..37.54 rows=584 width=16) (actual time=5.727..5.848 rows=200 loops=1)
+                            Filter: ((tenant_id = (InitPlan 11).col1) AND ((InitPlan 9).col1 OR (store_id = ANY ((InitPlan 10).col1))) AND (store_id = ANY ((InitPlan 8).col1)))
+                            Rows Removed by Filter: 400
+                            Buffers: shared hit=1163
+                            InitPlan 8
+                              ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.833..0.833 rows=1 loops=1)
+                                    Buffers: shared hit=31
+                            InitPlan 9
+                              ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.011..0.011 rows=1 loops=1)
+                            InitPlan 10
+                              ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=4.462..4.463 rows=1 loops=1)
+                                    Buffers: shared hit=1115
+                            InitPlan 11
+                              ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.405..0.405 rows=1 loops=1)
+                                    Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=380
+Planning Time: 1.033 ms
+Execution Time: 8.680 ms

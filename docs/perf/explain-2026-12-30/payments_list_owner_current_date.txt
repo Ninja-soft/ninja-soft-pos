@@ -1,0 +1,64 @@
+-- Pagos con tarjeta 30 días · dueño (3 sucursales) (como owner)
+select p.id, p.method, p.amount, p.created_at, s.number, s.store_id
+  from payments p
+  join sales s on s.id = p.sale_id
+ where p.method = any (array['debit', 'credit'])
+   and p.created_at >= current_date - 30
+   and p.created_at < current_date + 1
+   and s.status <> 'voided'
+ order by p.created_at, p.id
+ limit 1000
+
+Limit  (cost=974866.16..974866.16 rows=1 width=59) (actual time=346476.004..346476.101 rows=1000 loops=1)
+  Buffers: shared hit=45474421 read=261
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.343..0.343 rows=1 loops=1)
+          Buffers: shared hit=33 read=3
+  InitPlan 12
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.917..0.918 rows=1 loops=1)
+          Buffers: shared hit=218 read=6
+  InitPlan 13
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.009..0.009 rows=1 loops=1)
+  InitPlan 14
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.522..0.522 rows=1 loops=1)
+          Buffers: shared hit=17
+  InitPlan 15
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.286..0.286 rows=1 loops=1)
+          Buffers: shared hit=3
+  ->  Sort  (cost=974864.86..974864.86 rows=1 width=59) (actual time=346476.002..346476.041 rows=1000 loops=1)
+        Sort Key: p.created_at, p.id
+        Sort Method: top-N heapsort  Memory: 314kB
+        Buffers: shared hit=45474421 read=261
+        ->  Nested Loop  (cost=0.42..974864.85 rows=1 width=59) (actual time=15.112..346435.998 rows=28809 loops=1)
+              Join Filter: (s.id = p.sale_id)
+              Rows Removed by Join Filter: 1579708503
+              Buffers: shared hit=45474415 read=261
+              ->  Index Scan using payments_tenant_method_idx on payments p  (cost=0.42..968232.66 rows=1 width=51) (actual time=4.886..375.000 rows=31064 loops=1)
+                    Index Cond: ((tenant_id = (InitPlan 12).col1) AND (method = ANY ('{debit,credit}'::text[])))
+                    Filter: (((InitPlan 1).col1 OR EXISTS(SubPlan 6)) AND (created_at >= (CURRENT_DATE - 30)) AND (created_at < (CURRENT_DATE + 1)))
+                    Rows Removed by Filter: 68936
+                    Buffers: shared hit=488546 read=261
+                    SubPlan 6
+                      ->  Index Scan using sales_pkey on sales s_1  (cost=1.46..9.50 rows=1 width=0) (actual time=0.002..0.002 rows=1 loops=100000)
+                            Index Cond: (id = p.sale_id)
+                            Filter: ((tenant_id = (InitPlan 5).col1) AND ((InitPlan 3).col1 OR (store_id = ANY ((InitPlan 4).col1))) AND (store_id = ANY ((InitPlan 2).col1)))
+                            Buffers: shared hit=400432 read=11
+                            InitPlan 2
+                              ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.615..0.615 rows=1 loops=1)
+                                    Buffers: shared hit=17
+                            InitPlan 3
+                              ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.009..0.009 rows=1 loops=1)
+                            InitPlan 4
+                              ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=2.582..2.583 rows=1 loops=1)
+                                    Buffers: shared hit=412 read=11
+                            InitPlan 5
+                              ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.365..0.365 rows=1 loops=1)
+                                    Buffers: shared hit=3
+              ->  Seq Scan on sales s  (cost=0.00..5453.00 rows=94335 width=40) (actual time=0.001..8.976 rows=50854 loops=31064)
+                    Filter: ((status <> 'voided'::text) AND (tenant_id = (InitPlan 15).col1) AND ((InitPlan 13).col1 OR (store_id = ANY ((InitPlan 14).col1))))
+                    Rows Removed by Filter: 2676
+                    Buffers: shared hit=44985869
+Planning:
+  Buffers: shared hit=688 read=4
+Planning Time: 1.371 ms
+Execution Time: 346476.471 ms

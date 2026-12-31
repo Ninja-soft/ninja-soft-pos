@@ -1,0 +1,33 @@
+-- Ventas del día · dueño (como owner)
+select s.*, count(*) over () as total_count
+  from sales s
+ where s.created_at >= current_date
+   and s.created_at <= current_date + time '23:59:59.999'
+ order by s.created_at desc
+ limit 50
+
+Limit  (cost=6453.80..6453.81 rows=1 width=651) (actual time=26.057..26.063 rows=50 loops=1)
+  Buffers: shared hit=3381
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.212..0.212 rows=1 loops=1)
+          Buffers: shared hit=13
+  InitPlan 2
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=2.484..2.484 rows=1 loops=1)
+          Buffers: shared hit=423
+  InitPlan 3
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.815..0.815 rows=1 loops=1)
+          Buffers: shared hit=239
+  ->  Sort  (cost=6453.02..6453.03 rows=1 width=651) (actual time=26.056..26.058 rows=50 loops=1)
+        Sort Key: s.created_at DESC
+        Sort Method: top-N heapsort  Memory: 47kB
+        Buffers: shared hit=3381
+        ->  WindowAgg  (cost=0.00..6453.01 rows=1 width=651) (actual time=25.391..25.623 rows=1002 loops=1)
+              Buffers: shared hit=3378
+              ->  Seq Scan on sales s  (cost=0.00..6453.00 rows=1 width=643) (actual time=3.525..24.847 rows=1002 loops=1)
+                    Filter: ((tenant_id = (InitPlan 3).col1) AND ((InitPlan 1).col1 OR (store_id = ANY ((InitPlan 2).col1))) AND (created_at >= CURRENT_DATE) AND (created_at <= (CURRENT_DATE + '23:59:59.999'::time without time zone)))
+                    Rows Removed by Filter: 98998
+                    Buffers: shared hit=3378
+Planning:
+  Buffers: shared hit=630
+Planning Time: 0.855 ms
+Execution Time: 26.176 ms

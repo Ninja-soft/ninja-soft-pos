@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Perf · EXPLAIN de las RPC calientes con volumen (OPS-44).** `scripts/explain-hot.mjs` aplica `supabase/seed-load.sql` + `supabase/seed-perf.sql` (200k `catalog_items`, 400k `catalog_offers`, 20k `products`, 100k `sales`, 300k `payments`, 100k `cash_movements`; sólo base local, mismo guardarraíl que `seed-demo.mjs`) y corre `explain (analyze, buffers)` como `authenticated` con claims de cajero o dueño sobre `catalog_search('' | 'co' | 'coca')`, `product_search`, el listado de pagos con `payments_branch_scope`, las ventas del día y el Z. Job `explain-hot` en `perf.yml` (artefacto con los planes). `seed-demo.mjs` expone `runSql`. Informe con la auditoría de catálogo de prod en sólo lectura y tarjetas de seguimiento en `docs/perf/explain-rpc-calientes-2026-12-30.md`, planes en `docs/perf/explain-2026-12-30/`. Sin migraciones. Tests `tests/unit/explainHot.test.ts`.
+
 ### Security
 
 - **Presupuestos · fuera el token en claro (SEC-53b · ADR-271).** Contracción de SEC-53: se borra `quotes.public_token` (los tokens anteriores ya estaban como hash en `quote_public_links`; la migración re-ejecuta ese backfill antes del drop) y la función `quote_public_links_backfill()`. `quote_share` / `quote_email_prepare` emiten siempre un link nuevo (`_quote_link_issue` sin `p_legacy`) y `quote_share` audita cada uno; `quote_delete` revoca los links vigentes del presupuesto. El link ya enviado de un presupuesto viejo sigue abriendo; re-compartirlo da uno nuevo. `Quote` pierde `public_token`. Tests `tests/unit/sec53bMigration.test.ts` y `tests/integration/rls-presupuestos.test.ts`. Migración `20270209100000_sec53b_presupuesto_token_contract.sql`.

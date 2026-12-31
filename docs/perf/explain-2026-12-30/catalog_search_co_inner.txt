@@ -1,0 +1,64 @@
+-- catalog_search('co') · consulta interna (como definer)
+with cand as (
+  select o.id as offer_id, o.item_id, o.store_key, o.precio, o.precio_lista,
+         o.disponible, o.updated_at as o_upd
+    from catalog_items i
+    join catalog_offers o on o.item_id = i.id
+   where (i.titulo ilike '%co%'
+          or i.ean = any (array['co'])
+          or (i.ean is null and i.store_scope = any ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[]) and i.codigo_tienda = 'co'))
+     and o.store_key = any ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])
+     and o.vendedor_key = ''
+), picked as (
+  select distinct on (c.item_id) c.*
+    from cand c
+   order by c.item_id, c.disponible desc, c.o_upd desc, c.offer_id desc
+)
+select p.offer_id, i.titulo, p.precio
+  from picked p
+  join catalog_items i on i.id = p.item_id
+ order by p.disponible desc, i.titulo, p.offer_id
+ limit 30 offset 0
+
+Limit  (cost=59600.61..59604.11 rows=30 width=50) (actual time=503.204..511.187 rows=30 loops=1)
+  Buffers: shared hit=19402 read=14462, temp read=1466 written=1986
+  ->  Gather Merge  (cost=59600.61..75314.60 rows=134682 width=50) (actual time=503.202..511.183 rows=30 loops=1)
+        Workers Planned: 2
+        Workers Launched: 2
+        Buffers: shared hit=19402 read=14462, temp read=1466 written=1986
+        ->  Sort  (cost=58600.58..58768.94 rows=67341 width=50) (actual time=467.545..467.550 rows=20 loops=3)
+              Sort Key: o.disponible DESC, i.titulo, o.id
+              Sort Method: top-N heapsort  Memory: 28kB
+              Buffers: shared hit=19402 read=14462, temp read=1466 written=1986
+              Worker 0:  Sort Method: top-N heapsort  Memory: 29kB
+              Worker 1:  Sort Method: top-N heapsort  Memory: 29kB
+              ->  Merge Join  (cost=44984.31..56611.70 rows=67341 width=50) (actual time=443.733..464.251 rows=21333 loops=3)
+                    Merge Cond: (i.id = o.item_id)
+                    Buffers: shared hit=19360 read=14462, temp read=1466 written=1986
+                    ->  Parallel Index Scan using catalog_items_pkey on catalog_items i  (cost=0.42..7917.75 rows=83333 width=44) (actual time=0.014..7.062 rows=66667 loops=3)
+                          Buffers: shared hit=4455
+                    ->  Unique  (cost=44983.89..45791.98 rows=161618 width=78) (actual time=443.669..449.792 rows=21485 loops=3)
+                          Buffers: shared hit=14905 read=14462, temp read=1466 written=1986
+                          ->  Sort  (cost=44983.89..45387.94 rows=161618 width=78) (actual time=443.667..446.452 rows=42968 loops=3)
+                                Sort Key: o.item_id, o.disponible DESC, o.updated_at DESC, o.id DESC
+                                Sort Method: external merge  Disk: 5280kB
+                                Buffers: shared hit=14905 read=14462, temp read=1466 written=1986
+                                Worker 0:  Sort Method: external merge  Disk: 5280kB
+                                Worker 1:  Sort Method: external merge  Disk: 5280kB
+                                ->  Hash Join  (cost=9387.11..23820.13 rows=161618 width=78) (actual time=258.780..404.328 rows=128000 loops=3)
+                                      Hash Cond: (o.item_id = i_1.id)
+                                      Buffers: shared hit=14878 read=14462
+                                      ->  Seq Scan on catalog_offers o  (cost=0.00..13383.00 rows=400000 width=30) (actual time=0.042..78.340 rows=400000 loops=3)
+                                            Filter: ((vendedor_key = ''::text) AND (store_key = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])))
+                                            Buffers: shared hit=3229 read=14462
+                                      ->  Hash  (cost=8377.00..8377.00 rows=80809 width=8) (actual time=258.275..258.276 rows=64000 loops=3)
+                                            Buckets: 131072  Batches: 1  Memory Usage: 3524kB
+                                            Buffers: shared hit=11631
+                                            ->  Seq Scan on catalog_items i_1  (cost=0.00..8377.00 rows=80809 width=8) (actual time=0.023..241.706 rows=64000 loops=3)
+                                                  Filter: ((titulo ~~* '%co%'::text) OR (ean = ANY ('{co}'::text[])) OR ((ean IS NULL) AND (store_scope = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])) AND (codigo_tienda = 'co'::text)))
+                                                  Rows Removed by Filter: 136000
+                                                  Buffers: shared hit=11631
+Planning:
+  Buffers: shared hit=289
+Planning Time: 2.316 ms
+Execution Time: 512.307 ms

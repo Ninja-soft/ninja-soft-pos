@@ -1,0 +1,43 @@
+-- catalog_search('') · consulta interna (como definer)
+with picked as (
+  select distinct on (o.item_id, 0::bigint)
+         o.id as offer_id, o.item_id, o.store_key, o.precio, o.precio_lista, o.disponible
+    from catalog_offers o
+   where o.store_key = any ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])
+     and o.vendedor_key = ''
+     and o.disponible
+   order by o.item_id desc, 0::bigint, o.updated_at desc, o.id desc
+   limit 30 offset 0
+)
+select p.offer_id, i.titulo, p.precio
+  from picked p
+  join catalog_items i on i.id = p.item_id
+ order by i.titulo, p.offer_id
+
+Sort  (cost=260.64..260.72 rows=30 width=49) (actual time=0.187..0.189 rows=30 loops=1)
+  Sort Key: i.titulo, o.id
+  Sort Method: quicksort  Memory: 27kB
+  Buffers: shared hit=134
+  ->  Nested Loop  (cost=0.99..259.91 rows=30 width=49) (actual time=0.091..0.143 rows=30 loops=1)
+        Buffers: shared hit=128
+        ->  Limit  (cost=0.57..6.48 rows=30 width=86) (actual time=0.066..0.088 rows=30 loops=1)
+              Buffers: shared hit=8
+              ->  Unique  (cost=0.57..39265.37 rows=199376 width=86) (actual time=0.065..0.085 rows=30 loops=1)
+                    Buffers: shared hit=8
+                    ->  Incremental Sort  (cost=0.57..38366.04 rows=359733 width=86) (actual time=0.064..0.079 rows=59 loops=1)
+                          Sort Key: o.item_id DESC, o.updated_at DESC, o.id DESC
+                          Presorted Key: o.item_id
+                          Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 26kB  Peak Memory: 26kB
+                          Buffers: shared hit=8
+                          ->  Index Scan Backward using catalog_offers_item_idx on catalog_offers o  (cost=0.42..27790.55 rows=359733 width=86) (actual time=0.032..0.045 rows=65 loops=1)
+                                Index Cond: (store_key = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[]))
+                                Filter: (disponible AND (vendedor_key = ''::text))
+                                Rows Removed by Filter: 8
+                                Buffers: shared hit=5
+        ->  Index Scan using catalog_items_pkey on catalog_items i  (cost=0.42..8.44 rows=1 width=44) (actual time=0.002..0.002 rows=1 loops=30)
+              Index Cond: (id = o.item_id)
+              Buffers: shared hit=120
+Planning:
+  Buffers: shared hit=238
+Planning Time: 0.656 ms
+Execution Time: 0.265 ms

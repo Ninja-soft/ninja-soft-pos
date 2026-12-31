@@ -14,6 +14,9 @@
 --   * 100 días × 6 cajas = 600 turnos (el de hoy abierto), 100.000 ventas
 --     (5 % anuladas), 300.000 pagos (3 por venta) y 100.000 movimientos de
 --     caja (el pago en efectivo de cada venta).
+--   * 200.000 renglones de venta (sale_items, 2 por venta: uno de los 200
+--     artículos "frecuentes" y otro repartido en los 20k) para top_products
+--     (OPS-64).
 --
 -- Carga masiva como postgres con los triggers de usuario apagados en las
 -- tablas tocadas (numeración, auditoría, contabilidad, tesorería y guards no
@@ -48,6 +51,7 @@ begin
   alter table public.sales disable trigger user;
   alter table public.payments disable trigger user;
   alter table public.cash_movements disable trigger user;
+  alter table public.sale_items disable trigger user;
 
   -- ---------------------------------------------------------------------------
   -- 1) Catálogo Tiendita: 5 tiendas, 200k productos maestros, 400k ofertas.
@@ -164,6 +168,19 @@ begin
     from public.sales s
    where s.tenant_id = t and s.number > 1000000;
 
+  -- OPS-64: 2 renglones por venta para top_products (venta rápida). El
+  -- primero cae en los 200 artículos "frecuentes", el segundo en los 20k.
+  insert into public.sale_items (tenant_id, sale_id, product_id, product_name, quantity,
+                                 unit_price, subtotal, created_at)
+  select t, s.id, ('10ad0000-0000-4000-8007-' || lpad(k.n::text, 12, '0'))::uuid,
+         'Perf ' || k.n, 1 + (s.number % 3), 100, 100 * (1 + (s.number % 3)), s.created_at
+    from public.sales s
+   cross join lateral (values
+     (1 + (s.number % 200)::int),
+     (1 + ((s.number * 7919) % 20000)::int)
+   ) k(n)
+   where s.tenant_id = t and s.number > 1000000;
+
   alter table public.catalog_items enable trigger user;
   alter table public.catalog_offers enable trigger user;
   alter table public.catalog_stores enable trigger user;
@@ -175,6 +192,7 @@ begin
   alter table public.sales enable trigger user;
   alter table public.payments enable trigger user;
   alter table public.cash_movements enable trigger user;
+  alter table public.sale_items enable trigger user;
 end
 $perf$;
 
@@ -189,6 +207,7 @@ analyze public.cash_shifts;
 analyze public.sales;
 analyze public.payments;
 analyze public.cash_movements;
+analyze public.sale_items;
 
 select 'seed_perf ' || json_build_object(
   'catalog_items',  (select count(*) from public.catalog_items),
@@ -197,5 +216,6 @@ select 'seed_perf ' || json_build_object(
   'cash_shifts',    (select count(*) from public.cash_shifts where tenant_id = '10ad0000-0000-4000-8000-000000000001'),
   'sales',          (select count(*) from public.sales where tenant_id = '10ad0000-0000-4000-8000-000000000001'),
   'payments',       (select count(*) from public.payments where tenant_id = '10ad0000-0000-4000-8000-000000000001'),
-  'cash_movements', (select count(*) from public.cash_movements where tenant_id = '10ad0000-0000-4000-8000-000000000001')
+  'cash_movements', (select count(*) from public.cash_movements where tenant_id = '10ad0000-0000-4000-8000-000000000001'),
+  'sale_items',     (select count(*) from public.sale_items where tenant_id = '10ad0000-0000-4000-8000-000000000001')
 )::text;

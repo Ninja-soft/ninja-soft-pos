@@ -31,6 +31,7 @@ import {
   breakdownFromSale,
   cbteTipoFor,
   letterOfTipo,
+  debitBreakdown,
   scaleBreakdown,
   type Breakdown,
   type TaxLine,
@@ -288,7 +289,8 @@ export interface LibroVentaDoc {
   id: string;
   // PLT-53: la NC financiera trae como "sale" el importe de la nota y su
   // desglose prorrateado (con o sin factura asociada).
-  origin: "sale" | "return" | "void" | "financial_credit";
+  // FIS-012: "debit" = nota de débito (importe propio, proporción de la factura).
+  origin: "sale" | "return" | "void" | "financial_credit" | "debit";
   cbte_tipo: number;
   pto_vta: number;
   cbte_nro: number;
@@ -397,6 +399,7 @@ export function ventaBreakdown(d: LibroVentaDoc): Breakdown | null {
   if (!letter) return null;
   const full = breakdownFromSale(letter, d.sale, d.tax_lines ?? []);
   if (d.origin === "sale") return full;
+  if (d.origin === "debit") return debitBreakdown(full, Number(d.imp_total));
   // FIS-070: devolución / anulación sobre lo que queda (como el worker).
   return scaleBreakdown(full, Number(d.imp_total), d.origin === "financial_credit" ? [] : (d.prior_credits ?? []));
 }

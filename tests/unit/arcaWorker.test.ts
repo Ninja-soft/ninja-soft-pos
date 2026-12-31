@@ -338,7 +338,7 @@ describe("contingencia CAEA", () => {
     expect(run).toMatchObject({ obtained: 2, informed: 1, sinMovimiento: 1, errors: [] });
     expect(stored.map((x) => x.caea)).toEqual(["31423456789012", "31423456789000"]);
     expect(stored[0]).toMatchObject({ fch_vig_desde: "2026-10-16", fch_vig_hasta: "2026-10-31", fch_tope_inf: "2026-11-08" });
-    expect(synced.map((x) => x[1])).toEqual([1, 3, 6, 8]);
+    expect(synced.map((x) => x[1])).toEqual([1, 2, 3, 6, 7, 8]);
     expect(sinMov).toEqual([["c0", true]]);
     expect(checked).toContain("CAEA al día");
   });

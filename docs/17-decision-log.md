@@ -10338,3 +10338,218 @@ Redeploy de la Edge `payment_provider_data` (sin cambio de `verify_jwt`). Sin mi
 ### Verificación
 
 `tests/unit/processorData.test.ts`: un caso por proveedor nuevo sobre los fixtures de contrato de PAY-05 y fixtures nuevos de Ualá Bis, Talo y dLocal Go en `tests/fixtures/processorPayments.ts`; el chequeo anti-PAN de PAY-05 sobre esos fixtures nuevos y sobre lo normalizado; `scrubProcessorRaw`. `deno check` de `payment_provider_data`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+## ADR-286: Segmentos de cliente en el motor de promociones (PRD-04 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210140000_prd04_segmentos_promo.sql` · **Edge:** no · **Base:** ADR-074 (motor de promociones), PRD-02 (integridad del motor en create_sale)
+
+### Contexto
+
+El motor de promociones (`_promo_eval_core` / `lib/promotions/engine.ts`) sólo conocía sucursal, lista, medio, tarjeta y banco. `customer_groups` y `customers.group_id` existían, pero ninguna promo podía limitarse a un grupo o al historial del cliente. `create_sale` ya le pasa `customer_id` en el contexto (`v_promo_ctx`), así que el motor se puede enriquecer sin recrear `create_sale`.
+
+### Decisión
+
+1. **Columnas en `promotions`:** `customer_group_ids uuid[]`, `customer_segments text[]` (CHECK `new`, `frequent`, `birthday`, `registered`), `frequent_min_purchases` (1..1000) y `frequent_days` (1..3650). null o vacío = sin restricción: las promos existentes se evalúan igual que antes.
+2. **Reglas (iguales en SQL y TS):** con grupos o segmentos, sin cliente no aplica. Grupo: el del cliente tiene que estar en la lista. Segmentos: alcanza con uno. `new` = sin ventas completadas previas; `frequent` = al menos N ventas completadas en los últimos D días (default **3 en 90**; la venta en curso no cuenta); `birthday` = el mes de `birth_date` es el mes de la fecha AR de la venta (mes calendario); `registered` = hay cliente. Grupo y segmento juntos: tienen que cumplirse los dos.
+3. **Hechos del cliente en el servidor:** `_promo_customer_facts(tenant, cliente, días[])` arma `ctx.customer = {group_id, purchases, birth_month, recent: {"<días>": n}}` (sólo las ventanas de las promos activas con `frequent`). `_promo_evaluate` lo calcula y lo agrega **después** de `p_ctx`, así quien llama no puede mandar sus propios hechos. `_promo_applies` llama a `_promo_customer_ok` (puro) antes de las condiciones de cobro. `create_sale` no se recrea.
+4. **Feature `promociones_segmentos`** OPTIONAL (`is_basic=false`, grupo ventas), marcada en los mismos planes globales que `promociones` (hoy Pro, Business y Enterprise; Start no). **Lucas: revisar los planes.** Gating real: trigger `promotions_segments_gate` (BEFORE INSERT/UPDATE) rechaza guardar o cambiar segmentos sin la feature con `feature_not_in_plan: promociones_segmentos` (un UPDATE que no toca los segmentos pasa, para poder pausar o borrar), y valida que los grupos sean del negocio (`invalid_customer_group`). `_promo_evaluate` sin la feature **descarta** las promos con segmento: nunca pasan a valer para todos.
+5. **Paridad con el POS:** RPC `promotion_customer_facts(cliente)` (SECURITY DEFINER, miembro activo, `authenticated`) devuelve los mismos hechos, o null sin cliente, sin las features o sin promos con segmento. `usePosPricing` la pide sólo si hay promos con segmento y cliente elegido y la pone en `ctx.customer`; se invalida después de cada venta. El motor TS (`customerOk`, `hasCustomerSegments`, `segmentDays`, `customerFactsFromRow`) es espejo de las funciones SQL. El simulador ignora el segmento (como los topes): la proyección es un techo.
+6. Grants: funciones nuevas en `supabase/security/grants.expected.json` (helpers puros con `authenticated`, sin `anon`; `_promo_customer_facts` y el trigger sin grants). Las firmas de `_promo_applies` y `_promo_evaluate` no cambian.
+
+### Riesgos
+
+- "Frecuente" y "nuevo" cuentan ventas `completed` del cliente (no anuladas ni en espera) sin descontar devoluciones.
+- Una venta offline se recalcula al sincronizar con los hechos de ese momento. Si cambiaron (por ejemplo, el cliente dejó de ser nuevo), queda el conflicto `promo_changed` de ADR-077.
+- El POS guarda los hechos 30 s: si dos cajas venden al mismo cliente a la vez, el servidor rechaza con `promo_mismatch` y el POS vuelve a calcular.
+
+### Rollback
+
+Recrear `_promo_applies` y `_promo_evaluate` desde `20261102100200_promociones_motor.sql` (mismas firmas; `_promo_applies` con `search_path` de SEC-16), borrar el trigger `promotions_segments_gate` y las funciones nuevas. Las columnas pueden quedar (son nullables y sin efecto).
+
+---
+
+## ADR-287: QR más rápido en el resto de las Edges de cobro y token cacheado de Getnet (PAY-12)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada
+- **Relacionadas:** ADR-048 (cobros en espera y QR más rápido), SEC-27b (membresía antes de la credencial), ADR-282 (PAY-26, transiciones de intent)
+
+### Contexto
+
+`mp_qr`, `mp_create_qr`, `pagos360` y `modo_create_qr` ya usaban el patrón de ADR-048 (prechecks en una ronda, intent en paralelo con el proveedor, `Server-Timing` con `_shared/timing.ts`). `mobbex_create_qr`, `payway`, `getnet`, `nave`, `gocuotas` y `directo` seguían en serie: auth, body, gating, credencial, ambiente, insert del intent y recién ahí el proveedor. Getnet además pedía un token OAuth nuevo en cada cobro. Nave lo cacheaba con la clave `ambiente:client_id`, sin el secreto.
+
+### Decisión
+
+1. **Mismo patrón en las 6 Edges.** Auth y body en paralelo. La membresía sigue antes de leer la credencial (SEC-27b). Después, una sola ronda (`Promise.all`) con gating de plan, credencial, ambiente y lo que cada una necesita antes del proveedor: el cliente de la venta en Mobbex y Directo, y la marca del negocio en Directo. Las respuestas de error salen en el mismo orden que antes y **la llamada al proveedor no sale si el gating falla** (decisión por defecto de la tarjeta).
+2. **Id del intent generado en la Edge.** En Mobbex, Getnet (Web Checkout), Nave, GO Cuotas y Directo el insert corre en paralelo con el pedido al proveedor (la referencia y la URL del webhook con token ya llevan el id). Payway y el checkout propio de Getnet no llaman a un proveedor: el intent se inserta con su `init_point` en un solo paso (antes era insert + update). Si el insert falla, la Edge responde `intent_failed` como antes y el POS no muestra el QR.
+3. **`Server-Timing` en todas las respuestas** (`edgeTimer`) y una línea JSON por etapa en el log (`auth`, `member`, `prechecks`, `token`/`token_cached`, `provider`, `save`). En Nave también en las respuestas de `authMember`.
+4. **Token cacheado por instancia** (`_shared/tokenCache.ts`, puro): clave ambiente + client_id + huella FNV del client_secret (nunca el secreto en claro), vence con `expires_in` menos 60 s (10 min si no viene). Getnet (`resolveGetnetAuthCached`, opcional en `getnetAuth`): sólo la Edge `getnet` lo usa, en create y status. Ante un 401 con un token de la caché, lo descarta (`forgetGetnetToken`), pide uno nuevo y reintenta **una** vez. Nave ya tenía caché y re-auth ante 401: ahora la clave suma la huella del secreto. `loadNaveConnection` lee credencial y ambiente en paralelo.
+5. **Sin cambios de contrato:** mismas actions, mismas respuestas y mismos códigos de error, mismo auth y `verify_jwt`. Las transiciones de intent de PAY-26 (`_shared/intentTransitions.ts`) no se tocan. `lib/pos/warmEdge.ts` ya precalentaba las 6 Edges.
+
+### Alternativas descartadas
+
+- **Cachear el token de Getnet también en `getnet_webhook` y `payment_provider_data`:** quedan como estaban (opt-in). Este PR no toca su manejo de 401.
+- **Leer la credencial en la misma ronda que la membresía:** SEC-27b lo prohíbe (un no-miembro dispararía la lectura de secretos ajenos).
+
+### Deploy
+
+Redeploy, sin cambio de `verify_jwt`: `mobbex_create_qr`, `payway`, `getnet`, `nave`, `gocuotas` y `directo`. Por los `_shared` tocados (`nave.ts`, `nave_server.ts`, `getnet.ts`, `getnet_server.ts`), redeployar también `nave_point`, `nave_webhook`, `clover_point` y `payment_provider_data`. Los cambios de Getnet son aditivos para `getnet_webhook`, `getnet_checkout` y `set_payment_secret`, que se pueden redeployar con la tanda. Sin migración.
+
+### Verificación
+
+`tests/unit/pay12QrTiming.test.ts` revisa con el AST cada Edge (más `modo_create_qr` y `pagos360` como referencia): `edgeTimer` y `Server-Timing` en el helper `json`, auth y body en la misma ronda, gating en la ronda de la credencial y después de la membresía, proveedor después del chequeo de gating, id generado e insert sin bloquear al proveedor, y las claves de la respuesta de create. `tests/unit/tokenCache.test.ts` prueba la clave sin secreto, el vencimiento y la renovación, el descarte tras un 401 y que Nave no reusa el token con otro secreto. `tests/unit/edgeMembership.test.ts` suma las Edges nuevas a "membresía antes de la credencial". `deno check` de las 6 Edges y de las que importan los `_shared` tocados. Queda pendiente el curl en prod que pide la tarjeta (`Server-Timing` en un create sin credenciales), después del redeploy.
+
+---
+
+## ADR-288: Nota de débito del negocio: ND A, B o C asociada a la factura (FIS-012)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270211100000_fis012_nota_debito.sql` · **Edge:** sí (`arca_wsfe`; `platform_invoicing` comparte `_shared/arca/worker.ts`) · **Base:** ADR-072, ADR-254 (PLT-53), FIS-070
+
+### Contexto
+
+`docs/33` §9 y H107 marcaban las notas de débito como faltantes. La cola fiscal manejaba `origin` venta, devolución, anulación y NC financiera; `arca_cbte_tipo(letra, 'nd')` ya devolvía 2, 7, 12 (y 52, 20) y `detalleFor` ya armaba `CbtesAsoc` desde `fiscal_documents.assoc_document_id`. Faltaba poder cobrar un recargo o un interés sobre una factura emitida.
+
+### Decisión
+
+1. **`fiscal_documents.origin = 'debit'`** con `debit_reason` (3 a 500) y `debit_key` (idempotencia). Check: una ND siempre tiene venta, factura asociada, motivo y clave. El índice de idempotencia fiscal de PLT-53 se recrea como `fiscal_documents_idem_v3_uq` (misma clave) sin las ND, porque una factura puede tener varias; las ND se cuidan con `fiscal_documents_debit_key_uq (tenant_id, debit_key)`.
+2. **RPC `arca_enqueue_debit_note(p_sale_id, p_amount, p_reason, p_idempotency_key default null)`**, `SECURITY DEFINER`, `search_path = public, pg_temp`, `grant execute to authenticated`. Guard antes que los datos: negocio activo, `arca_can_manage()` (dueño o encargado; cajero y solo lectura → `forbidden` 42501), `tenant_has_feature_for(tenant, 'facturacion_afip')`, personal operativo y cuenta activa. Después: venta completada del negocio y de una sucursal del usuario (`user_can_access_store`), ARCA activo, motivo e importe (> 0, 2 decimales) y **factura de la venta aprobada** (`invoice_not_approved`; la E no: `invoice_letter_not_supported`). La ND copia de la factura la **letra (nunca se recalcula)**, punto de venta, ambiente, concepto y receptor, con `cbte_tipo = arca_cbte_tipo(letra, 'nd')`, queda `pendiente` y asociada; `arca_claim` ya la toma sólo con la factura aprobada. Audita `arca_debit_note_enqueued` con el motivo. Misma clave → la misma ND sin escribir.
+3. **Importes en el worker** (`debitBreakdown` en `_shared/arca/comprobante.ts`): el importe de la ND se reparte con la proporción de la factura asociada (cada alícuota con base e IVA juntos, exento, no gravado, tributos y neto suelto) por resto mayor en centavos con `allocate` (BigInt), así la suma da exacto. A diferencia de `scaleBreakdown`, no tiene tope (la ND puede superar la factura). La base de cada tributo se escala con el mismo factor. La fecha es la de la ND (`created_at`), acotada por `pickCbteDate` a la ventana de ARCA y a la factura asociada. El Libro IVA (`ventaBreakdown`) usa el mismo cálculo y la ND suma (no está en `NC_TIPOS`).
+4. **Coherencia**: una venta con ND vigente no se anula (`sale_has_debit_notes`, trigger nuevo; la NC de anulación no la cubriría). `arca_document_retry` mantiene el tipo ND al reprocesar (antes recalculaba NC para todo lo que no era venta). `trg_ml_fiscal_status` no sube la ND a Mercado Libre (`ml_fiscal_uploads.kind` sólo admite factura y NC). La serie de CAEA (`tiposForEmitter`) suma 2, 7 y 12.
+5. **UI**: botón "Nota de débito" en la sección Factura electrónica del detalle de la venta (dueño o encargado, plan con facturación, factura aprobada). Modal con Recargo / Interés, importe con IVA incluido y motivo; clave de idempotencia por apertura; después de encolar pide emitir ya (si falla, queda para el cron).
+6. **Plan**: no es una feature nueva; es parte de `facturacion_afip` (OPTIONAL), gateada en la RPC (`tenant_has_feature_for`) y en `arca_claim`. Se suma al copy de `featureInfo`.
+
+### Alternativas descartadas
+
+- **Tabla propia de notas de débito** (como `financial_credit_notes`): la ND no mueve cuenta corriente ni stock; alcanza con el comprobante y la auditoría.
+- **Desglose congelado en la base** (como `_fcn_tax_lines`): duplicaría el reparto en SQL; el worker y el Libro IVA ya parten de `sale_tax_lines` con el mismo código.
+- **ND sobre factura en camino**: si la factura terminara rechazada, la ND quedaría colgada en la cola. Se exige la factura aprobada.
+
+### Deuda y riesgos
+
+- La ND no genera cargo en la cuenta corriente ni asiento contable, y no entra en `report_iva_ventas` (que se arma por ventas). El Libro IVA Digital sí la toma.
+- La subida manual a Mercado Libre (`ml_invoice_upload_set`) todavía la trataría como NC; la UI de ML no la ofrece.
+- La alerta `comprobantes_sin_cae` la titula "Nota de crédito".
+- La ND sale con el punto de venta de la factura; si la factura salió por CAEA, la ND va por ese PV (como las NC). A validar en homologación (FIS-018).
+- Que ARCA acepte la ND con percepciones prorrateadas en `Tributos` queda a confirmar en homologación.
+
+### Verificación
+
+`tests/unit/fis012NotaDebito.test.ts` (tipo por letra, reparto con una y varias alícuotas, C, tributos, montos grandes, más que la factura, plan y `CbtesAsoc` del worker, de punta a punta con ARCA falso, Libro IVA, helpers de UI), `tests/unit/fis012Migration.test.ts` (copias vivas + lo marcado, gating antes que los datos, grants), `tests/components/DebitNoteModal.test.tsx`, `tests/integration/rls-fis012-nota-debito.test.ts` (job `rls`: cajero rechazado, ND B tipo 7 pendiente y asociada, foto, claim, idempotencia, reproceso, anulación bloqueada, otro negocio y sin plan), `pnpm lint`, `pnpm typecheck`, `pnpm test`. Nunca se llama a ARCA.
+
+### Activación (FIS-012b, 2026-12-31)
+
+Emitir un comprobante fiscal en producción es irreversible y la ND todavía no pasó por homologación (percepciones prorrateadas en `Tributos`, PV de CAEA). Por eso queda detrás del **feature flag `arca_debit_notes`** (ADR-003, estrategia `per_tenant` de docs/07), **apagado para todos los negocios**. Migración `20270211140000_fis012b_nd_flag.sql`: siembra el flag en `feature_flags` (`default_enabled = false`, `on conflict do nothing`) y recrea `arca_enqueue_debit_note` desde la definición de FIS-012 con sólo un chequeo después del plan: override del negocio en `tenant_feature_flags` → default del catálogo → `false`; apagado → `feature_disabled: arca_debit_notes` sin escribir nada (mismo `SECURITY DEFINER`, `search_path` y grants). La UI (`components/arca/DebitNoteButton.tsx`, hook `useTenantFlag` de `modules/saas/flags.ts`) esconde el botón mientras el flag no esté prendido (también mientras carga). No es una feature de plan: sigue siendo parte de `facturacion_afip`. **Cómo prenderla:** panel interno → Negocios → el negocio → Feature flags → `arca_debit_notes` (RPC `internal_set_flag`, auditada). Primero en un negocio de homologación; recién con la ND aprobada por ARCA (FIS-018) en negocios reales. Tests: `tests/unit/fis012bMigration.test.ts`, `tests/components/DebitNoteButton.test.tsx` y `tests/integration/rls-fis012-nota-debito.test.ts` (apagado → rechazada, prendido → funciona, apagado otra vez → rechazada).
+
+### Rollback
+
+Redeploy de `arca_wsfe` y `platform_invoicing` sin el cambio; migración nueva que vuelva el check de `origin` (sin ND en la base), recree `fiscal_documents_idem_v2_uq`, borre `fiscal_documents_idem_v3_uq` / `fiscal_documents_debit_key_uq`, las columnas `debit_*`, el trigger `sales_block_void_with_debit_notes`, `arca_enqueue_debit_note` (y su entrada de `grants.expected.json`) y restaure `arca_document_retry` y `trg_ml_fiscal_status` desde sus definiciones anteriores.
+
+---
+
+## ADR-290: Estado central de transacciones como vista derivada `payment_transactions_v` (PAY-15)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270211130000_pay15_estado_transacciones.sql` · **Edge:** no
+- **Relacionadas:** ADR-061 (conciliación de procesadores), ADR-064 (disputas), ADR-067 (reintegros por el medio original), ADR-282 (PAY-26, aprobación tardía de un vencido), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+H21b pide un estado unificado por transacción de cobro. Hoy está repartido entre `mp_payment_intents.status`, `payments` (incluido `reconciled_at`), los reintegros (`mp_refunds`, `talo_refunds`, `ualabis_refunds`, `dlocalgo_refunds`, `payway_refunds`), las disputas (`payment_disputes`) y las líneas de `settlement_lines`. PAY-16 (línea de tiempo del cobro en el detalle de la venta) necesita leerlo de un solo lugar.
+
+### Decisión
+
+1. **Vista y no tabla** (decisión por defecto de la tarjeta): `payment_transactions_v` con `security_invoker = true`. Es reversible y no necesita backfill ni triggers de sincronización.
+2. **Qué es una transacción:**
+   - `source = 'intent'`: cada `mp_payment_intents` (QR, links, Point, checkouts), con su pago si lo hay (`payments.sale_id = intent.sale_id` y `payments.reference = intent.id`).
+   - `source = 'payment'`: cobros `debit` / `credit` / `qr` registrados sin intent (terminal no integrada, QR estático). Efectivo, cuenta corriente, vales, cheques y transferencias manuales no son transacciones de un procesador y no aparecen.
+3. **Estado** en la función pura `payment_tx_state(...)` (IMMUTABLE, `search_path` fijo), espejo exacto de `lib/payments/txState.ts`:
+   - Sin señal de cobro: `pending` → `iniciada`, `rejected` → `rechazada`, `cancelled` / `expired` → `anulada`.
+   - Con cobro (intent `approved`, pago sin intent, o cualquier fuente que diga que la plata se movió: liquidación conciliada, disputa o reintegro): gana el estado más avanzado, `en_disputa > reversada > conciliada > autorizada`.
+   - `en_disputa`: contracargo o reclamo `open` / `in_review`. `reversada`: contracargo `lost` o reintegrado el total (tolerancia de medio centavo). `conciliada`: línea de liquidación `kind = 'payment'` con `match_status = 'matched'` (por intent o por pago) o `payments.reconciled_at`.
+   - Un reintegro parcial no cambia el estado; se ve en `refunded`.
+   - Un vencido que se aprueba tarde (PAY-26) ya tiene `status = 'approved'`: queda `autorizada` sin lógica extra.
+4. **`refunded`** suma sólo reintegros hechos: `mp_refunds` en `approved` / `in_process`; las tablas de cada medio en `refunded` sin contar dos veces la fila que pidió una pata ya contada (`return_refund_id`), y sin el `excess` de Talo (devuelve un sobrepago); las devoluciones de `payment_disputes` con `origin = 'provider'` (las del POS quedan `origin = 'pos'` y ya están en `mp_refunds`). Se topea en `amount`.
+5. **Seguridad:** la RLS de cada tabla base filtra por negocio (y por sucursal en `payments` / `mp_refunds`); nunca `is_internal()`. Para `authenticated` la vista además sólo devuelve filas a dueño / encargado (`is_tenant_manager()`) o al staff con `internal_scope()`: `payment_disputes` y `settlement_lines` ya son de esos roles y un cajero vería un estado calculado sin ellas. Grants: SELECT a `authenticated` y `service_role`, nada a anon, sin escritura. `payment_tx_state` ejecutable por `authenticated` (pura, sin datos). Las listas del panel siguen filtrando por `getCurrentTenantId()`.
+6. **Datos de tarjeta:** sólo marca y últimos 4 (`card_voucher.marca` / `ultimos4` o la línea de liquidación), normalizados a 4 dígitos.
+7. **Rendimiento:** todos los cruces usan índices existentes (`mpi_tenant_idx`, `payments_tenant_method_idx`, `payments_sale_idx`, `mp_refunds_intent_idx` / `_payment_idx`, `*_refunds_intent_idx`, `payment_disputes_intent_idx` / `_payment_idx`, `settlement_lines_intent_id_fk_idx` / `_payment_idx`, PK de `mp_payment_intents`). No se agrega ninguno.
+
+### Alternativas descartadas
+
+- **Tabla `payment_transactions` mantenida por triggers:** más rápida de leer, pero necesita backfill y triggers en 8 tablas que escriben Edges distintas; cualquier camino olvidado deja el estado desfasado.
+- **RPC SECURITY DEFINER con `current_tenant_id()` y `user_allowed_store_ids()`:** duplicaría a mano la RLS de 9 tablas. Con `security_invoker` cualquier cambio de policy se hereda solo.
+- **Que el cajero vea la vista:** vería un estado sin disputas ni liquidaciones (sus policies son de dueño / encargado) y distinto del que ve el dueño.
+
+### Riesgos y deuda
+
+- `mp_payment_intents` no tiene alcance por sucursal: un encargado ve los intents de todas las sucursales del negocio, igual que en la tabla base. El `store_id` de la vista sale del pago o de `secret_store_id`.
+- No es una feature de plan: es lectura de datos que el negocio ya ve por separado. La UI es PAY-16.
+- Un pago con intent cuya `reference` no sea el id del intent (datos viejos) aparece sólo como `source = 'intent'` sin `payment_id`.
+
+### Verificación
+
+`tests/unit/txState.test.ts` (regla y forma de la migración: `security_invoker`, grants, sin `is_internal()`, sin datos de tarjeta, sin tablas ni índices) y `tests/integration/rls-payment-transactions.test.ts` (paridad SQL = TS sobre `tests/fixtures/txStateCases.ts`; estados con datos reales, incluidos vencido → aprobado tarde, reintegro total y parcial, conciliada, disputa abierta y perdida; aislamiento entre negocios, cajero sin filas, anon sin SELECT). `supabase/security/grants.expected.json` suma la vista y la función. Aceptación en prod tras aplicar: `select state, count(*) from payment_transactions_v group by 1` sin error.
+
+## ADR-292: Trazabilidad por transacción en el detalle de la venta, leída en el cliente con RLS (PAY-16)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** no · **Edge:** no
+- **Relacionadas:** ADR-290 (PAY-15, `payment_transactions_v`), ADR-070 (`webhook_events`), ADR-061 (datos del procesador), ADR-064 (disputas), ADR-067 (reintegros), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+El detalle de la venta tiene `SalePayments`, `ProcessorDataPanel` y los paneles de reintegro, pero no una línea de tiempo del cobro: qué avisos mandó el procesador, si alguno falló, cuándo se aprobó, se reintegró, se disputó o se concilió. PAY-15 dejó el estado central en `payment_transactions_v`.
+
+### Decisión
+
+1. **Componente** `components/sales/PaymentTimeline.tsx` (+ `TxStateBadge`) en la pestaña Cobros (`SalePayments`), dentro de la tarjeta de cada cobro y en lugar de la línea de tiempo simple cuando hay transacción. Los intents de la venta sin pago (rechazados, vencidos, anulados) van en un bloque aparte "Intentos de cobro sin pago". La pastilla del estado central reemplaza "Conciliado / Pendiente / Sin conciliar" en esas tarjetas.
+2. **Hook** `modules/sales/paymentTrace.ts` (`useSalePaymentTrace` / `fetchSalePaymentTrace`): lee la vista por `sale_id` y `tenant_id`, los ids externos del intent (`mp_payment_id`, `mp_order_id`, `preference_id`), `webhook_events` por `payload_ref` (negocio activo, desde un día antes del primer cobro: usa `webhook_events_tenant_created_idx`), `audit_logs` con `entity_type = 'mp_payment_intents'` por `entity_id`, `mp_refunds` y `payment_disputes` de la venta o del intent. Sondeo cada 30 s sólo mientras la pestaña está en vivo.
+3. **Regla pura** `lib/payments/txTimeline.ts` (`buildTxTimeline`): eventos ordenados por hora con una **lista blanca** de campos (`key`, `kind`, `at`, `label`, `detail`, `tone`). Los textos son nuestros (mapeo de acción de auditoría, estado del webhook, reintegro y disputa); el único texto libre es el `error` del webhook, que pasa por `safeText` (una línea, 80 caracteres, enmascara tiras de 6 o más dígitos). La aprobación / rechazo / anulación usa `updated_at` del intent (aproximación: es la última escritura del intent).
+4. **Sin migración ni RPC:** todas las fuentes ya tienen RLS por negocio y son de dueño / encargado (`payment_transactions_v`, `webhook_events`, `payment_disputes`) o de quien tiene `audit.view`. Una RPC SECURITY DEFINER duplicaría esa RLS a mano (la misma razón por la que ADR-290 eligió `security_invoker`).
+5. **Permisos (decisión por defecto de la tarjeta):** sólo lectura, dueño y encargado. El hook sólo corre con `canSeeFees` (mismo criterio que la conciliación) y, si igual corriera para un cajero, la vista le devuelve 0 filas: el hook vuelve vacío sin consultar el resto y la tarjeta muestra lo de siempre. Un error de permiso también vuelve vacío. No es una feature de plan: es lectura de datos que el negocio ya ve por separado.
+6. **Datos sensibles:** cada select pide columnas nombradas; nunca payload, `before_data` / `after_data`, `card_voucher`, `error_detail` ni secretos. La línea de tiempo no muestra ids externos ni datos de tarjeta (marca y últimos 4 ya están en la cabecera de la tarjeta).
+
+### Alternativas descartadas
+
+- **RPC `sale_payment_trace(sale_id)` SECURITY DEFINER:** una sola ida al servidor, pero reimplementa la RLS de 6 tablas y suma superficie de grants.
+- **Mostrar el `error` del webhook tal cual:** lo escriben las Edges con un código corto, pero un proveedor podría devolver datos en el mensaje; se enmascara igual.
+
+### Riesgos y deuda
+
+- `webhook_events` se borra a los 30 días (ADR-070): en ventas viejas la línea de tiempo no tiene avisos del procesador.
+- Los webhooks sin `tenant_id` (no se pudo resolver el negocio) o con `payload_ref` que no es un id del intent (Clover manda ids de comercio) no aparecen.
+- Un encargado sin `audit.view` no ve los eventos de auditoría (envío / cancelación); el resto sí.
+- Los reintegros hechos sólo desde Cobros QR en la tabla de cada medio (`talo_refunds`, `ualabis_refunds`, …) sin pata en `mp_refunds` no tienen evento propio; se reflejan en el importe reintegrado y en el estado.
+
+### Verificación
+
+`tests/unit/txTimeline.test.ts` (orden y etiquetas de la secuencia completa de un QR, intent vencido, cobro sin intent, lista blanca de campos, `safeText`, `txRefs`) y `tests/components/PaymentTimeline.test.tsx` (datos simulados con PAN, token y `after_data` en las filas: no llegan al DOM; selects sin `*`; cajero con 0 filas no consulta nada más; error de permiso e id inválido devuelven vacío).
+
+---
+
+## ADR-289: "Para quién" en el asistente de promociones y chip "Beneficio VIP" en el POS (PRD-05 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-286 (segmentos en el motor), ADR-074 (asistente), PRD-56 (`LockedFeatureHint`)
+
+### Contexto
+
+PRD-04 (ADR-286) dejó el motor, las columnas de `promotions` y el gating server-side de `promociones_segmentos`, pero el asistente no permitía elegir para quién vale una promo ni el listado o el POS lo mostraban.
+
+### Decisión
+
+1. **Bloque "Para quién"** en el paso 3 del asistente ("Cuándo vale, para quién y cómo se cobra", `components/promotions/PromoAudienceBlock.tsx`): una sola opción entre Todos, Grupos (multiselección de `customer_groups`), Nuevos, Frecuentes (compras mínimas y días, default 3 en 90), Cumpleañeros y Con cliente. Si una promo combina grupos y segmentos (cargada por API), se muestra "combinada" y no se toca mientras no se elija otra opción. En el borrador, `customer_group_ids: []` significa "eligió Grupos y todavía ninguno" y el asistente no deja guardar (`audienceProblem`); lo que se guarda nunca lleva listas vacías (`promotionRow`).
+2. **Sin la feature**, el bloque se ve deshabilitado con `LockedFeatureHint` ("Desactivado, debés hacer upgrade al plan X", el primer plan con la feature por `firstPlanWithFeature`, fallback `featureInfo.minPlan`) y el click abre el `UpgradeModal`. Si la promo ya tenía segmento (bajó de plan), se avisa que no se aplica. La UI no es la barrera: el trigger `promotions_segments_gate` y el motor siguen siendo el gating real.
+3. **Errores del servidor en castellano** (`lib/promotions/errors.ts`): `feature_not_in_plan: promociones_segmentos`, `invalid_customer_group`, RLS y los CHECK de frecuentes.
+4. **Describe y vista previa:** `conditionPhrases` suma "sólo para …" (el listado lo pasa a pastillas con `audienceBadges`); `ticketPreview` evalúa el ejemplo sin el segmento (supone un cliente que cumple) y devuelve `audience` para la aclaración bajo el total.
+5. **POS:** el recálculo al elegir cliente ya lo hace `usePosPricing` con `promotion_customer_facts` (ADR-286). `promoByLine` marca `vip` cuando la promo aplicada tiene segmento y el carrito y el cobro muestran el chip "Beneficio VIP" (`components/pos/PromoVipChip.tsx`) en esa línea. El texto es el mismo para cualquier segmento (grupo, nuevo, frecuente o cumpleañero).
+6. **Tests:** `tests/components/PromoAudienceBlock.test.tsx`, casos nuevos en `tests/unit/promo-describe.test.ts` y spec `tests/e2e/promos-segmentos.spec.ts` (grupo VIP, promo del 10% con el asistente, se aplica con el cliente VIP y no con otro). El spec sólo corre contra un stack local (siembra grupo y clientes por PostgREST con la sesión del owner QA).
+
+### Riesgos
+
+- "Beneficio VIP" se muestra también para promos de nuevos o cumpleañeros. Si confunde, el texto puede depender del segmento.
+- El spec e2e depende de los textos del asistente y del POS (no hay `data-testid`).
+
+### Rollback
+
+Revertir el PR: no hay migración. Las promos con segmento guardadas siguen funcionando con el motor de ADR-286.

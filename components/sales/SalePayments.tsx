@@ -6,6 +6,8 @@
 // (sondeo) mientras haya cobros pendientes o plata por acreditar.
 // ADR-064: marca "Contracargo" / "Devuelto por MP" / "Reclamo abierto" y el
 // detalle de la disputa (plazo, línea de tiempo) en el cobro afectado.
+// PAY-16 (ADR-292): dueño / encargado ven el estado central (PAY-15) y la
+// trazabilidad de cada transacción; también los intentos sin cobro.
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
@@ -25,6 +27,8 @@ import { saleAlertBadges, type PaymentDisputeRow } from "@/lib/reports/paymentDi
 import { useSaleDisputes } from "@/modules/reports/paymentDisputes";
 import { useSaleMpRefunds } from "@/modules/sales/mpRefund";
 import { ProviderRefundPanel } from "@/components/sales/ProviderRefundPanel";
+import { PaymentTimeline, TxStateBadge } from "@/components/sales/PaymentTimeline";
+import { useSalePaymentTrace, type TxTrace } from "@/modules/sales/paymentTrace";
 import type { MpRefundRow } from "@/lib/payments/mpRefund";
 import {
   isLocalOnly,
@@ -99,6 +103,14 @@ export function SalePayments({
   const terminals = intentsQ.data?.terminals ?? {};
   const shouldPoll = needsLivePolling(intents, []);
   const fetched = intentsQ.isFetched || rows.every((r) => !r.reference);
+  // PAY-16: la vista no devuelve filas al cajero; ni se consulta.
+  const traceQ = useSalePaymentTrace(saleId, saleCreatedAt, { enabled: active && canSeeFees, live: active && live });
+  const traces = traceQ.data ?? [];
+  const traceFor = (p: SalePaymentRow) =>
+    traces.find((t) => t.tx.payment_id === p.id) ??
+    (p.reference ? traces.find((t) => t.tx.intent_id === p.reference) : undefined) ??
+    null;
+  const orphanTraces = traces.filter((t) => !rows.some((r) => r.id === t.tx.payment_id || (r.reference && r.reference === t.tx.intent_id)));
   // Sondeo rápido sólo mientras algo puede cambiar.
   useEffect(() => {
     if (fetched) setLive(shouldPoll);
@@ -128,8 +140,17 @@ export function SalePayments({
           disputes={disputesFor(p.id)}
           mpRefunds={mpRefunds.filter((r) => r.payment_id === p.id)}
           onMpRefundChange={() => void mpRefundsQ.refetch()}
+          trace={traceFor(p)}
         />
       ))}
+      {orphanTraces.length > 0 && (
+        <div className="rounded-lg border border-border">
+          <p className="border-b border-border px-3 py-2 text-sm font-semibold">Intentos de cobro sin pago</p>
+          {orphanTraces.map((t, i) => (
+            <PaymentTimeline key={t.tx.id} trace={t} className={cn(i > 0 && "border-t border-border")} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -144,7 +165,9 @@ function PaymentCard({
   disputes,
   mpRefunds,
   onMpRefundChange,
+  trace,
 }: {
+  trace: TxTrace | null;
   disputes: PaymentDisputeRow[];
   mpRefunds: MpRefundRow[];
   onMpRefundChange: () => void;
@@ -193,7 +216,9 @@ function PaymentCard({
               {a.label}
             </Badge>
           ))}
-          {payment.reconciled_at ? (
+          {trace ? (
+            <TxStateBadge state={trace.tx.state} />
+          ) : payment.reconciled_at ? (
             <Badge tone="success">Conciliado</Badge>
           ) : intent?.status === "pending" ? (
             <Badge tone="warning">Pendiente</Badge>
@@ -217,7 +242,9 @@ function PaymentCard({
         </dl>
       )}
 
-      {!local && timeline.length > 0 && (
+      {trace ? (
+        <PaymentTimeline trace={trace} className="border-t border-border" />
+      ) : !local && timeline.length > 0 ? (
         <ol className="space-y-1.5 border-t border-border px-3 py-3 text-sm">
           {timeline.map((s, i) => (
             <li key={`${s.label}-${i}`} className="flex items-center gap-2">
@@ -233,7 +260,7 @@ function PaymentCard({
             </li>
           ))}
         </ol>
-      )}
+      ) : null}
 
       {mpRefunds.length > 0 && (
         <div className="space-y-2 border-t border-border p-3">

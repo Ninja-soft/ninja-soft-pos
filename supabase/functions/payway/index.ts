@@ -26,12 +26,18 @@
 // (refund además reintegro_mp, en el claim y en return_sale_v2).
 // Credenciales: public_apikey + private_apikey + site en payment_secrets
 // provider_key='payway'.
+//
+// Latencia (PAY-12, ADR-287, patrón de ADR-048): auth y body en paralelo;
+// credencial, ambiente y plan en una sola ronda (después de la membresía); el
+// intent se inserta ya con su init_point (id generado acá). Tiempos por
+// etapa en el log y en Server-Timing.
 // =============================================================================
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { decidePaymentStatus, paywayPaymentId, paywayV2Base } from "../_shared/payway.ts";
 import { bodyStoreId, insertIntentWithScope, intentSecretScope, loadProviderSecret } from "../_shared/paymentSecrets.ts";
 import { returnRefundId, runReturnLeg } from "../_shared/returnRefundLeg.ts"; // PAY-21
 import { executePaywayLeg, type PaywayLegStore } from "../_shared/paywayRefundLeg.ts"; // PAY-21
+import { edgeTimer } from "../_shared/timing.ts"; // PAY-12
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -39,34 +45,56 @@ const cors = {
     "authorization, x-client-info, apikey, content-type, x-ninja-scope",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const json = (b: unknown, s = 200) =>
-  new Response(JSON.stringify(b), {
-    status: s,
-    headers: { ...cors, "Content-Type": "application/json" },
-  });
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const timer = edgeTimer("payway");
+  const json = (b: unknown, s = 200) =>
+    new Response(JSON.stringify(b), {
+      status: s,
+      headers: { ...cors, ...timer.headers(), "Content-Type": "application/json" },
+    });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
-  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant).
-  const session = await authenticateTenantUser(req, { respond: json });
+  // SEC-27b: getUser + claim con el helper (401 / 400 no_tenant), en paralelo
+  // con el body.
+  const [session, body] = await Promise.all([
+    authenticateTenantUser(req, { respond: json }),
+    req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
+  ]);
+  timer.mark("auth");
   if (session instanceof Response) return session;
-
-  let b: Record<string, unknown>;
-  try {
-    b = await req.json();
-  } catch {
-    return json({ error: "invalid_json" }, 400);
-  }
+  if (!body) return json({ error: "invalid_json" }, 400);
+  const b: Record<string, unknown> = body;
   const action = String(b.action ?? "");
 
-  // Miembro activo (no suspendido) del tenant de la sesión: 403 si no.
+  // Miembro activo (no suspendido) del tenant de la sesión: 403 si no. Va
+  // ANTES de leer la credencial (SEC-27b).
   const member = await requireTenantMember(session, { respond: json });
+  timer.mark("member");
   if (member instanceof Response) return member;
   const { tenantId, admin, user } = member;
 
-  const secretRow = await loadProviderSecret(admin, tenantId, "payway", action === "create" ? { storeId: bodyStoreId(b) } : { scopeStoreId: await intentSecretScope(admin, String(b.intent_id ?? "")) });
+  // Una sola ronda: credencial, ambiente y (en create) plan.
+  const [secretRow, { data: methodRow }, allowedCreate] = await Promise.all([
+    action === "create"
+      ? loadProviderSecret(admin, tenantId, "payway", { storeId: bodyStoreId(b) })
+      : intentSecretScope(admin, String(b.intent_id ?? "")).then((scope) =>
+          loadProviderSecret(admin, tenantId, "payway", { scopeStoreId: scope })
+        ),
+    admin
+      .from("tenant_payment_methods")
+      .select("sandbox")
+      .eq("tenant_id", tenantId)
+      .eq("provider_key", "payway")
+      .maybeSingle(),
+    action === "create"
+      ? admin
+          .rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "payway" })
+          .then((r: { data: unknown }) => r.data === true)
+      : Promise.resolve(true),
+  ]);
+  timer.mark("prechecks");
   const sec = (secretRow?.secrets ?? {}) as {
     public_apikey?: string;
     private_apikey?: string;
@@ -76,12 +104,6 @@ Deno.serve(async (req: Request) => {
     return json({ error: "not_connected" }, 400);
   }
 
-  const { data: methodRow } = await admin
-    .from("tenant_payment_methods")
-    .select("sandbox")
-    .eq("tenant_id", tenantId)
-    .eq("provider_key", "payway")
-    .maybeSingle();
   const v2 = paywayV2Base(methodRow?.sandbox);
 
   // ── create ─────────────────────────────────────────────────────────────────
@@ -90,11 +112,7 @@ Deno.serve(async (req: Request) => {
   // (marca del negocio, cuotas de los Planes, tarjeta). El cobro real lo hace
   // payway_checkout (action pay) con el token del navegador.
   if (action === "create") {
-    const { data: allowed } = await admin.rpc("tenant_has_feature_for", {
-      p_tenant: tenantId,
-      p_key: "payway",
-    });
-    if (allowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
+    if (!allowedCreate) return json({ error: "payment_method_not_allowed" }, 403);
 
     const amount = Number(b.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -112,18 +130,21 @@ Deno.serve(async (req: Request) => {
       return json({ error: "invalid_origin" }, 400);
     }
 
+    // Id generado acá: el intent se inserta ya con su init_point (antes era
+    // insert + update).
+    const intentId = crypto.randomUUID();
+    const initPoint = `${origin}/pagar/${intentId}`;
     const { data: intent, error: intErr } = await insertIntentWithScope<{ id: string }>(
       admin,
-      { tenant_id: tenantId, amount, provider_key: "payway" },
+      { id: intentId, tenant_id: tenantId, amount, provider_key: "payway", init_point: initPoint },
       secretRow?.scopeStoreId ?? null,
     );
-    if (intErr || !intent) return json({ error: "intent_failed" }, 500);
-
-    const initPoint = `${origin}/pagar/${intent.id}`;
-    await admin
-      .from("mp_payment_intents")
-      .update({ init_point: initPoint })
-      .eq("id", intent.id);
+    timer.mark("intent");
+    if (intErr || !intent) {
+      timer.log({ action, error: "intent_failed" });
+      return json({ error: "intent_failed" }, 500);
+    }
+    timer.log({ action });
     return json({ intent_id: intent.id, init_point: initPoint });
   }
 

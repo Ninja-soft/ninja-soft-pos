@@ -1,7 +1,8 @@
 // =============================================================================
 // Getnet Argentina (Geopagos white-label) · lógica pura compartida por las Edge
 // `getnet` y `getnet_webhook` (y testeada con Vitest en tests/unit/getnet.test.ts).
-// Sin imports: corre igual en Deno (Edge) y en Node (tests).
+// Sin imports de URL (sólo ./tokenCache.ts, también puro): corre igual en
+// Deno (Edge) y en Node (tests).
 //
 // VERIFICADO contra el plugin oficial "integrar-getnet-con-woo" v0.1.5
 // (autor Getnet Argentina / Wanderlust):
@@ -48,6 +49,7 @@
 //   al revés): por eso "Probar credenciales" prueba los perfiles en orden y
 //   se guarda el que funcionó (secrets.api_profile + secrets.environment).
 // =============================================================================
+import { credentialCacheKey, TokenCache, tokenExpiry } from "./tokenCache.ts";
 
 export const GETNET_AUTH_URL = "https://auth.geopagos.com/oauth/token";
 export const GETNET_ORDERS_URL = "https://api.globalgetnet.com.ar/api/v2/orders";
@@ -532,7 +534,7 @@ export function logGetnetError(fn: string, d: GetnetDiag, extra: Record<string, 
 }
 
 export type TokenResult =
-  | { ok: true; profile: GetnetProfile; token: string }
+  | { ok: true; profile: GetnetProfile; token: string; expiresIn?: number }
   | { ok: false; diag: GetnetDiag };
 
 export async function requestGetnetToken(
@@ -554,8 +556,12 @@ export async function requestGetnetToken(
   const text = await r.text().catch(() => "");
   if (!r.ok) return { ok: false, diag: makeDiag(profile, "token", url, r.status, text, secrets) };
   let token: string | null = null;
+  let expiresIn: number | undefined;
   try {
-    token = str((JSON.parse(text) as { access_token?: unknown } | null)?.access_token);
+    const j = JSON.parse(text) as { access_token?: unknown; expires_in?: unknown } | null;
+    token = str(j?.access_token);
+    const e = Number(j?.expires_in);
+    if (Number.isFinite(e) && e > 0) expiresIn = e;
   } catch {
     token = null;
   }
@@ -565,11 +571,11 @@ export async function requestGetnetToken(
     d.message = "La respuesta no trae access_token";
     return { ok: false, diag: d };
   }
-  return { ok: true, profile, token };
+  return { ok: true, profile, token, ...(expiresIn !== undefined ? { expiresIn } : {}) };
 }
 
 export type DetectResult =
-  | { ok: true; profile: GetnetProfile; token: string; attempts: GetnetDiag[] }
+  | { ok: true; profile: GetnetProfile; token: string; attempts: GetnetDiag[]; expiresIn?: number }
   | { ok: false; attempts: GetnetDiag[]; mismatch: GetnetProfileKey | null };
 
 /**
@@ -592,7 +598,7 @@ export async function detectGetnetProfile(
   const attempts: GetnetDiag[] = [];
   for (const key of order) {
     const r = await requestGetnetToken(GETNET_PROFILES[key], clientId, clientSecret, fetchImpl);
-    if (r.ok) return { ok: true, profile: r.profile, token: r.token, attempts };
+    if (r.ok) return { ok: true, profile: r.profile, token: r.token, attempts, expiresIn: r.expiresIn };
     attempts.push(r.diag);
   }
   if (opts.crossEnv) {
@@ -888,7 +894,17 @@ export async function fetchGetnetSeller(
 }
 
 export type ResolvedAuth =
-  | { ok: true; profile: GetnetProfile; token: string; detected: boolean; env: GetnetEnv }
+  | {
+    ok: true;
+    profile: GetnetProfile;
+    token: string;
+    detected: boolean;
+    env: GetnetEnv;
+    /** expires_in (s) informado por Getnet, si vino. */
+    expiresIn?: number;
+    /** El token salió de la caché de la instancia (PAY-12). */
+    cached?: boolean;
+  }
   | { ok: false; env: GetnetEnv; attempts: GetnetDiag[]; mismatch: GetnetProfileKey | null };
 
 /**
@@ -905,5 +921,64 @@ export async function resolveGetnetAuth(
   const secret = String(sec.client_secret ?? "");
   const r = await detectGetnetProfile(id, secret, { env, preferred: sec.api_profile, crossEnv: true }, fetchImpl);
   if (!r.ok) return { ok: false, env, attempts: r.attempts, mismatch: r.mismatch };
-  return { ok: true, profile: r.profile, token: r.token, env, detected: r.profile.key !== sec.api_profile };
+  return {
+    ok: true,
+    profile: r.profile,
+    token: r.token,
+    env,
+    detected: r.profile.key !== sec.api_profile,
+    ...(r.expiresIn !== undefined ? { expiresIn: r.expiresIn } : {}),
+  };
+}
+
+// =============================================================================
+// Caché del token por instancia (PAY-12, ADR-287), como MODO y Nave. Clave:
+// ambiente + client_id + huella del client_secret (tokenCache.ts). Guarda el
+// perfil que dio el token, así un acierto no vuelve a probar perfiles. Ante un
+// 401 de Getnet, la Edge llama forgetGetnetToken y re-autentica UNA vez.
+// =============================================================================
+
+export type GetnetTokenCache = TokenCache<{ profile: GetnetProfileKey }>;
+const INSTANCE_TOKEN_CACHE: GetnetTokenCache = new TokenCache();
+
+/** Clave de caché de la credencial Web Checkout (null si está incompleta). */
+export function getnetTokenKey(sec: Record<string, unknown>, sandboxFlag: boolean): string | null {
+  const id = String(sec.client_id ?? "");
+  const secret = String(sec.client_secret ?? "");
+  if (!id || !secret) return null;
+  return credentialCacheKey(["getnet", getnetEnvOf(sec, sandboxFlag), id], secret);
+}
+
+/** resolveGetnetAuth con la caché de la instancia (`cached` = no pidió token). */
+export async function resolveGetnetAuthCached(
+  sec: Record<string, unknown>,
+  sandboxFlag: boolean,
+  opts: { fetchImpl?: FetchLike; cache?: GetnetTokenCache } = {},
+): Promise<ResolvedAuth> {
+  const cache = opts.cache ?? INSTANCE_TOKEN_CACHE;
+  const key = getnetTokenKey(sec, sandboxFlag);
+  const hit = key ? cache.get(key) : null;
+  if (hit) {
+    return {
+      ok: true,
+      profile: GETNET_PROFILES[hit.meta.profile],
+      token: hit.token,
+      env: getnetEnvOf(sec, sandboxFlag),
+      detected: false,
+      cached: true,
+    };
+  }
+  const r = await resolveGetnetAuth(sec, sandboxFlag, opts.fetchImpl ?? fetch);
+  if (r.ok && key) cache.set(key, r.token, tokenExpiry(cache.now(), r.expiresIn), { profile: r.profile.key });
+  return r.ok ? { ...r, cached: false } : r;
+}
+
+/** Descarta el token cacheado de la credencial (tras un 401 de Getnet). */
+export function forgetGetnetToken(
+  sec: Record<string, unknown>,
+  sandboxFlag: boolean,
+  cache: GetnetTokenCache = INSTANCE_TOKEN_CACHE,
+): void {
+  const key = getnetTokenKey(sec, sandboxFlag);
+  if (key) cache.delete(key);
 }

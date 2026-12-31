@@ -6,8 +6,11 @@
 // está en los tipos generados: cast del nombre de tabla y del payload.
 
 import { createClient } from "@/lib/supabase/client";
+import { customerFactsFromRow } from "@/lib/promotions/engine";
 import type {
   Promotion,
+  PromoCustomerFacts,
+  PromoCustomerSegment,
   PromoScope,
   PromoActionType,
   PromoVolumeTier,
@@ -51,12 +54,24 @@ export interface PromotionInput {
   ticket_label?: string | null;
   gift_product_id?: string | null;
   gift_qty?: number | null;
+  // PRD-04/05 (ADR-286, ADR-289): para quién vale. null o vacío = para todos.
+  customer_group_ids?: string[] | null;
+  customer_segments?: PromoCustomerSegment[] | null;
+  frequent_min_purchases?: number | null;
+  frequent_days?: number | null;
 }
 
 const COLS =
-  "id, name, is_active, priority, valid_from, valid_to, days_of_week, time_from, time_to, min_amount, scope, scope_category_id, scope_product_id, scope_brand_id, scope_ids, action_type, action_value, buy_qty, pay_qty, volume_tiers, bundle_items, payment_method, card_brands, banks, store_ids, price_list_ids, stackable, max_discount, max_uses_total, max_uses_per_customer, ticket_label, gift_product_id, gift_qty";
+  "id, name, is_active, priority, valid_from, valid_to, days_of_week, time_from, time_to, min_amount, scope, scope_category_id, scope_product_id, scope_brand_id, scope_ids, action_type, action_value, buy_qty, pay_qty, volume_tiers, bundle_items, payment_method, card_brands, banks, store_ids, price_list_ids, stackable, max_discount, max_uses_total, max_uses_per_customer, ticket_label, gift_product_id, gift_qty, customer_group_ids, customer_segments, frequent_min_purchases, frequent_days";
 
 const list = <T>(v: T[] | null | undefined): T[] | null => (v && v.length > 0 ? v : null);
+const SEGMENTS: readonly PromoCustomerSegment[] = ["new", "frequent", "birthday", "registered"];
+/** Entero dentro de [min, max] o null (los CHECK de ADR-286). */
+const intIn = (v: unknown, min: number, max: number): number | null => {
+  if (v == null || v === "") return null;
+  const n = Math.trunc(Number(v));
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+};
 const posInt = (v: unknown): number | null => {
   const n = Math.trunc(Number(v));
   return Number.isFinite(n) && n >= 1 ? n : null;
@@ -68,6 +83,9 @@ export function promotionRow(input: PromotionInput): Record<string, unknown> {
   const scope: PromoScope = t === "bundle" ? "cart" : input.scope;
   const ids = list((input.scope_ids ?? []).filter(Boolean));
   const maxDiscount = Number(input.max_discount);
+  const groups = list([...new Set((input.customer_group_ids ?? []).filter(Boolean))]);
+  const segments = list([...new Set((input.customer_segments ?? []).filter((s) => SEGMENTS.includes(s)))]);
+  const frequent = segments?.includes("frequent") ?? false;
   return {
     name: input.name.trim() || "Promoción",
     is_active: input.is_active ?? true,
@@ -101,6 +119,10 @@ export function promotionRow(input: PromotionInput): Record<string, unknown> {
     ticket_label: input.ticket_label?.trim() ? input.ticket_label.trim().slice(0, 40) : null,
     gift_product_id: t === "gift" ? (input.gift_product_id ?? null) : null,
     gift_qty: t === "gift" ? Math.max(1, Math.trunc(Number(input.gift_qty) || 1)) : null,
+    customer_group_ids: groups,
+    customer_segments: segments,
+    frequent_min_purchases: frequent ? intIn(input.frequent_min_purchases, 1, 1000) : null,
+    frequent_days: frequent ? intIn(input.frequent_days, 1, 3650) : null,
   };
 }
 
@@ -205,6 +227,17 @@ export const promotionsApi = {
     const out: Record<string, PromoUsage> = {};
     for (const [k, v] of Object.entries(raw)) out[k] = { total: Number(v.total) || 0, customer: Number(v.customer) || 0 };
     return out;
+  },
+
+  /**
+   * Hechos del cliente para las promos con segmento (PRD-04, ADR-286): los
+   * mismos que calcula create_sale. null sin la feature o sin promos con segmento.
+   */
+  customerFacts: async (customerId: string): Promise<PromoCustomerFacts | null> => {
+    const supabase = createClient();
+    const { data, error } = await supabase.rpc("promotion_customer_facts" as never, { p_customer: customerId } as never);
+    if (error) throw error;
+    return customerFactsFromRow(data);
   },
 
   /** Promos aplicadas en una venta (descuentos y regalos). */

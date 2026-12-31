@@ -35,6 +35,7 @@ import {
   describeDetectFailure,
   describeDiag,
   fetchGetnetOrderFor,
+  forgetGetnetToken,
   type GetnetEnv,
   getnetEnvOf,
   logGetnetError,
@@ -64,6 +65,7 @@ import { bodyStoreId, insertIntentWithScope, intentSecretScope, isScopeUuid } fr
 import { authenticateTenantUser, requireTenantMember } from "../_shared/tenantAuth.ts";
 import { withHookToken } from "../_shared/hookToken.ts"; // SEC-30
 import { canReceiveApproval, intentUpdateFrom, LATE_APPROVAL_FROM } from "../_shared/intentTransitions.ts"; // PAY-26
+import { edgeTimer } from "../_shared/timing.ts"; // PAY-12
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -71,32 +73,35 @@ const cors = {
     "authorization, x-client-info, apikey, content-type, x-ninja-scope",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const json = (b: unknown, s = 200) =>
-  new Response(JSON.stringify(b), {
-    status: s,
-    headers: { ...cors, "Content-Type": "application/json" },
-  });
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  // PAY-12 (ADR-287): tiempos por etapa en el log y en Server-Timing.
+  const timer = edgeTimer("getnet");
+  const json = (b: unknown, s = 200) =>
+    new Response(JSON.stringify(b), {
+      status: s,
+      headers: { ...cors, ...timer.headers(), "Content-Type": "application/json" },
+    });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
   const url = Deno.env.get("SUPABASE_URL")!;
 
-  // SEC-27: getUser + claim current_tenant_id (401 / 400 no_tenant).
-  const session = await authenticateTenantUser(req, { respond: json });
+  // SEC-27: getUser + claim current_tenant_id (401 / 400 no_tenant), en
+  // paralelo con el body (PAY-12).
+  const [session, body] = await Promise.all([
+    authenticateTenantUser(req, { respond: json }),
+    req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
+  ]);
+  timer.mark("auth");
   if (session instanceof Response) return session;
-
-  let b: Record<string, unknown>;
-  try {
-    b = await req.json();
-  } catch {
-    return json({ error: "invalid_json" }, 400);
-  }
+  if (!body) return json({ error: "invalid_json" }, 400);
+  const b: Record<string, unknown> = body;
   const action = String(b.action ?? "");
 
   // Miembro activo (y no suspendido) del tenant del JWT (SEC-27): 403 si no.
   const member = await requireTenantMember(session, { respond: json });
+  timer.mark("member");
   if (member instanceof Response) return member;
   const { user, tenantId, admin, role } = member;
 
@@ -247,18 +252,24 @@ Deno.serve(async (req: Request) => {
   // ── create: intent local (+ orden en Getnet si es Web Checkout) ─────────────
   if (action === "create") {
     const own = b.mode === "own";
-    const { data: allowed } = await admin.rpc("tenant_has_feature_for", {
-      p_tenant: tenantId,
-      p_key: "getnet",
-    });
-    if (allowed !== true) return json({ error: "payment_method_not_allowed" }, 403);
-    if (own) {
-      const { data: ownAllowed } = await admin.rpc("tenant_has_feature_for", {
-        p_tenant: tenantId,
-        p_key: "getnet_checkout_propio",
-      });
-      if (ownAllowed !== true) return json({ error: "feature_not_in_plan", feature: "getnet_checkout_propio" }, 403);
-    }
+    // PAY-12 (ADR-287): una sola ronda con el plan (+ checkout propio), la
+    // credencial del slot y el ambiente. Los errores salen en el mismo orden
+    // que antes y la orden en Getnet no sale si el gating falla.
+    const [allowed, ownAllowed, slotRow, sandbox] = await Promise.all([
+      admin
+        .rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "getnet" })
+        .then((r: { data: unknown }) => r.data === true),
+      own
+        ? admin
+            .rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "getnet_checkout_propio" })
+            .then((r: { data: unknown }) => r.data === true)
+        : Promise.resolve(true),
+      loadGetnetSlot(admin, tenantId, own ? "checkout_api" : "web_checkout", { storeId: bodyStoreId(b) }),
+      own ? Promise.resolve(false) : loadGetnetSandbox(admin, tenantId),
+    ]);
+    timer.mark("prechecks");
+    if (!allowed) return json({ error: "payment_method_not_allowed" }, 403);
+    if (own && !ownAllowed) return json({ error: "feature_not_in_plan", feature: "getnet_checkout_propio" }, 403);
 
     const amount = Number(b.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -267,7 +278,7 @@ Deno.serve(async (req: Request) => {
     const title = String(b.title ?? "Venta NinjaPos");
 
     if (own) {
-      const row = await loadGetnetSlot(admin, tenantId, "checkout_api", { storeId: bodyStoreId(b) });
+      const row = slotRow;
       const creds = apiCredsOf(row?.secrets);
       if (!row || !creds) return json({ error: "checkout_api_not_connected" }, 400);
       if (!getnetPanRelayEnabled()) return json({ error: "checkout_api_unavailable" }, 503);
@@ -280,14 +291,24 @@ Deno.serve(async (req: Request) => {
       } catch {
         return json({ error: "invalid_origin" }, 400);
       }
+      // Id generado acá: el intent se inserta ya con su init_point (antes era
+      // insert + update).
+      const intentId = crypto.randomUUID();
+      const initPoint = ownCheckoutUrl(origin, intentId);
       const { data: intent, error: intErr } = await insertIntentWithScope<{ id: string }>(
         admin,
-        { tenant_id: tenantId, amount, provider_key: "getnet", mp_env: creds.env === "test" ? "test" : "prod" },
+        {
+          id: intentId,
+          tenant_id: tenantId,
+          amount,
+          provider_key: "getnet",
+          mp_env: creds.env === "test" ? "test" : "prod",
+          init_point: initPoint,
+        },
         row.scopeStoreId ?? null,
       );
+      timer.mark("intent");
       if (intErr || !intent) return json({ error: "intent_failed" }, 500);
-      const initPoint = ownCheckoutUrl(origin, intent.id);
-      await admin.from("mp_payment_intents").update({ init_point: initPoint }).eq("id", intent.id);
       await admin.from("audit_logs").insert({
         tenant_id: tenantId,
         actor_user_id: user.id,
@@ -296,44 +317,71 @@ Deno.serve(async (req: Request) => {
         action: "getnet_own_checkout_created",
         after_data: { amount, env: creds.env, title: title.slice(0, 120) },
       });
+      timer.mark("save");
+      timer.log({ action, own: true });
       return json({ intent_id: intent.id, init_point: initPoint });
     }
 
-    const secretRow = await loadGetnetSlot(admin, tenantId, "web_checkout", { storeId: bodyStoreId(b) });
+    const secretRow = slotRow;
     if (!secretRow) {
       // Sólo hay Checkout API: no sirve para QR ni link hosted.
       const apiOnly = await loadGetnetSlot(admin, tenantId, "checkout_api", { storeId: bodyStoreId(b) });
       return json({ error: apiOnly ? "web_checkout_not_connected" : "not_connected" }, 400);
     }
 
-    const auth = await getnetAuth(admin, tenantId, secretRow, "getnet.create");
+    // Token cacheado por instancia (PAY-12): clave ambiente + client_id +
+    // huella del secreto (_shared/tokenCache.ts).
+    let auth = await getnetAuth(admin, tenantId, secretRow, "getnet.create", fetch, { sandbox, cached: true });
+    timer.mark(auth.ok && auth.cached ? "token_cached" : "token");
     if (!auth.ok) {
       return json({ error: "getnet_no_token", detail: auth.detail, environment: auth.env, attempts: auth.attempts }, 502);
     }
 
-    const { data: intent, error: intErr } = await insertIntentWithScope<{ id: string }>(
+    // Id generado acá: el insert del intent corre en paralelo con la orden en
+    // Getnet (la orden lleva el intent como referencia y en el webhook).
+    const intentId = crypto.randomUUID();
+    const mpEnv = auth.env === "test" ? "test" : "prod";
+    // .then() arranca la consulta ya (los builders de supabase-js son perezosos).
+    const insP = insertIntentWithScope<{ id: string }>(
       admin,
-      { tenant_id: tenantId, amount, provider_key: "getnet", mp_env: auth.env === "test" ? "test" : "prod" },
+      { id: intentId, tenant_id: tenantId, amount, provider_key: "getnet", mp_env: mpEnv },
       secretRow.scopeStoreId ?? null,
-    );
-    if (intErr || !intent) return json({ error: "intent_failed" }, 500);
+    ).then((r) => r);
 
     const hook = `${url}/functions/v1/getnet_webhook`;
-    const res = await createGetnetCheckout(auth.profile, auth.token, {
+    const input = {
       amount,
       title,
-      intentId: intent.id,
-      webhookUrl: await withHookToken(`${hook}?intent=${intent.id}`, intent.id), // SEC-30
+      intentId,
+      webhookUrl: await withHookToken(`${hook}?intent=${intentId}`, intentId), // SEC-30
       successUrl: `${hook}?view=success`,
       failedUrl: `${hook}?view=failed`,
       secrets: secretRow.secrets,
-    });
+    };
+    let res = await createGetnetCheckout(auth.profile, auth.token, input);
+    // 401 con un token de la caché: se descarta, se pide uno nuevo y se
+    // reintenta UNA vez (Getnet no procesó la orden).
+    if (!res.ok && res.diag.http_status === 401 && auth.cached) {
+      forgetGetnetToken(secretRow.secrets ?? {}, sandbox);
+      const fresh = await getnetAuth(admin, tenantId, secretRow, "getnet.create", fetch, { sandbox, cached: true });
+      if (fresh.ok) {
+        auth = fresh;
+        res = await createGetnetCheckout(fresh.profile, fresh.token, input);
+      }
+    }
+    const { data: intent, error: intErr } = await insP;
+    timer.mark("provider");
+    if (intErr || !intent) {
+      timer.log({ action, error: "intent_failed" });
+      return json({ error: "intent_failed" }, 500);
+    }
     if (!res.ok) {
       logGetnetError("getnet.create", res.diag, { tenant_id: tenantId, intent_id: intent.id });
       await admin
         .from("mp_payment_intents")
         .update({ status: "rejected" })
         .eq("id", intent.id);
+      timer.log({ action, error: "getnet_error" });
       return json({ error: "getnet_error", detail: describeDiag(res.diag), diag: res.diag }, 502);
     }
     const created = res.created;
@@ -356,6 +404,8 @@ Deno.serve(async (req: Request) => {
         api_profile: auth.profile.key,
       },
     });
+    timer.mark("save");
+    timer.log({ action });
 
     return json({ intent_id: intent.id, init_point: created.checkoutUrl });
   }
@@ -450,12 +500,24 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!row.preference_id) return stillPending();
-    const secretRow = await loadGetnetSlot(admin, tenantId, "web_checkout", { scopeStoreId: scope });
+    // PAY-12: credencial y ambiente en la misma ronda; token de la caché.
+    const [secretRow, sandbox] = await Promise.all([
+      loadGetnetSlot(admin, tenantId, "web_checkout", { scopeStoreId: scope }),
+      loadGetnetSandbox(admin, tenantId),
+    ]);
     if (!secretRow) return json({ error: "not_connected" }, 400);
 
-    const auth = await getnetAuth(admin, tenantId, secretRow, "getnet.status");
+    let auth = await getnetAuth(admin, tenantId, secretRow, "getnet.status", fetch, { sandbox, cached: true });
     if (!auth.ok) return json({ error: "getnet_no_token", detail: auth.detail }, 502);
-    const res = await fetchGetnetOrderFor(auth.profile, auth.token, String(row.preference_id));
+    let res = await fetchGetnetOrderFor(auth.profile, auth.token, String(row.preference_id));
+    // 401 con un token de la caché: se descarta y se reintenta UNA vez.
+    if (!res.ok && res.httpStatus === 401 && auth.cached) {
+      forgetGetnetToken(secretRow.secrets ?? {}, sandbox);
+      const fresh = await getnetAuth(admin, tenantId, secretRow, "getnet.status", fetch, { sandbox, cached: true });
+      if (!fresh.ok) return json({ error: "getnet_no_token", detail: fresh.detail }, 502);
+      auth = fresh;
+      res = await fetchGetnetOrderFor(auth.profile, auth.token, String(row.preference_id));
+    }
     if (!res.ok) {
       if (res.httpStatus === 404) return stillPending();
       console.error(JSON.stringify({

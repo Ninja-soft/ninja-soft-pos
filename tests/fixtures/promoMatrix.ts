@@ -6,7 +6,7 @@
 //     (promotion_preview → _promo_eval_core), con los mismos datos.
 // Si un lado cambia, el otro tiene que cambiar igual.
 
-import type { PromoCartLine, PromoContext, Promotion } from "@/lib/promotions/engine";
+import type { PromoCartLine, PromoContext, PromoCustomerFacts, Promotion } from "@/lib/promotions/engine";
 
 export interface PromoCase {
   name: string;
@@ -58,6 +58,10 @@ export function promo(p: Partial<Promotion> & { id: string }): Promotion {
     max_uses_total: null,
     max_uses_per_customer: null,
     ticket_label: null,
+    customer_group_ids: null,
+    customer_segments: null,
+    frequent_min_purchases: null,
+    frequent_days: null,
     ...p,
   };
 }
@@ -84,6 +88,11 @@ export function line(
 }
 
 const CTX: PromoContext = { weekday: 3, minutes: 13 * 60, date: "2026-11-04" };
+
+/** Hechos del cliente (PRD-04): por defecto, sin grupo, sin compras y sin cumpleaños. */
+export function facts(f: Partial<PromoCustomerFacts>): PromoCustomerFacts {
+  return { groupId: null, purchases: 0, birthMonth: null, recent: {}, ...f };
+}
 const TWO = [line("prodA", "catX", "brA", 1000, 1), line("prodB", "catY", "brB", 500, 1)];
 
 export const PROMO_CASES: PromoCase[] = [
@@ -618,6 +627,141 @@ export const PROMO_CASES: PromoCase[] = [
     ctx: CTX,
     expected: { discount: 200, applied: [{ id: "p1", discount: 200 }], firstLines: [200, 0], gifts: ["g1"] },
   },
+  // ── PRD-04 (ADR-286): segmentos de cliente ──
+  {
+    name: "segmento: sin segmentos y sin cliente aplica igual que antes",
+    promos: [promo({ id: "p1", customer_segments: [], customer_group_ids: [] })],
+    lines: TWO,
+    ctx: CTX,
+    expected: { discount: 150, applied: [{ id: "p1", discount: 150 }] },
+  },
+  {
+    name: "segmento: frecuente sin cliente no aplica",
+    promos: [promo({ id: "p1", customer_segments: ["frequent"] })],
+    lines: TWO,
+    ctx: { ...CTX, customer: facts({ recent: { "90": 5 } }) },
+    expected: { discount: 0, applied: [] },
+  },
+  {
+    name: "segmento: frecuente con 3 compras en 90 días aplica",
+    promos: [promo({ id: "p1", customer_segments: ["frequent"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ purchases: 3, recent: { "90": 3 } }) },
+    expected: { discount: 150, applied: [{ id: "p1", discount: 150 }] },
+  },
+  {
+    name: "segmento: frecuente con 2 compras en 90 días no aplica",
+    promos: [promo({ id: "p1", customer_segments: ["frequent"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ purchases: 9, recent: { "90": 2 } }) },
+    expected: { discount: 0, applied: [] },
+  },
+  {
+    name: "segmento: frecuente con ventana propia (5 en 30 días)",
+    promos: [promo({ id: "p1", customer_segments: ["frequent"], frequent_min_purchases: 5, frequent_days: 30 })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ purchases: 7, recent: { "90": 7, "30": 5 } }) },
+    expected: { discount: 150, applied: [{ id: "p1", discount: 150 }] },
+  },
+  {
+    name: "segmento: cliente nuevo (sin compras) aplica",
+    promos: [promo({ id: "p1", customer_segments: ["new"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({}) },
+    expected: { discount: 150, applied: [{ id: "p1", discount: 150 }] },
+  },
+  {
+    name: "segmento: cliente con compras no es nuevo",
+    promos: [promo({ id: "p1", customer_segments: ["new"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ purchases: 1 }) },
+    expected: { discount: 0, applied: [] },
+  },
+  {
+    name: "segmento: cumpleaños en el mes AR de la venta",
+    promos: [promo({ id: "p1", customer_segments: ["birthday"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ birthMonth: 11, purchases: 4 }) },
+    expected: { discount: 150, applied: [{ id: "p1", discount: 150 }] },
+  },
+  {
+    name: "segmento: cumpleaños de otro mes no aplica",
+    promos: [promo({ id: "p1", customer_segments: ["birthday"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ birthMonth: 12 }) },
+    expected: { discount: 0, applied: [] },
+  },
+  {
+    name: "segmento: registrado alcanza con elegir cliente",
+    promos: [promo({ id: "p1", customer_segments: ["registered"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ purchases: 40 }) },
+    expected: { discount: 150, applied: [{ id: "p1", discount: 150 }] },
+  },
+  {
+    name: "segmento: con cliente pero sin hechos (sin la feature) no aplica",
+    promos: [promo({ id: "p1", customer_segments: ["registered"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1" },
+    expected: { discount: 0, applied: [] },
+  },
+  {
+    name: "segmento: alcanza con uno (nuevo o cumpleaños)",
+    promos: [promo({ id: "p1", customer_segments: ["new", "birthday"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ purchases: 2, birthMonth: 11 }) },
+    expected: { discount: 150, applied: [{ id: "p1", discount: 150 }] },
+  },
+  {
+    name: "grupo: cliente VIP aplica y otro grupo no",
+    promos: [
+      promo({ id: "p1", action_value: 20, customer_group_ids: ["gVip"] }),
+      promo({ id: "p2", action_value: 30, customer_group_ids: ["gMay"] }),
+    ],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ groupId: "gVip" }) },
+    expected: { discount: 300, applied: [{ id: "p1", discount: 300 }] },
+  },
+  {
+    name: "grupo: cliente sin grupo no aplica",
+    promos: [promo({ id: "p1", customer_group_ids: ["gVip"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({}) },
+    expected: { discount: 0, applied: [] },
+  },
+  {
+    name: "grupo y segmento juntos: tienen que cumplirse los dos",
+    promos: [
+      promo({ id: "p1", action_value: 20, customer_group_ids: ["gVip"], customer_segments: ["birthday"] }),
+      promo({ id: "p2", action_value: 5 }),
+    ],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ groupId: "gVip", birthMonth: 3 }) },
+    expected: { discount: 75, applied: [{ id: "p2", discount: 75 }] },
+  },
+  {
+    name: "segmento: acumulable de VIP sobre la promo general",
+    promos: [
+      promo({ id: "p1", action_value: 10, stackable: true, priority: 2 }),
+      promo({ id: "p2", action_value: 10, stackable: true, priority: 1, customer_group_ids: ["gVip"] }),
+    ],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ groupId: "gVip" }) },
+    expected: {
+      discount: 285,
+      applied: [
+        { id: "p1", discount: 150 },
+        { id: "p2", discount: 135 },
+      ],
+    },
+  },
+  {
+    name: "segmento: regalo de cumpleaños",
+    promos: [promo({ id: "g1", action_type: "gift", action_value: 0, gift_product_id: "llavero", gift_qty: 1, customer_segments: ["birthday"] })],
+    lines: TWO,
+    ctx: { ...CTX, customerId: "c1", customer: facts({ birthMonth: 11 }) },
+    expected: { discount: 0, applied: [], gifts: ["g1"] },
+  },
 ];
 
 /** Argumentos de promotion_preview / _promo_eval_core para un caso. */
@@ -645,6 +789,14 @@ export function promoSqlArgs(c: PromoCase) {
       store_id: c.ctx.storeId ?? null,
       price_list_id: c.ctx.priceListId ?? null,
       customer_id: c.ctx.customerId ?? null,
+      customer: c.ctx.customer
+        ? {
+            group_id: c.ctx.customer.groupId,
+            purchases: c.ctx.customer.purchases,
+            birth_month: c.ctx.customer.birthMonth,
+            recent: c.ctx.customer.recent,
+          }
+        : null,
       usage: c.ctx.usage ?? {},
     },
   };

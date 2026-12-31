@@ -362,6 +362,8 @@ export function usePosSale(ctx: {
           variant: "info",
         });
       }
+      // PRD-04: la venta cambia los hechos del cliente (nuevo, frecuente).
+      void qc.invalidateQueries({ queryKey: ["promotions", "customer-facts"] });
       ctx.onSuccess({
         saleId: res.sale_id,
         change: change ?? 0,

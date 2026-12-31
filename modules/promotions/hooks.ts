@@ -31,6 +31,16 @@ export function usePromotionUsage(customerId: string | null, enabled: boolean) {
   });
 }
 
+/** Hechos del cliente (PRD-04); sólo con cliente y alguna promo con segmento. */
+export function usePromotionCustomerFacts(customerId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["promotions", "customer-facts", customerId],
+    queryFn: () => promotionsApi.customerFacts(customerId!),
+    enabled: enabled && Boolean(customerId),
+    staleTime: 30_000,
+  });
+}
+
 export function useSalePromotions(saleId: string | null) {
   return useQuery({
     queryKey: ["promotions", "sale", saleId],

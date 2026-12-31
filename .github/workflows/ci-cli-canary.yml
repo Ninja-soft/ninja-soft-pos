@@ -29,6 +29,12 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
+      # SEC-70 / ADR-279: los contenedores no salen a internet. Migraciones
+      # viejas (inmutables) programan crons con la URL de prod fija y pg_cron
+      # los dispara mientras `supabase start` aplica el resto (~1 min).
+      - name: Cortar el egress de los contenedores (SEC-70)
+        run: bash scripts/db/block-container-egress.sh
+
       - name: Start Supabase local (aplica migraciones)
         id: start
         run: supabase start
@@ -36,7 +42,7 @@ jobs:
       # OPS-58: las migraciones de cron tienen la URL de prod fija; en esta base
       # nueva los jobs le pegarían a las Edge de producción cada minuto.
       - name: Desprogramar crons que llaman a producción
-        run: node scripts/db/unschedule-prod-crons.mjs
+        run: node scripts/db/unschedule-prod-crons.mjs --assert-egress-blocked
 
       - name: RLS / aislamiento multi-tenant
         id: rls

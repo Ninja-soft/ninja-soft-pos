@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **CI · las bases efímeras ya no llegan a producción durante `supabase start` (SEC-70 · ADR-279).** Migraciones viejas (inmutables) programan crons con la URL de las Edge de prod fija y pg_cron los disparaba en el minuto que tarda en aplicarse el resto. Ahora cada job que levanta Supabase corta antes el egress de los contenedores (`scripts/db/block-container-egress.sh`, regla en `DOCKER-USER`) y lo verifica después (`unschedule-prod-crons.mjs --assert-egress-blocked`: ningún pedido de pg_net con respuesta HTTP y un canario a example.com que tiene que fallar). `tests/unit/ciDbEgress.test.ts` lo exige en todo workflow nuevo. Dev local y staging siguen con la ventana (deuda: baseline de migraciones).
+
 ### Fixed
 
 - **Ops · `pending-charges-sync` ya no registra `forbidden` por llamadas de bases de CI (OPS-68 · ADR-278).** Los 403 del 2026-12-31 no venían del cron de prod (una corrida y un 200 por minuto impar en `cron.job_run_details` / `net._http_response`) sino de `supabase start` en `restore-drill.yml` / `perf.yml`: mientras aplica las migraciones, el job de `20261014100000` con la URL de prod literal dispara antes de que OPS-61 lo deje sin destino (`pg_net/0.20.4` desde runners de GitHub, varios PR de dependabot a la vez → tres en el mismo segundo). `withJobLog` ya no cuenta un 403 `forbidden` (secreto que no es el de esta base) como corrida: sin fila en `ops_job_runs` ni incidente, una línea `job_auth_rejected` en el log. `cronAuth` responde 503 `cron_secret_not_configured` si esta base no tiene token cargado, para que una falla propia siga contando. Redeploy de `pending_charges_sync`; sin migración. Tests `tests/unit/jobLog.test.ts` y `tests/unit/cronAuth.test.ts`.

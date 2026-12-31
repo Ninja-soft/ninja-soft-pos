@@ -5,9 +5,11 @@
 // is_internal()), y rls_internal_scope_leaks() también marca las RESTRICTIVE.
 //
 // - El cajero asignado a una sucursal sigue viendo sólo esa sucursal.
-// - El staff interno desde el panel del negocio (sin x-ninja-scope) no ve
-//   ventas ni turnos de otro negocio; desde /internal (con el header) sí, de
-//   todas las sucursales (el recorte por sucursal no lo bloquea).
+// - El staff interno no ve ventas ni turnos de otro negocio, con o sin el
+//   header x-ninja-scope (las PERMISSIVE de sales / cash_shifts no abren otros
+//   negocios y una RESTRICTIVE sólo recorta).
+// - El staff interno sigue viendo las ventas de su propio negocio activo, con
+//   y sin el header (user_allowed_store_ids() le da todas sus sucursales).
 //
 // Corre contra un Supabase LOCAL con las migraciones aplicadas (mismas
 // variables que tests/integration/rls.test.ts). Sin ellas la suite se salta.
@@ -34,6 +36,7 @@ type Ctx = {
   saleA: string;
   saleB: string;
   shiftB: string;
+  staffSale: string;
   ownerId: string;
   cashierId: string;
   cashierEmail: string;
@@ -218,6 +221,29 @@ describe.skipIf(!enabled)(
       );
       ctx.shiftB = (shift as unknown as { id: string }).id;
 
+      const staffStore = await must(
+        ctx.admin
+          .from("stores")
+          .insert({ tenant_id: ctx.staffTenant, name: "Propia" })
+          .select("id")
+          .single(),
+      );
+      const staffSale = await must(
+        ctx.admin
+          .from("sales")
+          .insert({
+            tenant_id: ctx.staffTenant,
+            store_id: (staffStore as unknown as { id: string }).id,
+            number: 1,
+            subtotal: 50,
+            total: 50,
+            status: "completed",
+          })
+          .select("id")
+          .single(),
+      );
+      ctx.staffSale = (staffSale as unknown as { id: string }).id;
+
       ctx.cashierEmail = `caj-${STAMP}@test.local`;
       ctx.cashierId = await makeUser(
         ctx.cashierEmail,
@@ -287,13 +313,20 @@ describe.skipIf(!enabled)(
       expect(await ids(panel, "cash_shifts", [ctx.shiftB])).toEqual([]);
     });
 
-    it("staff interno desde /internal ve todas las sucursales del cliente", async () => {
+    it("staff interno con el header tampoco ve ventas ni turnos de otro negocio", async () => {
       const internal = await signIn(ctx.staffEmail, INTERNAL);
-      expect(await ids(internal, "sales", [ctx.saleA, ctx.saleB])).toEqual(
-        [ctx.saleA, ctx.saleB].sort(),
-      );
-      expect(await ids(internal, "cash_shifts", [ctx.shiftB])).toEqual([
-        ctx.shiftB,
+      expect(await ids(internal, "sales", [ctx.saleA, ctx.saleB])).toEqual([]);
+      expect(await ids(internal, "cash_shifts", [ctx.shiftB])).toEqual([]);
+    });
+
+    it("staff interno sigue viendo las ventas de su propio negocio", async () => {
+      const panel = await signIn(ctx.staffEmail);
+      expect(await ids(panel, "sales", [ctx.staffSale])).toEqual([
+        ctx.staffSale,
+      ]);
+      const internal = await signIn(ctx.staffEmail, INTERNAL);
+      expect(await ids(internal, "sales", [ctx.staffSale])).toEqual([
+        ctx.staffSale,
       ]);
     });
 

@@ -9885,7 +9885,7 @@ SEC-53 (ADR-260) guardó el token del link público de presupuestos sólo como h
 
 ### Contexto
 
-Las policies RESTRICTIVE de lectura por sucursal `sales_branch_scope`, `cash_shifts_branch_scope`, `cash_movements_branch_scope` y `czc_branch_scope` (`cash_z_closures`), de `20261013110000_personal_por_sucursal.sql`, abren el filtro con `is_internal()`. ADR-052 las dejó así a propósito ("las RESTRICTIVE no cambian") y `rls_internal_scope_leaks()` filtraba `permissive = 'PERMISSIVE'`, así que el guard de CI nunca las podía marcar. En producción (`pg_policies`, sólo lectura) son las únicas cuatro policies de tablas de negocio con `is_internal()`; todas las demás `*_branch_scope` (payments, stock_transfers, warehouse_moves, dispatches, remitos, stock_adjustments, ...) ya usan `(select internal_scope())`. No hay fuga entre negocios (una RESTRICTIVE sólo recorta lo que abrió una PERMISSIVE, y las PERMISSIVE de esas tablas ya exigen `internal_scope()`), pero el staff interno se salteaba el recorte por sucursal sin el header del panel interno, en contra de la regla 1 de CLAUDE.md.
+Las policies RESTRICTIVE de lectura por sucursal `sales_branch_scope`, `cash_shifts_branch_scope`, `cash_movements_branch_scope` y `czc_branch_scope` (`cash_z_closures`), de `20261013110000_personal_por_sucursal.sql`, abren el filtro con `is_internal()`. ADR-052 las dejó así a propósito ("las RESTRICTIVE no cambian") y `rls_internal_scope_leaks()` filtraba `permissive = 'PERMISSIVE'`, así que el guard de CI nunca las podía marcar. En producción (`pg_policies`, sólo lectura) son las únicas cuatro policies de tablas de negocio con `is_internal()`; todas las demás `*_branch_scope` (payments, stock_transfers, warehouse_moves, dispatches, remitos, stock_adjustments, ...) ya usan `(select internal_scope())`. No hay fuga entre negocios: una RESTRICTIVE sólo recorta lo que abrió una PERMISSIVE, y las PERMISSIVE de esas tablas (`*_tenant_isolation`) sólo abren el negocio activo, sin camino interno. El `is_internal()` dejaba al staff saltear el recorte por sucursal dentro de su negocio activo sin el header del panel interno, en contra de la regla 1 de CLAUDE.md. Hoy el efecto práctico es nulo (`user_allowed_store_ids()` ya le devuelve todas las sucursales del negocio activo), pero era el único lugar de policies de negocio donde la regla no se cumplía y el guard no lo veía.
 
 ### Decisión
 
@@ -9897,7 +9897,7 @@ Las policies RESTRICTIVE de lectura por sucursal `sales_branch_scope`, `cash_shi
 
 - `user_allowed_store_ids()` (SECURITY DEFINER) sigue devolviendo todas las sucursales del negocio **activo** para `is_internal()`: el staff interno con negocio propio sigue viendo todas sus sucursales desde su panel. No abre otros negocios; si se quiere el mismo criterio, es un cambio de función aparte.
 - Las RPC `fis014` / `fis070` (devoluciones) tienen `is_internal()` en su lógica de sucursal dentro de la función, no en una policy: fuera de alcance.
-- Desde `/internal` (con header) el staff sigue leyendo todas las sucursales de cualquier negocio (`tests/integration/rls-sec69-branch-scope.test.ts`).
+- Sin cambio de comportamiento visible: el staff interno sigue viendo las ventas de su negocio activo con y sin header, y no ve las de otro negocio en ningún caso (`tests/integration/rls-sec69-branch-scope.test.ts`).
 
 ### Rollback
 

@@ -9911,3 +9911,29 @@ OPS-44 (H1, [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-c
 ### Rollback
 
 `drop index if exists public.catalog_items_titulo_lower_prefix_idx;` y re-aplicar `catalog_search` de `20261115200000_catalogo_sin_ean.sql` (sección 5) con `create or replace`.
+
+---
+
+## ADR-273: Las policies RESTRICTIVE por sucursal usan `internal_scope()` y el guard las vigila (SEC-69)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209110000_sec69_branch_scope_internal_scope.sql` · **Edge:** ninguna · **Base:** ADR-049 (alcance por sucursal), ADR-052 (`internal_scope()`), ADR-152 (guard ampliado)
+
+### Contexto
+
+Las policies RESTRICTIVE de lectura por sucursal `sales_branch_scope`, `cash_shifts_branch_scope`, `cash_movements_branch_scope` y `czc_branch_scope` (`cash_z_closures`), de `20261013110000_personal_por_sucursal.sql`, abren el filtro con `is_internal()`. ADR-052 las dejó así a propósito ("las RESTRICTIVE no cambian") y `rls_internal_scope_leaks()` filtraba `permissive = 'PERMISSIVE'`, así que el guard de CI nunca las podía marcar. En producción (`pg_policies`, sólo lectura) son las únicas cuatro policies de tablas de negocio con `is_internal()`; todas las demás `*_branch_scope` (payments, stock_transfers, warehouse_moves, dispatches, remitos, stock_adjustments, ...) ya usan `(select internal_scope())`. No hay fuga entre negocios: una RESTRICTIVE sólo recorta lo que abrió una PERMISSIVE, y las PERMISSIVE de esas tablas (`*_tenant_isolation`) sólo abren el negocio activo, sin camino interno. El `is_internal()` dejaba al staff saltear el recorte por sucursal dentro de su negocio activo sin el header del panel interno, en contra de la regla 1 de CLAUDE.md. Hoy el efecto práctico es nulo (`user_allowed_store_ids()` ya le devuelve todas las sucursales del negocio activo), pero era el único lugar de policies de negocio donde la regla no se cumplía y el guard no lo veía.
+
+### Decisión
+
+1. Se recrean las cuatro policies con `(select public.internal_scope())` en lugar de `is_internal()`. El resto de la expresión es idéntico a la definición vigente (la de ADR-049 envuelta en initplan por ADR-090); `tests/unit/sec69Migration.test.ts` lo compara.
+2. `rls_internal_scope_leaks()` deja de filtrar por `permissive`: marca `is_internal()` en **cualquier** policy (PERMISSIVE o RESTRICTIVE) de una tabla de negocio, con el mismo criterio de tabla de negocio que ADR-152 (expresión con `tenant_id`, tabla con columna `tenant_id` / `user_id`, o `users`). Sin allowlist: las policies con `is_internal()` que quedan son de tablas de plataforma (catálogo maestro, `features`, `plan_addons`, `platform_settings`, `system_*`), sin esas columnas.
+3. `rls_multiple_permissive_policies()` no cambia: las RESTRICTIVE no cuentan.
+
+### Riesgos
+
+- `user_allowed_store_ids()` (SECURITY DEFINER) sigue devolviendo todas las sucursales del negocio **activo** para `is_internal()`: el staff interno con negocio propio sigue viendo todas sus sucursales desde su panel. No abre otros negocios; si se quiere el mismo criterio, es un cambio de función aparte.
+- Las RPC `fis014` / `fis070` (devoluciones) tienen `is_internal()` en su lógica de sucursal dentro de la función, no en una policy: fuera de alcance.
+- Sin cambio de comportamiento visible: el staff interno sigue viendo las ventas de su negocio activo con y sin header, y no ve las de otro negocio en ningún caso (`tests/integration/rls-sec69-branch-scope.test.ts`).
+
+### Rollback
+
+Re-aplicar las cuatro policies de `20261013110000_personal_por_sucursal.sql` (sección C) y `rls_internal_scope_leaks()` de `20261220100000_aislamiento_cuentas.sql`; después correr `perf_initplan_wrap` como en `20261108500000` si se quiere el initplan.

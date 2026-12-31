@@ -10143,3 +10143,36 @@ Relevamiento: la última definición de cada función en `supabase/migrations/` 
 ### Verificación
 
 `tests/unit/sec70bMpAmountUrl.test.ts` (compara contra la definición de `billing_robusto`: igual salvo la URL y las guardas), `tests/unit/cronMigrationsLint.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`. Deploy: aplicar la migración en prod con el OK de deploy; después, en lectura, `select prosrc !~ 'supabase\.co' from pg_proc where proname = 'platform_request_mp_amount_sync'`.
+
+## ADR-281: Se borran 25 índices redundantes y el cierre del sync marca faltantes por `id = any(array)` (OPS-67)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migraciones:** `20270209160000_ops67_indices_redundantes.sql`, `20270209170000_ops67_catalog_close_any.sql` · **Edge:** no · **Base:** OPS-44 (§3.6 y §3.7), ADR-118 (cierre por lotes), ADR-201 (OPS-57), SEC-19
+
+### Contexto
+
+OPS-44 contó 17 índices redundantes en prod y dejó pendiente un EXPLAIN propio del sync del catálogo Tiendita. Es lo que más tiempo de base consume en prod: `catalog_sync_upsert_catalog` suma 2.174 s y `catalog_sync_close_store_batch` tiene una media de 984 ms.
+
+### Decisión
+
+1. **Índices.** Se recalcularon con una consulta de sólo lectura sobre `pg_index` en prod. Entra un btree que cumple todo esto:
+   - no es único ni PK y no respalda un constraint;
+   - no tiene expresiones ni INCLUDE;
+   - otro índice válido de la misma tabla empieza con sus columnas, con la misma opclass, collation y orden, y con el mismo predicado.
+
+   Son 25, todos de 16 kB o menos y todos creados por migraciones. Se borran por nombre con `drop index if exists` y `lock_timeout = 5s`. Las FKs quedan cubiertas por el índice que los reemplaza, así que SEC-19 y `perf_fk_without_index` siguen en 0.
+2. **Cierre del sync.** El UPDATE de faltantes de `catalog_sync_close_store_batch` deja el join con `_close_page` y pasa a `o.id = any (array(select c.id from _close_page c where c.stale))`. `_close_page` es temporal y no tiene estadísticas: el planner suponía vieja la mitad de la página, y con lotes de 20.000 elegía un hash join con seq scan de todo `catalog_offers`. Con el cambio el plan es un index scan del PK por id viejo. Mismo contrato, firma y grants.
+3. **Medición.** `explain-hot.mjs` suma los casos `sync_*`: corren como `postgres`, en rollback, sobre `seed-perf.sql`. `auto_explain` da los planes de cada sentencia plpgsql. `seed-demo.mjs` expone `runSqlFull` para leer los NOTICE.
+
+### Resultado (CI, 400k ofertas)
+
+Un lote de cierre de 20.000 ofertas con ~2,5 % viejas baja de 145,6 a 32,7 ms. Antes, el UPDATE solo tardaba 118 ms con seq scan y hash a disco; ahora tarda 8,7 ms. El upsert de 50 productos tarda 8 a 13 ms y va todo por índices únicos: el costo de prod (150 ms de media) es I/O y WAL, no el plan. Detalle y tarjetas en §9 de [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md).
+
+### Riesgos
+
+- Con lotes de 5.000 (el default de la Edge desde OPS-57), la previa ya elegía nested loop, así que en prod el arreglo es preventivo. La media de prod del cierre sigue dependiendo de las lecturas del heap, que queda como tarjeta.
+- Un índice borrado podría ser el preferido del planner para alguna consulta de una tabla chica. El reemplazo tiene las mismas columnas iniciales, así que el costo es a lo sumo un índice algo más ancho.
+
+### Rollback
+
+Recrear los índices con su definición original (está en la migración que los creó; lista en `tests/unit/ops67IndicesRedundantes.test.ts`). Para el cierre, recrear `catalog_sync_close_store_batch` desde `20261115200000_catalogo_sin_ean.sql`.
+

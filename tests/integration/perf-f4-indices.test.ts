@@ -60,7 +60,8 @@ const CRITICAL_INDEXES = [
   "audit_logs_tenant_created_idx",
   "fiscal_documents_sale_idx",
   "table_order_items_order_idx",
-  "tenant_users_tenant_idx",
+  // OPS-67: tenant_users_tenant_idx era redundante con el unique (tenant_id, user_id).
+  "tenant_users_tenant_id_user_id_key",
   "tenant_users_user_idx",
 ];
 

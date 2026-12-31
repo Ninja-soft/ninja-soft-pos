@@ -150,6 +150,18 @@ export function runSeed(env = process.env, opts = {}) {
  * @param {string} [label]
  */
 export function runSql(sql, env = process.env, label = "seed-demo") {
+  return runSqlFull(sql, env, label).stdout;
+}
+
+/**
+ * Igual que runSql pero devuelve también el stderr (los NOTICE de psql).
+ * OPS-67 lo usa para los planes anidados de auto_explain.
+ * @param {string} sql
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [label]
+ * @returns {{ stdout: string, stderr: string }}
+ */
+export function runSqlFull(sql, env = process.env, label = "seed-demo") {
   const target = resolveTarget(env);
   const r =
     target.kind === "url" && hasPsql()
@@ -182,7 +194,7 @@ export function runSql(sql, env = process.env, label = "seed-demo") {
       `${label}: psql terminó con código ${r.status}\n${r.stderr ?? ""}`,
     );
   }
-  return r.stdout ?? "";
+  return { stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
 function isMain() {

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.13] - 2026-12-30
+
 ### Added
 
 - **Perf · prueba de carga "3 sucursales a la vez" (OPS-43, criterio de cierre de F4).** `scripts/load-3-sucursales.mjs` (Node puro + `@supabase/supabase-js`, sin dependencias nuevas) aplica `supabase/seed-load.sql` (1 negocio, 3 sucursales × 2 cajas, 6 cajeros con sucursal de base, 30 productos con stock por sucursal) y corre 6 cajeros concurrentes: `product_search`, `create_sale` de 3 ítems con el payload del POS, ventas del turno y un `void_sale` cada 20 ventas; al final cierra los 6 turnos a la vez. Mide p50/p95/p99 por operación y errores por clase (40P01, 40001, 23505, timeouts) y verifica integridad: stock por sucursal y total = inicial − vendido + anulado, `product_stock_mismatches` vacío, sin ajustes de conciliación, numeración de ventas y de cierres Z sin huecos ni duplicados, ventas del cliente = ventas en la base y efectivo esperado al cierre. Sale con 1 sólo por integridad (la latencia se informa). Guardarraíl: aborta si la API o la base no son locales. Workflow `.github/workflows/perf.yml` (`workflow_dispatch` 300 s y `pull_request` sobre los archivos de la prueba, 60 s), resumen en el job y JSON como artefacto. Primera corrida en CI (60 s, 4.850 ventas): `create_sale` p50 61 ms / p95 85 ms / p99 97 ms, 0 errores ni deadlocks, integridad OK; detalle en `docs/perf/carga-3-sucursales-2026-12-30.md` (el hardware de CI no representa a producción; el criterio de F4 queda `[~]`). Tests: `tests/unit/load3Sucursales.test.ts`.

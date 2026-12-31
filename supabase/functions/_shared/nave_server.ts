@@ -25,6 +25,7 @@ import {
   type PointTerminal,
 } from "./nave.ts";
 import { loadProviderSecret } from "./paymentSecrets.ts";
+import { canReceiveApproval } from "./intentTransitions.ts";
 
 // deno-lint-ignore no-explicit-any
 export type Admin = SupabaseClient<any, "public", any>;
@@ -258,7 +259,10 @@ export async function syncIntent(
   const base = naveApiBase(conn.env, channel);
 
   // Ya resuelto localmente: devolver (Point: tipo de tarjeta desde el pago).
-  if (row.status !== "pending") {
+  // PAY-26: un intent vencido por el barrido se re-consulta igual; sólo una
+  // aprobación tardía lo cambia (applyPaymentEvaluation acredita sobre
+  // cualquier estado no approved y el resto exige pending).
+  if (!canReceiveApproval(row.status)) {
     let card: "debit" | "credit" | null = null;
     if (row.status === "approved" && channel === "point" && isSafeNaveId(row.mp_payment_id)) {
       const r = await fetchJson(conn.client, "GET", `${base}/integrations/payments/${row.mp_payment_id}`)
@@ -275,17 +279,16 @@ export async function syncIntent(
     const res = await verifyAndApply(
       admin, conn, row, `${base}/integrations/payments/${row.mp_payment_id}`, source,
     );
-    if ("local" in res && res.local !== "pending") {
+    if ("local" in res && res.local !== row.status) {
       return { status: res.local, mp_payment_id: res.ev.paymentId, card_type: res.ev.cardType, reason: res.ev.reasonCode };
     }
   }
 
   // 2) Consultar la payment_request.
-  if (!isSafeNaveId(row.preference_id)) {
-    return { status: "pending", mp_payment_id: null, card_type: null };
-  }
+  const unchanged: SyncResult = { status: row.status, mp_payment_id: row.status === "pending" ? null : row.mp_payment_id, card_type: null };
+  if (!isSafeNaveId(row.preference_id)) return unchanged;
   const pr = await fetchJson(conn.client, "GET", `${base}/integrations/payment_requests/${row.preference_id}`);
-  if (pr.status === 404) return { status: "pending", mp_payment_id: null, card_type: null };
+  if (pr.status === 404) return unchanged;
   if (!pr.ok) {
     return { error: "nave_error", detail: JSON.stringify(pr.body ?? {}).slice(0, 300) };
   }
@@ -306,7 +309,7 @@ export async function syncIntent(
   const outcome = paymentRequestOutcome(pr.body, channel);
   const reason =
     ((pr.body as { disabled_reason?: unknown } | null)?.disabled_reason as string | undefined) ?? null;
-  if (outcome === "cancelled" || outcome === "rejected") {
+  if ((outcome === "cancelled" || outcome === "rejected") && row.status === "pending") {
     const { data } = await admin
       .from("mp_payment_intents")
       .update({ status: outcome })
@@ -323,7 +326,7 @@ export async function syncIntent(
     }
     return { status: outcome, mp_payment_id: null, card_type: null, reason };
   }
-  return { status: "pending", mp_payment_id: null, card_type: null };
+  return unchanged;
 }
 
 // Usuario autenticado + tenant + membresía activa (patrón de las Edge de cobro).

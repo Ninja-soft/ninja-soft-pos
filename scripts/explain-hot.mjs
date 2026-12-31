@@ -175,6 +175,21 @@ const PAYMENTS_LIST = `select p.id, p.method, p.amount, p.created_at, row_to_jso
  order by p.created_at, p.id
  limit 1000 offset 0`;
 
+// OPS-63 (ADR-277): payments_branch_scope previa (20261105100000), con el
+// exists sobre sales. Se recrea como postgres dentro de la transacción del
+// caso (el rollback la descarta) para medir antes y después en la misma base.
+export const PAYMENTS_POLICY_PREV = `drop policy payments_branch_scope on public.payments;
+create policy payments_branch_scope on public.payments
+  as restrictive for select
+  using (
+    (select internal_scope())
+    or exists (
+      select 1 from sales s
+       where s.id = payments.sale_id
+         and s.store_id = any ((select user_allowed_store_ids())::uuid[])
+    )
+  );`;
+
 // Ventas del día (modules/sales/api.ts listPaged): página 1 + count exact.
 const SALES_TODAY = `select s.*, count(*) over () as total_count
   from sales s
@@ -225,7 +240,9 @@ export function topProductsInner({ since = "now() - interval '60 days'", initPla
  * "definer": como postgres (dueño de las funciones SECURITY DEFINER, sin RLS),
  * para la consulta interna de catalog_search y de product_search_ids tal como
  * corre dentro de la RPC.
- * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string }[]}
+ * "setup": SQL opcional que corre como postgres antes de cambiar de rol, dentro
+ * de la misma transacción (se descarta con el rollback).
+ * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string, setup?: string }[]}
  */
 export const CASES = [
   ...["", "c", "co", "coca"].flatMap((q) => {
@@ -243,6 +260,8 @@ export const CASES = [
   }),
   { id: "payments_list_cashier", title: "Pagos con tarjeta 30 días · cajero (1 sucursal)", as: "cashier", sql: PAYMENTS_LIST },
   { id: "payments_list_owner", title: "Pagos con tarjeta 30 días · dueño (3 sucursales)", as: "owner", sql: PAYMENTS_LIST },
+  { id: "payments_list_cashier_prev_policy", title: "Pagos con tarjeta 30 días · cajero · policy previa a OPS-63", as: "cashier", sql: PAYMENTS_LIST, setup: PAYMENTS_POLICY_PREV },
+  { id: "payments_list_owner_prev_policy", title: "Pagos con tarjeta 30 días · dueño · policy previa a OPS-63", as: "owner", sql: PAYMENTS_LIST, setup: PAYMENTS_POLICY_PREV },
   { id: "sales_today_cashier", title: "Ventas del día · cajero", as: "cashier", sql: SALES_TODAY },
   { id: "sales_today_owner", title: "Ventas del día · dueño", as: "owner", sql: SALES_TODAY },
   { id: "z_sales", title: "Z · totales de ventas del turno", as: "cashier", sql: Z_SALES },
@@ -267,8 +286,9 @@ export function explainSql(c) {
       : `set local role authenticated;
 select set_config('request.jwt.claims', ${lit(claimsFor(user))}, true) \\g /dev/null
 `;
+  const setup = c.setup ? `${c.setup}\n` : "";
   return `begin;
-${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
+${setup}${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
 ${c.sql};
 rollback;
 `;

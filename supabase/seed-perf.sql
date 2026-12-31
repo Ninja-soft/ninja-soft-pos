@@ -153,8 +153,10 @@ begin
     from generate_series(1, 100000) n
    cross join lateral (select ((n - 1) % 600) / 6 as d, ((n - 1) % 600) % 6 + 1 as r) x;
 
-  insert into public.payments (tenant_id, sale_id, method, amount, created_at)
-  select t, s.id, m.method, round(s.total / 3, 2), s.created_at
+  -- OPS-63: los triggers están apagados; store_id va explícito (lo que pone
+  -- payments_store_id_sync desde la venta).
+  insert into public.payments (tenant_id, sale_id, store_id, method, amount, created_at)
+  select t, s.id, s.store_id, m.method, round(s.total / 3, 2), s.created_at
     from public.sales s
    cross join lateral (values
      ('cash'),

@@ -10778,3 +10778,35 @@ PRD-06 dejó el libro de puntos y la acumulación por venta; el canje, el canje 
 ### Rollback
 
 `drop function loyalty_redeem(uuid, integer, uuid)`; las columnas nuevas pueden quedar. Los saldos a favor ya acreditados quedan como movimientos normales.
+
+---
+
+## ADR-299: Seña de venta apoyada en las reservas de stock, retenida hasta que el dueño decide (PRD-12 · H30)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar; plan a confirmar por Lucas) · **Migración:** `20270212150000_prd12_sena.sql` · **Edge:** no · **Base:** ADR-091 (reservas de stock), ADR-088 (seña de turnos), ADR-267 (OPS-27b, permiso antes del lookup), ADR-052 (internal_scope)
+
+### Contexto
+
+H30 deja abiertas las señas de venta: "reservar stock sin descontar hasta cobrar el saldo". Ya existen las reservas de stock (`stock_reservations`, ADR-091: comprometen lo disponible mientras están reservadas o preparadas y sin vencer, sin mover stock) y la seña de turnos (`appointment_deposits` + pago `sena`, ADR-088). Aplicar la seña en `create_sale` es PRD-13 y la UI del POS, PRD-14.
+
+### Decisión
+
+1. **La seña de venta se apoya en `stock_reservations`**: no hay un segundo mecanismo de reserva. El stock se compromete una sola vez, en `stock_reservation_items`; una reserva puede tener varias señas sin volver a reservar. Vencer o cancelar la reserva libera el stock como siempre (no se recrea `stock_reservation_cancel` ni `stock_reservations_expire_due`).
+2. **Tabla `reservation_deposits`**, espejo de `appointment_deposits`: monto, medio (`cash`, `transfer`, `debit`, `credit`, `qr`), turno y sucursal donde entró, estado `held` / `applied` / `refunded` / `forfeited` con sus montos (CHECK: aplicado + devuelto + perdido ≤ monto), `client_request_id` único parcial por negocio. RLS de lectura por negocio (`current_tenant_id()` o `internal_scope()`) + RESTRICTIVE por sucursal (la de la caja o la de la reserva); escritura sólo por RPC (el Data API sólo tiene SELECT). Sin `deleted_at`: es un registro de plata que nunca se borra (igual que las señas de turnos).
+3. **`reservation_deposit_create(reserva, monto, medio, clave, referencia, turno, vence)`**: `sales.create` (el cajero cobra en SU turno, H114; el Vendedor y Solo lectura no), validado antes de leer filas. Bloquea la reserva (`FOR UPDATE`), pasa a vencidas las que corresponda y exige reserva reservada o preparada. La suma de señas vivas no supera el valor de la reserva (`deposit_exceeds_total`). Movimiento de caja `income` (efectivo) o `deposit_in` (otros medios), mismo criterio que ADR-088. **Extiende `expires_at`**: a la fecha pedida o, sin fecha, a 7 días; nunca la acorta y nunca pasa de 30 días (el tope de las reservas). Audita `reservation_deposit_created`.
+4. **Idempotencia por clave del cliente**: `pg_advisory_xact_lock` por (negocio, clave) y después la búsqueda por `client_request_id`. Un reintento, también en paralelo, devuelve la misma seña (`replayed: true`); la misma clave con otra reserva, monto o medio → `idempotency_key_mismatch`. El índice único es la red de seguridad.
+5. **`stock_reservation_create_with_deposit`**: reserva + seña en una transacción, para que el POS (PRD-14) no deje una reserva sin seña ni una seña sin reserva. Llama a `stock_reservation_create` tal como está (serializa por sucursal y valida disponible = stock − reservado vigente): dos reservas por la última unidad → una sola pasa y la otra no deja plata en la caja. El código de retiro se muestra una vez: el reintento con la misma clave devuelve la reserva sin el código.
+6. **Devolver (`reservation_deposit_refund`)**: dueño o encargado, motivo obligatorio, sale de SU turno abierto por el mismo medio (`expense` / `deposit_out`). Vale con la reserva vigente, cancelada o vencida. **Perder (`reservation_deposit_forfeit`)**: dueño o encargado, motivo obligatorio y sólo con la reserva cancelada o vencida; no hay movimiento de caja (la plata ya entró al cobrarla). Las dos auditan con el motivo. **Si la reserva vence, la seña queda `held`: nunca se pierde sola** (decisión por defecto de la card).
+7. **Feature `senas_venta`** (OPTIONAL, grupo `catalogo`): `true` en `pro`, `business` y `enterprise`, `false` en `start`; los planes a medida heredan `reservas_stock` (de la que depende). **A confirmar por Lucas.** Análisis comercial: igual que `agenda_senas` y que `reservas_stock`, es de comercios con mercadería de ticket alto que aparta para el cliente. Gating real: `tenant_has_feature_for(tenant, 'senas_venta')` (y `reservas_stock`) en `reservation_deposit_create` y en el wrapper. Devolver o perder una seña ya cobrada **no** se gatea (si el plan baja, la plata del cliente se respeta). Copy en `featureInfo.ts` (`requires: reservas_stock`); la comparación de planes la deriva de la matriz.
+8. **Sin tocar `create_sale`** (PRD-13 aplicará la seña y la marcará `applied`; `applied_amount` y `sale_id` quedan listos) ni los triggers de `sale_items` / vales de saldo a favor (otra rama de gift cards).
+
+### Riesgos
+
+- Hasta PRD-13, la seña no se descuenta sola al cobrar el saldo: el cajero tiene que cobrar el total menos la seña a mano o devolverla. Por eso la UI (PRD-14) sale recién con PRD-13.
+- `stock_reservation_cancel` no conoce las señas: un cajero puede cancelar una reserva señada; la seña queda `held` y la ve el dueño para devolverla o darla por perdida.
+- La devolución sale de la caja de quien devuelve, aunque la seña haya entrado en otra (mismo criterio que la seña de turnos).
+- Default de extensión de 7 días: decidido por agente, a revisar con el uso (PRD-14 deja elegir el vencimiento).
+
+### Rollback
+
+`drop function stock_reservation_create_with_deposit(...)`, `reservation_deposit_create(...)`, `reservation_deposit_refund(...)`, `reservation_deposit_forfeit(...)` y los helpers; la tabla puede quedar (sólo lectura). Las señas ya cobradas quedan en la caja como ingresos; las `held` se devuelven por un movimiento manual de caja.

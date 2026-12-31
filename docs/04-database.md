@@ -963,6 +963,16 @@ Migración `20270212140000_prd07_canje_puntos`. No recrea `create_sale` ni toca 
 - [x] RPC `loyalty_redeem(cliente, puntos, clave)`: `sales.create` + `customers.view`, feature `fidelizacion`, bloqueo FOR UPDATE de la fila del cliente, saldo disponible ≥ puntos, `redeem` en el libro + `store_credit_movements` por puntos × `point_value`, `audit_logs` (`loyalty_points_redeemed`). Misma clave = mismo resultado (`replayed`).
 - [x] `customer_points_balance` suma `available` (saldo − vencido sin escribir), `tier_points` y `program.min_redeem_points`. `customer_360_timeline` suma el tipo `points`.
 
+## 8.25 Extensión H30: seña de venta sobre reservas de stock (PRD-12, ADR-299)
+
+Migración `20270212150000_prd12_sena`. No recrea `create_sale` ni `stock_reservation_create` / `stock_reservation_cancel`.
+
+- [x] `reservation_deposits` (espejo de `appointment_deposits`): reserva, cliente, sucursal y turno donde entró, medio, monto, `applied_amount` / `refunded_amount` / `forfeited_amount` (CHECK suma ≤ monto), estado `held` / `applied` / `refunded` / `forfeited`, `client_request_id` (único parcial por negocio), motivo y autor de devolución o pérdida. RLS por negocio + RESTRICTIVE por sucursal (la de la caja o la de la reserva); el negocio sólo lee. Índice en cada FK. Sin baja lógica: es un registro de plata (como las señas de turnos).
+- [x] RPC `reservation_deposit_create(reserva, monto, medio, clave, referencia, turno, vence)`: `sales.create`, features `senas_venta` + `reservas_stock`, bloqueo de la reserva, señas ≤ valor de la reserva, movimiento de caja (`income` efectivo / `deposit_in` otros), extiende `expires_at` (default 7 días, tope 30, nunca acorta), `audit_logs`. Misma clave = misma seña (`replayed`).
+- [x] `stock_reservation_create_with_deposit(...)`: reserva + seña en una transacción (el stock se compromete una vez, en `stock_reservation_items`).
+- [x] `reservation_deposit_refund(seña, motivo, turno)` (dueño o encargado, sale de su caja) y `reservation_deposit_forfeit(seña, motivo)` (dueño o encargado, sólo con la reserva cancelada o vencida; sin movimiento de caja). Vencer o cancelar la reserva libera el stock y deja la seña `held`.
+- [ ] Aplicar la seña al cobrar el saldo en `create_sale` (PRD-13) y la UI del POS (PRD-14).
+
 ## 9. Migraciones iniciales sugeridas
 
 Orden recomendado de migraciones para el Hito 0:

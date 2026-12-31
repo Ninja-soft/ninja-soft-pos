@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PRD-12 (ADR-299): señas de venta sobre reservas de stock; el negocio sólo lee (escriben las RPC).
+  reservation_deposits: {
+    migration: "20270212150000_prd12_sena.sql",
+    sql: "revoke all on reservation_deposits from anon, authenticated;\ngrant select on reservation_deposits to authenticated;",
+  },
   // PRD-06 (ADR-294): programa y libro de puntos; el negocio sólo lee (escriben triggers y RPC).
   loyalty_programs: {
     migration: "20270212100000_prd06_puntos.sql",

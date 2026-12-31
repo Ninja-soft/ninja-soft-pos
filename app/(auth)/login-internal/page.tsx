@@ -50,7 +50,7 @@ export default function LoginInternalPage({
     <>
       <AuthHeading
         title="Panel interno"
-        description="Acceso exclusivo del equipo de NinjaSoft. Toda acción administrativa queda auditada."
+        description="Acceso exclusivo del equipo de NinjaSoft."
       />
 
       {inactivityLogout && (

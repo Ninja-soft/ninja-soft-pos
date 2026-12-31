@@ -1,0 +1,9 @@
+-- top_products(12) · RPC · cajero (como cashier)
+select * from top_products(12)
+
+Function Scan on top_products  (cost=0.25..10.25 rows=1000 width=1370) (actual time=140.178..140.179 rows=12 loops=1)
+  Buffers: shared hit=10376
+Planning:
+  Buffers: shared hit=24
+Planning Time: 0.082 ms
+Execution Time: 140.298 ms

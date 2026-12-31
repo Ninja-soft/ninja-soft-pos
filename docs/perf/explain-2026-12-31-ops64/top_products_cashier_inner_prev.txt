@@ -1,0 +1,71 @@
+-- top_products · consulta interna previa · cajero (como cashier)
+select p.*
+  from products p
+  join sale_items si on si.product_id = p.id
+  join sales s on s.id = si.sale_id
+ where p.tenant_id = current_tenant_id()
+   and p.deleted_at is null
+   and p.is_active
+   and s.status = 'completed'
+   and s.created_at > now() - interval '60 days'
+ group by p.id
+ order by sum(si.quantity) desc, p.name
+ limit 12
+
+Limit  (cost=26379.62..26379.65 rows=12 width=978) (actual time=788.391..788.399 rows=12 loops=1)
+  Buffers: shared hit=48483
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.447..0.447 rows=1 loops=1)
+          Buffers: shared hit=3
+  InitPlan 2
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.843..0.843 rows=1 loops=1)
+          Buffers: shared hit=17
+  InitPlan 3
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.255..0.255 rows=1 loops=1)
+          Buffers: shared hit=3
+  InitPlan 4
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.391..0.392 rows=1 loops=1)
+          Buffers: shared hit=35
+  InitPlan 5
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=4.375..4.376 rows=1 loops=1)
+          Buffers: shared hit=1032
+  InitPlan 6
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.292..0.292 rows=1 loops=1)
+          Buffers: shared hit=3
+  ->  Sort  (cost=26378.06..26428.13 rows=20030 width=978) (actual time=788.389..788.393 rows=12 loops=1)
+        Sort Key: (sum(si.quantity)) DESC, p.name
+        Sort Method: top-N heapsort  Memory: 34kB
+        Buffers: shared hit=48483
+        ->  GroupAggregate  (cost=18127.77..25918.87 rows=20030 width=978) (actual time=98.892..780.302 rows=11647 loops=1)
+              Group Key: p.id
+              Buffers: shared hit=48477
+              ->  Result  (cost=18127.77..25380.08 rows=57684 width=951) (actual time=98.761..759.477 rows=38744 loops=1)
+                    One-Time Filter: ((InitPlan 1).col1 = current_tenant_id())
+                    Buffers: shared hit=48477
+                    ->  Merge Join  (cost=18127.77..25380.08 rows=57684 width=951) (actual time=97.974..751.398 rows=38744 loops=1)
+                          Merge Cond: (p.id = si.product_id)
+                          Buffers: shared hit=48471
+                          ->  Index Scan using products_pkey on products p  (cost=0.29..6369.31 rows=20030 width=946) (actual time=0.311..638.582 rows=20030 loops=1)
+                                Filter: ((deleted_at IS NULL) AND is_active AND (tenant_id = current_tenant_id()))
+                                Buffers: shared hit=40831
+                          ->  Sort  (cost=18095.18..18239.39 rows=57684 width=21) (actual time=96.523..101.189 rows=38744 loops=1)
+                                Sort Key: si.product_id
+                                Sort Method: quicksort  Memory: 3050kB
+                                Buffers: shared hit=7640
+                                ->  Hash Join  (cost=6924.05..13533.56 rows=57684 width=21) (actual time=40.857..87.860 rows=38744 loops=1)
+                                      Hash Cond: (si.sale_id = s.id)
+                                      Buffers: shared hit=7640
+                                      ->  Seq Scan on sale_items si  (cost=0.00..6347.00 rows=100000 width=37) (actual time=1.106..27.994 rows=200000 loops=1)
+                                            Filter: ((NOT (InitPlan 2).col1) AND (tenant_id = (InitPlan 3).col1))
+                                            Buffers: shared hit=3867
+                                      ->  Hash  (cost=6203.00..6203.00 rows=57684 width=16) (actual time=39.549..39.550 rows=19372 loops=1)
+                                            Buckets: 65536  Batches: 1  Memory Usage: 1421kB
+                                            Buffers: shared hit=3773
+                                            ->  Seq Scan on sales s  (cost=0.00..6203.00 rows=57684 width=16) (actual time=5.075..35.400 rows=19372 loops=1)
+                                                  Filter: ((tenant_id = (InitPlan 6).col1) AND (status = 'completed'::text) AND (created_at > (now() - '60 days'::interval)) AND ((InitPlan 4).col1 OR (store_id = ANY ((InitPlan 5).col1))))
+                                                  Rows Removed by Filter: 80628
+                                                  Buffers: shared hit=3773
+Planning:
+  Buffers: shared hit=1423
+Planning Time: 3.533 ms
+Execution Time: 789.027 ms

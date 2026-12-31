@@ -196,6 +196,30 @@ const Z_MOVES = `select payment_method, sum(amount)
  where cash_shift_id = ${lit(SHIFT_YESTERDAY)} and tenant_id = (select current_tenant_id())
  group by payment_method`;
 
+// OPS-64 (ADR-275): top_products (venta rápida) es SECURITY INVOKER y filtra
+// sales con "now() - interval '60 days'" bajo la RLS de sales, sale_items y
+// products. La RPC sólo muestra un Function Scan (lleva SET search_path, no se
+// inlinea): la consulta interna se explica aparte como el mismo usuario. Tres
+// variantes: la definición previa (20260531090000, current_tenant_id() sin
+// subselect), la previa con el límite como literal timestamptz (para aislar
+// el rango de fecha) y la de 20270209130000 ("(select current_tenant_id())").
+export const DAY_M60_TS = new Date(Date.now() - 60 * 86_400_000).toISOString();
+export function topProductsInner({ since = "now() - interval '60 days'", initPlan = true } = {}) {
+  const tenant = initPlan ? "(select current_tenant_id())" : "current_tenant_id()";
+  return `select p.*
+  from products p
+  join sale_items si on si.product_id = p.id
+  join sales s on s.id = si.sale_id
+ where p.tenant_id = ${tenant}
+   and p.deleted_at is null
+   and p.is_active
+   and s.status = 'completed'
+   and s.created_at > ${since}
+ group by p.id
+ order by sum(si.quantity) desc, p.name
+ limit 12`;
+}
+
 /**
  * Casos: id (nombre del archivo), título, quién corre (cajero/dueño) y SQL.
  * "definer": como postgres (dueño de las funciones SECURITY DEFINER, sin RLS),
@@ -223,6 +247,15 @@ export const CASES = [
   { id: "sales_today_owner", title: "Ventas del día · dueño", as: "owner", sql: SALES_TODAY },
   { id: "z_sales", title: "Z · totales de ventas del turno", as: "cashier", sql: Z_SALES },
   { id: "z_cash_movements", title: "Z · movimientos por medio", as: "cashier", sql: Z_MOVES },
+  ...[
+    ["cashier", "cajero"],
+    ["owner", "dueño"],
+  ].flatMap(([as, who]) => [
+    { id: `top_products_${as}`, title: `top_products(12) · RPC · ${who}`, as, sql: "select * from top_products(12)" },
+    { id: `top_products_${as}_inner`, title: `top_products · consulta interna (OPS-64) · ${who}`, as, sql: topProductsInner() },
+    { id: `top_products_${as}_inner_prev`, title: `top_products · consulta interna previa · ${who}`, as, sql: topProductsInner({ initPlan: false }) },
+    { id: `top_products_${as}_inner_prev_literal`, title: `top_products · previa con literal timestamptz · ${who}`, as, sql: topProductsInner({ initPlan: false, since: `${lit(DAY_M60_TS)}::timestamptz` }) },
+  ]),
 ];
 
 /** SQL que corre un caso: rol authenticated + claims (o definer), explain, rollback. */

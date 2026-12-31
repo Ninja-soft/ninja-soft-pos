@@ -10595,3 +10595,49 @@ Un proveedor que fallaba de forma sostenida sólo se veía como tarjeta roja en 
 ### Verificación
 
 `tests/unit/providerAlerts.test.ts` (paridad de umbrales TS ↔ SQL, señales, 401/403, apertura, resolución, global con 2+ negocios, agrupado del panel; la migración sin http ni `is_internal()`) y `tests/integration/pay17-alarma-proveedor.test.ts` (psql: 5 errores → 1 alarma y 1 aviso, más errores no duplican, 401/403 y sin negocio no cuentan, global sólo con 2 negocios, recuperación que vence el aviso y cierra el global sin reabrir con la cola vieja, apertura por `gateway`, resolución por silencio, permisos, job y `rls_internal_scope_leaks`; supabase-js: el dueño ve sólo su negocio, el cajero / otro negocio / anon no, nadie escribe ni corre el recolector). `supabase/security/grants.expected.json` suma la tabla y las tres funciones.
+
+---
+
+## ADR-295: Conciliación automática de las liquidaciones de Ualá Bis (PAY-19)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** no · **Edge:** `settlements` (redeploy)
+- **Relacionadas:** ADR-061 (conciliación de procesadores), ADR-143 (Ualá Bis), ADR-285 (PAY-11, `normalizeUalaOrder`), ADR-290 (PAY-15, `payment_transactions_v`), ADR-057 (credencial por sucursal), ADR-162 (T21, candidatos de Ualá Bis)
+
+### Contexto
+
+La Edge `settlements` sincronizaba por API sólo Mercado Pago; Ualá Bis entraba por archivo. ADR-285 dejó el pendiente ("el sync de Ualá Bis", mal rotulado PAY-14). La API Cobros Online v2 lista órdenes con `GET {checkout}/orders?limit&fromDate&toDate&status&last_search_key` (documentado en `docs/44-uala-bis.md` §2) con las mismas comisiones e impuestos que `GET /orders/{uuid}`.
+
+### Decisión
+
+1. **Mismo circuito que MP, sin tablas nuevas:** `{ action: "sync", provider: "ualabis", from, to }` y el cron diario (`{ mode: "cron" }`, el job `settlements-sync` existente, que ya lee la URL y el secreto de `platform_secrets`) guardan `settlement_imports` (`source = 'api'`), `settlement_lines` (upsert por `tenant_id, provider_key, line_key`) y `settlement_sync_state` por alcance de credencial, y cruzan con `runMatch` / `_settlement_apply_matches` (mismos `match_status`). El cruce por `external_reference` = id del intent ya existía (ADR-162).
+2. **Credencial:** `payment_secrets` provider `ualabis` por alcance (negocio o sucursal, `loadCredsScoped` de `_shared/ualabis_server.ts`); ambiente por el switch Sandbox del medio (`loadEnv`). Nunca viaja al navegador ni a los logs.
+3. **Paginado** (`listOrders` en `_shared/ualabis.ts`): `limit = 49` (la doc dice "must be less than 50"), sin filtro de estado, `fromDate` / `toDate` = fecha de creación de Argentina. Sigue mientras `has_more_items` y venga una `last_search_key` nueva; corta si la clave se repite, al tope de 3000 órdenes (`truncated`) o ante el primer error.
+4. **Qué es una línea** (`ualaSettlementLine` en `_shared/processorData.ts`, sobre `normalizeUalaOrder` de ADR-285): sólo **APPROVED** (pagada y desembolsada: bruto, comisión = `commissions[].amount`, impuestos = `taxes[].held_tax`, neto = bruto − ambos, `released = true`, fecha de acreditación = el cambio a APPROVED del `changelog`) y **REFUNDED** (devuelta: `refunded = bruto`, neto 0, sin comisiones porque Ualá no las informa fuera de APPROVED). PENDING, PROCESSED (desembolso pendiente y sin comisiones) y REJECTED no se importan; una PROCESSED entra cuando pasa a APPROVED. `line_key` = uuid de la orden (las líneas por archivo usan `f:<md5>`, no chocan). Sin titular, pagador ni PAN (sólo marca y últimos 4).
+5. **401 / 403:** se marca `settlement_sync_state.last_error = 'ualabis_unauthorized'` (`last_status = 'error'`), no se guarda nada y se sale; el cliente sólo renueva el token una vez y el cron vuelve a probar al día siguiente. El panel lo muestra como "Ualá Bis rechazó la credencial".
+6. **Gating:** conciliación por `conciliacion_procesadores` (como hoy) **y** la feature `ualabis` del medio (`tenant_has_feature_for`) en la acción y en el cron. Sin feature nueva. La automática se apaga por negocio con `settlement_set_auto_sync('ualabis', false)` (RPC existente).
+7. **UI:** `SETTLEMENT_PROVIDERS` marca Ualá Bis como `api: true` (botón "Actualizar ahora" y switch de la automática); los textos que decían "Mercado Pago" usan el nombre del procesador.
+
+### Inferido / deuda
+
+- Unidad del `amount` en la respuesta: se lee en pesos, como `normalizeUalaOrder` (docs/44 §4). Si fueran centavos, el cruce lo marcaría como diferencia de monto.
+- Si falta `has_more_items`, hay otra página cuando vino `last_search_key` y la página vino llena.
+- Contracargos y disputas de Ualá Bis: la API no los publica; no se importan.
+
+### Alternativas descartadas
+
+- **Migración propia** (cron aparte o columna de estado de conexión): el job y `settlement_sync_state` ya cubren el caso.
+- **Importar PROCESSED con neto = bruto:** sumaría un neto inventado (ADR-285: nunca estimar).
+
+### Deploy
+
+Redeploy de la Edge `settlements` (`verify_jwt = true`, sin cambio). `_shared/ualabis.ts` y `_shared/processorData.ts` sólo suman funciones: `ualabis`, `ualabis_webhook`, `pending_charges_sync`, `payment_provider_data` y `set_payment_secret` no cambian de comportamiento (redeploy opcional). Sin migración. El front sale con el deploy de la tanda.
+
+### Verificación
+
+`tests/unit/ualabisSettlements.test.ts` con fixtures sintéticos (`tests/fixtures/ualabisSettlements.ts`): paginado de 2 páginas, orden REFUNDED, PENDING / PROCESSED / REJECTED fuera, sync repetido sin duplicar, 401 sin loop, clave repetida, tope y anti-PAN. `deno check` de las Edges que importan los `_shared` tocados, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR y redeployar `settlements`. Las líneas de Ualá Bis ya importadas quedan como si vinieran de un archivo.

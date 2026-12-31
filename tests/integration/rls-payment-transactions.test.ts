@@ -174,8 +174,10 @@ describe.skipIf(!enabled)("PAY-15 · payment_transactions_v", () => {
       tenant_id: A, intent_id: taloPartial, payment_id: `talo-${STAMP}-2`, kind: "return", refund_type: "PARTIAL", amount: 200, status: "failed",
     });
 
-    // QR de MP con venta y pago (reference = intent), conciliado por la liquidación.
-    const settled = await intent("settled", A, "approved", 1500);
+    // QR con venta y pago (reference = intent), conciliado por la liquidación.
+    // Proveedor sin feature de plan (clover): el trigger payments_assert_method
+    // gatea el pago 'qr' por el proveedor del intent y el negocio no tiene plan.
+    const settled = await intent("settled", A, "approved", 1500, "clover");
     const settledSale = await sale(A, ctx.storeA, 1500);
     ctx.ids.settledSale = settledSale;
     await ctx.admin.from("mp_payment_intents").update({ sale_id: settledSale }).eq("id", settled);
@@ -237,13 +239,13 @@ describe.skipIf(!enabled)("PAY-15 · payment_transactions_v", () => {
       .single();
     if (cardErr || !card) throw cardErr ?? new Error("card payment");
     ctx.ids.card = (card as { id: string }).id;
-    // Efectivo: no es una transacción de cobro.
+    // Medio sin procesador (other, sin feature de plan): no es una transacción de cobro.
     const { data: cash, error: cashErr } = await ctx.admin
       .from("payments")
-      .insert({ tenant_id: A, sale_id: cardSale, method: "cash", amount: 1 } as never)
+      .insert({ tenant_id: A, sale_id: cardSale, method: "other", amount: 1 } as never)
       .select("id")
       .single();
-    if (cashErr || !cash) throw cashErr ?? new Error("cash payment");
+    if (cashErr || !cash) throw cashErr ?? new Error("other payment");
     ctx.ids.cash = (cash as { id: string }).id;
 
     // Negocio B.
@@ -345,7 +347,7 @@ describe.skipIf(!enabled)("PAY-15 · payment_transactions_v", () => {
     expect(m.get(ctx.ids.lost!)).toMatchObject({ state: "reversada", in_dispute: false });
   });
 
-  it("tarjeta sin intent: fila 'payment' conciliada con marca y últimos 4; el efectivo no aparece", async () => {
+  it("tarjeta sin intent: fila 'payment' conciliada con marca y últimos 4; un medio sin procesador no aparece", async () => {
     const m = await byId();
     const row = m.get(ctx.ids.card!);
     expect(row).toMatchObject({

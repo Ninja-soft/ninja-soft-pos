@@ -6716,6 +6716,13 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=public, extensions, pg_temp",
+      "secdef": false,
+      "sig": "gen_gift_card_code()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "gen_voucher_code()"
@@ -11582,7 +11589,7 @@
       "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
-      "secdef": false,
+      "secdef": true,
       "sig": "redeem_store_credit_voucher(p_code text, p_customer_id uuid, p_store_id uuid)"
     },
     {
@@ -14635,6 +14642,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_products_gift_card()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_products_margin_watch()"
     },
     {
@@ -14733,7 +14747,21 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_sale_items_gift_card_issue()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_sale_return_items_dispatches()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sale_return_items_gift_card()"
     },
     {
       "anon": false,
@@ -14783,6 +14811,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_sales_fiscal_intent()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_gift_card_void()"
     },
     {
       "anon": false,
@@ -14895,6 +14930,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_stock_transfers_dispatch()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_store_credit_vouchers_gift_guard()"
     },
     {
       "anon": false,

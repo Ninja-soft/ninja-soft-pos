@@ -348,6 +348,27 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_arca_cae_email_due()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_arca_cae_email_missing(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_arca_prior_credits(p_doc uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_arca_tenant_due(p_tenant uuid)"
     },
     {
@@ -2272,6 +2293,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_quote_link_issue(p_tenant uuid, p_quote uuid, p_legacy text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_quote_settings_audit()"
     },
@@ -2505,6 +2533,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_sale_return_perception_split(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_sale_return_prior_totals(p_sale uuid, p_return uuid)"
     },
     {
       "anon": false,
@@ -4514,6 +4549,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "arca_cae_email_enqueue(p_doc uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_cae_email_finish(p_email uuid, p_attempt integer, p_ok boolean, p_error text, p_subject text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_cae_email_claim(p_limit integer, p_lease_seconds integer)"
     },
     {
       "anon": false,
@@ -6760,6 +6809,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "internal_audit_chain_verify(p_tenant uuid, p_from_seq bigint)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "internal_billing_add_charge(p_tenant uuid, p_amount_cents bigint, p_description text, p_due_date date, p_reason text, p_request_id uuid)"
     },
     {
@@ -7045,6 +7101,13 @@
     {
       "anon": false,
       "authenticated": true,
+      "config": "search_path=\"\",statement_timeout=10s",
+      "secdef": true,
+      "sig": "internal_cron_status()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "internal_delete_notification(p_id uuid)"
@@ -7223,6 +7286,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "internal_invite_code_set_active(p_id uuid, p_active boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=\"\",statement_timeout=10s",
+      "secdef": true,
+      "sig": "internal_job_runs_last()"
     },
     {
       "anon": true,
@@ -9327,6 +9397,13 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=5s",
+      "secdef": true,
+      "sig": "ops_job_run_record(p_job_name text, p_started_at timestamp with time zone, p_duration_ms integer, p_status text, p_http_status integer, p_processed integer, p_failed integer, p_error text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=\"\"",
       "secdef": true,
       "sig": "ops_platform_run_signals(p_now timestamp with time zone)"
@@ -11208,6 +11285,13 @@
       "sig": "quote_public_get(p_token text)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "quote_public_links_backfill()"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -11549,6 +11633,13 @@
       "config": "search_path=\"\"",
       "secdef": true,
       "sig": "rls_internal_scope_leaks()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": true,
+      "sig": "rls_multiple_permissive_policies()"
     },
     {
       "anon": false,
@@ -15746,7 +15837,7 @@
       "columns": {},
       "kind": "r",
       "name": "coupons",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -15989,7 +16080,7 @@
       "columns": {},
       "kind": "r",
       "name": "delivery_zones",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -16437,7 +16528,7 @@
       "columns": {},
       "kind": "r",
       "name": "menu_windows",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -16446,7 +16537,7 @@
       "columns": {},
       "kind": "r",
       "name": "menus",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -16964,6 +17055,15 @@
     },
     {
       "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "ops_job_runs",
+      "policies": 0,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "s",
       "columns": {},
       "kind": "r",
@@ -17193,7 +17293,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_billing_mode_changes",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17220,7 +17320,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_charge_lines",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17229,7 +17329,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_charges",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17265,7 +17365,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_document_lines",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17274,7 +17374,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_documents",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17526,7 +17626,7 @@
       "columns": {},
       "kind": "r",
       "name": "platform_transfer_reports",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {
@@ -17715,7 +17815,7 @@
       "columns": {},
       "kind": "r",
       "name": "product_menus",
-      "policies": 2,
+      "policies": 4,
       "rls": true
     },
     {
@@ -17914,6 +18014,15 @@
       "kind": "r",
       "name": "quote_items",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "quote_public_links",
+      "policies": 0,
       "rls": true
     },
     {
@@ -19107,7 +19216,7 @@
       "columns": {},
       "kind": "r",
       "name": "tenant_billing_terms",
-      "policies": 2,
+      "policies": 1,
       "rls": true
     },
     {

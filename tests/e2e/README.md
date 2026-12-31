@@ -26,6 +26,7 @@ Otro path: `E2E_CHROME_PATH`.
 | `E2E_ACCESS_TOKEN` / `E2E_REFRESH_TOKEN` | Sesión del usuario QA. Las escribe `scripts/e2e-session.mjs`. |
 | `E2E_SUPABASE_REF` | Ref del proyecto (nombre de la cookie `sb-<ref>-auth-token`). |
 | `E2E_QA_TENANT_ID` | Id del **tenant QA**. Guardarraíl: si el `current_tenant_id` del JWT no coincide, el suite aborta antes de tocar nada. |
+| `E2E_MANAGER_ACCESS_TOKEN` / `E2E_MANAGER_REFRESH_TOKEN`, `E2E_VIEWER_ACCESS_TOKEN` / `E2E_VIEWER_REFRESH_TOKEN` | Sesiones del encargado y del solo lectura del tenant QA **local** para `permisos-roles.spec.ts` (OPS-28). Las exporta `scripts/e2e-local-setup.mjs`; sin ellas (smoke, nightly, prod) el spec se saltea. |
 | `E2E_CUSTOMER_NAME` | Cliente de prueba del tenant QA para cuenta corriente. Default `E2E Cliente QA`. |
 | `E2E_AI=1` | Permite mandar un mensaje al asistente (gasta cuota). Sin esto sólo abre el panel y el historial. |
 | `E2E_PWA=1` | `pwa-offline.spec.ts` (`@pwa`, H65): POS sin conexión con service worker. Sólo contra un build de producción LOCAL (`pnpm build && pnpm start -p 3005`); nunca en CI ni contra producción. Prende `PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS` para que `setOffline` alcance al SW. |
@@ -69,6 +70,7 @@ cada PR que toca `app/`, `components/`, `modules/`, `lib/`, `hooks/`, `types/`,
    `E2E_PEDIDOS=1` y `E2E_OFFLINE=1` (specs que escriben datos y sólo corren
    contra un stack local).
 
+`permisos-roles.spec.ts` (OPS-28) corre acá con las sesiones `E2E_MANAGER_*` / `E2E_VIEWER_*` del mismo tenant QA local; los casos que la UI muestra habilitados y la base rechaza están como `test.fail` (deuda de UX).
 Se excluyen por tag `asistente.spec.ts` (`@external`: servicio de IA real) y
 `pwa-offline.spec.ts` (`@pwa`: service worker). `session-end.spec.ts` (teardown)
 consume la sesión al final. Falla en rojo, pero todavía no es check requerido

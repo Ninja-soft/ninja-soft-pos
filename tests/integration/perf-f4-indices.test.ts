@@ -28,6 +28,12 @@ const LARGE_TABLES = [
   "audit_logs",
   "fiscal_documents",
   "table_order_items",
+  // SEC-19: las de más volumen de las 227 FKs cubiertas en 20270208190000/190100.
+  // El control sobre TODAS las FKs de public vive en sec19-fk-indexes.test.ts.
+  "acc_entry_lines",
+  "treasury_movements",
+  "product_stock",
+  "stock_transfer_items",
 ];
 
 const CRITICAL_INDEXES = [

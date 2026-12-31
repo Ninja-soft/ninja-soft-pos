@@ -51,8 +51,8 @@ Plan de ejecución por fases. Cada fase tiene salida verificable, criterios de �
 ### Entregables
 - [x] Repositorio en GitHub con estructura definitiva. — *`Ninja-soft/ninja-soft-pos`, 150+ PRs mergeados.*
 - [x] CI/CD: GitHub Actions corriendo lint, typecheck, tests, build (`.github/workflows/ci.yml`).
-- [x] Vercel conectado: production en `main` (deploy automático al mergear), previews por rama.
-- [~] Supabase: production con migraciones versionadas (`supabase/migrations/`, aplicadas vía MCP) + local con Docker (`pnpm db:start`). *Falta entorno staging.*
+- [x] Vercel conectado: production en `main` (deploy automático al mergear). Previews apagados en `vercel.json` (pegarían contra prod) hasta que exista staging (OPS-41); `docs/13-deployment.md` §1.
+- [~] Supabase: production con migraciones versionadas (`supabase/migrations/`, aplicadas vía MCP) + local con Docker (`pnpm db:start`). *Falta entorno staging: el proyecto no está creado (lo decide Lucas por costo), pero `scripts/staging-bootstrap.mjs` ya lo arma desde cero (link, migraciones, seed base y demo, crons de prod desprogramados, todas las Edge con su `verify_jwt` y la lista de secrets a cargar; dry-run por defecto, se niega contra el ref de prod) y el procedimiento está en `docs/13-deployment.md` §1.1 (OPS-40).*
 - [x] Documentación viva (`docs/`, `CLAUDE.md`, agentes en `.claude/agents/`).
 - [x] Sistema de diseño base: tokens (tema `ninja-dark` en Tailwind) y primitives en `components/ui/` (Button, Input, Card, Modal, Toast, Avatar…).
 - [x] Auth funcional con Supabase + selección de tenant.
@@ -94,7 +94,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
 - [x] Scripts documentados y alineados con `package.json`. — *`db:start`, `db:reset`, `test:rls` agregados; coinciden con los comandos de bolsillo de CLAUDE.md.*
 - [x] Suite de aislamiento multi-tenant con dos tenants y datos cruzados conocidos. — *`tests/integration/rls.test.ts`: crea tenant A/B + owner/cashier, productos y clientes cruzados; corre contra Supabase local (job `rls` de CI con `supabase start` + migraciones reales). Sin las env de test, la suite se salta.*
 - [x] Tests de RLS para tablas críticas: productos, ventas, caja, clientes, audit logs. — *Lectura y escritura cross-tenant bloqueadas; además `payment_secrets` (deny-all) y `tenant_notes` (solo staff).*
-- [x] Tests de permisos por rol: owner, manager, cashier, viewer. *Hecho: `tests/integration/roles.test.ts` cubre owner, manager, cashier y viewer (ADR-071). Guardarraíl automático (OPS-27, ADR-219): `tests/integration/rpc-matriz-roles.test.ts` lista toda RPC VOLATILE de `authenticated`, exige clasificarla en `tests/fixtures/rpcRoleManifest.ts` y la llama como viewer (y como owner las internas) en el job `rls`. SEC-66 (ADR-222) cerró las dos marcas de `internal_save_plan` y `internal_staff_delete_bank_account`.*
+- [x] Tests de permisos por rol: owner, manager, cashier, viewer. *Hecho: `tests/integration/roles.test.ts` cubre owner, manager, cashier y viewer (ADR-071). Guardarraíl automático (OPS-27, ADR-219): `tests/integration/rpc-matriz-roles.test.ts` lista toda RPC VOLATILE de `authenticated`, exige clasificarla en `tests/fixtures/rpcRoleManifest.ts` y la llama como viewer (y como owner las internas) en el job `rls`. SEC-66 (ADR-222) cerró las dos marcas de `internal_save_plan` y `internal_staff_delete_bank_account`. OPS-27b (ADR-267): guard de rol antes de la búsqueda en 25 RPC, entidades reales por módulo y sonda del cajero para las RPC de manager u owner (marcas `viewer: "datos"` de 130 a 81).*
 - [~] Smoke E2E mínimo: login → abrir caja → vender → ticket → anular → cerrar caja → reporte. *`tests/e2e/smoke-piloto.spec.ts` (`pnpm test:smoke`, ADR-098) recorre todo en un solo flujo en el tenant QA, más el healthcheck sin sesión (verde en modo público contra un build local). Falta la primera corrida verde con sesión QA contra producción (docs/13-deployment.md §11.2). Tenant QA local y sesión contra Supabase local listos (`pnpm e2e:local`, OPS-17, ADR-221); la corrida en CI es OPS-18. Workflow nocturno listo (`.github/workflows/nightly.yml`, OPS-19, ADR-231): healthcheck profundo, smoke con sesión QA contra prod y drift; falta cargar los secrets y la primera corrida verde (OPS-20).*
 - [x] Idempotencia documentada para venta/anulación antes de integrar pagos externos. *`docs/35-idempotencia-ventas.md` (ADR-098): venta online, offline, cobro en espera, anulación (idempotente por estado), devolución, pagos externos y API. El POS corta el doble "Cobrar" en vuelo (`modules/pos/screen/usePosSale.ts`). Clave de idempotencia `p_client_request_id` en `create_sale`, los wrappers de reparto y envío y la venta offline (SEC-43, ADR-187): el reintento del mismo cobro devuelve la venta ya grabada y, con otros datos, avisa `sale_request_mismatch`.*
 - [x] Health endpoint básico (`/api/health`) y checklist de monitoreo manual. *`GET /api/health` (liveness con env y commit) y `?deep=1` (Supabase Auth y base, 503 si falla), público sin redirect a login (`middleware.ts`), `lib/health.ts`, `tests/unit/health.test.ts`. Checklist en `docs/14-observability.md` §9.2 (ADR-098). Con `?deep=1&ops=1` y `x-health-token` suma crons y colas vía `ops_health_summary()` (OPS-32 · ADR-220).*
@@ -214,7 +214,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [x] Alertas en Slack/email para errores críticos. *Por email al staff interno: job `ops-alerts` cada 5 min sobre `ops_incidents` (críticos nuevos/reabiertos, 1 por clave por hora, digest con más de 3, resumen diario de los high a las 9:00) y `/internal/ops` con "Reconocer" (OPS-36, ADR-230; `tests/integration/ops36-incident-alerts.test.ts`). Slack queda fuera (ADR-070).*
 
 ### Criterios de cierre
-- [ ] Un cliente con 3 sucursales puede operar simultáneamente sin latencia perceptible.
+- [~] Un cliente con 3 sucursales puede operar simultáneamente sin latencia perceptible. *Prueba de carga (OPS-43): 6 cajeros en 3 sucursales contra Supabase local en CI, 60 s sin pausa (~400x el ritmo real): `create_sale` p50 61 ms / p95 85 ms / p99 97 ms (presupuesto p95 < 2 s), 0 errores, 0 deadlocks e integridad OK (stock por sucursal, numeración de ventas y cierres Z, efectivo). El hardware de CI no representa a producción: falta medirlo en staging. Ver [`docs/perf/carga-3-sucursales-2026-12-30.md`](perf/carga-3-sucursales-2026-12-30.md), `scripts/load-3-sucursales.mjs` y el workflow `perf.yml`.*
 - [ ] Una impresora térmica imprime un ticket en < 2s después de cobrar.
 - [~] Mercado Pago se acredita en la venta sin intervención del cashier. *Código: el webhook `mp_orders_webhook` acredita y el cobro en espera crea la venta del lado del servidor (ADR-032, ADR-048); falta validarlo en vivo.*
 
@@ -1265,7 +1265,8 @@ Sale de [`auditoria-sucursales-personal-cajas.md`](./auditoria-sucursales-person
   - [x] Retención configurable: 24 meses por defecto, override por plan (`plans.limits.audit_retention_months`, mínimo 12), cron diario con lápidas; las acciones fiscales y comerciales no se borran (ADR-083).
   - [x] Hash encadenado por negocio (`row_hash` al insertar, sellado cada 5 minutos) y `audit_chain_verify` para el panel interno (ADR-083).
   - [x] Cabeza de la cadena anclada fuera de la base: ancla diaria (03:00 ART) con el sha256 del JSON canónico de `audit_chain_heads` por email a operaciones y en el bucket privado `audit-anchors` (`AAAA/MM/DD.json`, sin sobrescribir), fila en `audit_anchors` y `audit_chain_verify_anchor(fecha)` (ADR-207). *(SEC-40, 2026-12-27)*
-  - [ ] Pendiente: alertas (muchos PIN fallidos, anulaciones fuera de horario) y botón de verificación (cadena y ancla) en el panel interno.
+  - [x] Botón "Verificar cadena" en la ficha del negocio (Auditoría): problemas con la fila afectada, última ancla y si coincide; cada verificación queda como `audit_chain_verified` (`internal_audit_chain_verify`, ADR-262). *(SEC-41, 2026-12-30)*
+  - [ ] Pendiente: alertas (muchos PIN fallidos, anulaciones fuera de horario).
 
 - [~] **H118: Panel del dueño operativo y por sucursal.** *(2026-10-12, ADR-051: tarjetas, gráficos y selector hechos; 2026-10-13, ADR-083: `current_tenant_id()` con membresía hecho; `tenantScoped()` y lint pendientes)* · *BASE `panel_dueno` (existe) + OPTIONAL `metricas_avanzadas` (existe) para comparativos largos.*
   - [x] Tarjetas Negocio, Plan y Uso rehechas (uso con barras y límites, incluye cajas por sucursal y usuarios en baja).
@@ -1904,7 +1905,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 24/29 | 4 | 1 | 83% | 90% |
-| **F4** | 14/29 | 10 | 5 | 48% | 66% |
+| **F4** | 14/29 | 11 | 4 | 48% | 67% |
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
@@ -1917,7 +1918,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
-| **F17** | 103/134 | 18 | 13 | 77% | 84% |
+| **F17** | 104/135 | 18 | 13 | 77% | 84% |
 | **F18** | 43/114 | 54 | 17 | 38% | 61% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 38/81 | 0 | 43 | 47% | 47% |
@@ -1926,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 741/1350 | 319 | 290 | 55% | 67% |
+| **Total** | 742/1351 | 320 | 289 | 55% | 67% |
 <!-- roadmap-progress:end -->
 
 ---

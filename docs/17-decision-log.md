@@ -8562,6 +8562,18 @@ La NC de una devolución ya escalaba los `Tributos` al total devuelto (`scaleBre
 
 `drop trigger sale_return_tax_lines_sync on public.sale_returns;` y restaurar `report_iva_ventas` (20261028100200) y `acc_sync_sale_return` (20270112100000). La tabla puede quedar.
 
+### Adenda FIS-070 (2026-12-29)
+
+**Migración:** `20270208110000_fis070_nc_parciales_centavos.sql` · **Edge:** `arca_wsfe` (redeploy: `_shared/arca/comprobante.ts` y `worker.ts`).
+
+Resuelve los tres seguimientos de arriba:
+
+1. **NC parciales sobre lo que queda.** `scaleBreakdown(full, total, prior)` repite las NC anteriores de la misma factura (los totales de las devoluciones previas, orden `created_at, id`) sobre lo que quedaba y reparte la NC actual sobre lo que queda. Como el resto mayor con total ≤ Σ restos nunca da más que el resto de un componente, la suma de las NC no pasa la factura en ningún componente y la que la completa lleva justo el resto. La NC de anulación usa todas las devoluciones. Sin anteriores, o si no cierran con esta NC (suman más que la factura), el cálculo es el de siempre. La lista sale de `_sale_return_prior_totals` / `_arca_prior_credits` (sólo `service_role`) y viaja en `arca_snapshot.prior_credits` y en cada comprobante de `libro_iva_data` (el Libro recalcula la NC como el worker). `_sale_return_perception_split` hace el mismo recorrido en SQL, así la reversa registrada coincide al centavo con el `Tributos` de cada NC. Descartado: escalar por el acumulado (`alloc(prev + esta) − alloc(prev)`), porque el resto mayor no es monótono (paradoja de Alabama) y podía dar un componente negativo.
+2. **`allocate` en BigInt** (comprobante y NC financiera, que ahora usa el de `lib/tax/engine`), igual que `_tax_allocate`.
+3. **`by_store[].perceptions` neto** de las reversas de devoluciones del período (una sucursal con sólo devoluciones en el período aparece con ventas en cero).
+
+Sin backfill: las reversas ya registradas coinciden con las NC ya emitidas. Queda afuera: las NC financieras (PLT-53) no entran en el recorrido (traen su propio desglose prorrateado); una devolución posterior a una NC financiera sigue escalando sin contarla.
+
 ---
 
 ## ADR-235: Guardia de corridas de los crons de plataforma en `ops_incidents` (FIS-046)
@@ -9346,3 +9358,491 @@ Cada canal tenía su propio esquema (`ml_*`, `delivery_channel_*`). Antes de sum
 Redeploy de `ml_worker` anterior (opcional: el comportamiento es el mismo); `drop table channel_jobs, channel_product_links, channel_tokens, channel_accounts cascade;` y las funciones `channel_*`, `_channel_*`, `trg_channel_*` (los triggers caen con las tablas o con `drop function ... cascade`).
 
 ---
+
+## ADR-256: Tope de emails de confirmación de pedidos del catálogo público (SEC-52)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208100000_sec52_tope_email_pedidos.sql` · **Edge:** ninguna · **Base:** ADR-130 (pedidos del catálogo), ADR-216 (SEC-51, IP confiable)
+
+### Contexto
+
+`public_catalog_order_create` (anon) encola por `enqueue_system_email` una confirmación a la dirección que escribe el visitante. El único freno era el rate limit de pedidos (5 por IP cada 10 min, 60 por negocio por hora), así que el mailer de la plataforma podía usarse para mandar emails a terceros desde cualquier catálogo.
+
+### Decisión
+
+1. **Tope en el servidor, donde se encola el email**, dentro de la misma función y bajo el advisory lock por negocio que ya toma para el rate limit de pedidos (sin carreras):
+   - por destinatario: **3 confirmaciones por dirección y negocio cada 24 h**; la dirección se compara sin la `+etiqueta` de la parte local;
+   - por negocio: **20 confirmaciones por hora** (un tercio del tope de pedidos).
+2. Pasado cualquiera, **el pedido se crea igual** (stock, reserva, aviso al negocio) y el email no se encola. El resultado queda en la columna nueva `sale_orders.confirmation_email` (`queued` | `skipped_recipient_cap` | `skipped_business_cap` | `failed`; `null` = sin email). Los conteos salen de esa columna con un índice parcial `(tenant_id, created_at) where confirmation_email = 'queued'`.
+3. La columna no se expone al Data API (sale_orders tiene grants por columna): la escribe sólo la función SECURITY DEFINER. Firma, grants y respuesta de la RPC no cambian; la tiendita no se toca.
+
+**Alternativas descartadas.** (a) Mandar la confirmación recién cuando el negocio toma el pedido: cambia la experiencia del cliente (hoy recibe el código de retiro y el link de seguimiento al instante) y obliga a tocar `sale_order_take` y el front; el tope resuelve el abuso sin eso. (b) Trigger sobre `system_emails`: la fila no guarda la plantilla (`kind = 'system'` para todo), no se puede distinguir la confirmación de otros emails. (c) `_public_rate_hit` (SEC-34): sus ventanas son de hasta 10 minutos y se purgan a los 20; no sirve para 24 h. (d) Auditar cada salto en `audit_logs`: un atacante sumaría filas inmutables; la columna alcanza.
+
+### Riesgos y seguimiento
+
+- No hay tope global por destinatario entre negocios: una misma dirección puede recibir hasta 3 por día de cada catálogo con pedidos activos. Si aparece abuso cruzado, sumar un tope por destinatario en toda la plataforma.
+- Variantes de la dirección que no son `+etiqueta` (puntos de Gmail, mayúsculas ya se normalizan) cuentan aparte; las acota el tope por negocio.
+- Un cliente real que hace más de 3 pedidos en el día en el mismo negocio deja de recibir la confirmación (el pedido y el seguimiento por link siguen).
+
+### Rollback
+
+Re-aplicar `public_catalog_order_create` de `20270202190000_sec51_trusted_client_ip.sql`; la columna y el índice pueden quedar (o `alter table sale_orders drop column confirmation_email;`).
+
+---
+
+## ADR-257: Barrido del reenvío del comprobante con CAE: reintentos, lease, guarda contra `send_receipt_email` y CAEA (FIS-071)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208120000_fis071_reenvio_cae_barrido.sql` · **Edges:** `arca_wsfe`, `send_receipt_email` · **Base:** ADR-244 (FIS-003), ADR-243 (FIS-009, `arca_any_due`)
+
+### Contexto
+
+ADR-244 dejó cinco huecos en "Riesgos y seguimiento": un envío fallido no se reintentaba; si la Edge moría entre el encolado y el cierre, el email quedaba `pending` para siempre; carrera con `send_receipt_email` (grababa `receipt_emailed_at` después del SMTP: si el CAE llegaba mientras salía el provisorio, el reenvío no salía; y un reenvío en cola podía salir aunque el cajero ya hubiera mandado el comprobante con CAE); un CAEA no disparaba el reenvío; y el envío corría dentro del procesamiento del comprobante (hasta 25 s por un SMTP colgado).
+
+### Decisión
+
+1. **El worker sólo encola.** `afterApproved` llama a `arca_cae_email_enqueue` (una RPC) y nada más; también después de emitir con CAEA (`tryCaea`, después de `setQr`). `arca_cae_email_enqueue` acepta `emission_type` `CAE` o `CAEA` y devuelve `emission_type`; el email dice "CAEA" en ese caso.
+2. **Barrido al final del tick del cron** (`sweepCaeEmails`, `_shared/arca/caeEmail.ts`): después de la cola fiscal y la conciliación de series, de a un email, sólo si queda presupuesto para un envío completo (no toma uno que no llegue a cerrar), con **8 s de timeout** por envío. Sin cron nuevo: `arca_any_due()` (copia de FIS-009 + `_arca_cae_email_due()`) despierta el job `arca-wsfe` si hay un reenvío vencido o un aprobado sin encolar.
+3. **`arca_cae_email_claim(p_limit, p_lease_seconds)`** (sólo `service_role`): (a) encola los aprobados de producción (CAE o CAEA, últimos 3 días, flag prendido, provisorio anterior a `approved_at`) sin evento `encolado` (`_arca_cae_email_missing`), con la misma idempotencia `cae:{doc}`; (b) cierra como `failed` definitivo los leases vencidos que ya gastaron los 5 intentos; (c) toma con **lease** (`status pending`, `next_attempt_at = now() + 120 s`, `attempts + 1`, `FOR UPDATE SKIP LOCKED`) los `pending` nuevos o con lease vencido y los `failed` con backoff cumplido. Sólo filas de reenvío (unidas al evento `email_cae` `encolado`): los `receipt` de `send_receipt_email` nunca se tocan.
+4. **Guarda contra `send_receipt_email`**, al tomar (no al encolar): si la venta se anuló, el flag se apagó, el documento dejó de estar aprobado o el cliente ya recibió un comprobante enviado después del CAE (`receipt_emailed_at >= approved_at`), se cierra como omitido (evento `email_cae` `omitido`, `error_message = 'omitido: <motivo>'`). Si hay un `send_receipt_email` en curso al mismo destinatario (fila `receipt` `pending` de los últimos 2 min que no es un reenvío) se corre 1 minuto sin gastar intento. `send_receipt_email` ahora graba en `receipt_emailed_at` la hora en que **empezó** el envío.
+5. **`arca_cae_email_finish(p_email, p_attempt, p_ok, p_error, p_subject)`**: cierra sólo el intento que reservó el claim (si el lease se perdió, `lease_perdido` y no pisa). OK → `sent`; falla → `failed` con backoff **2, 10, 30, 120 min** o definitivo al 5.º. Evento `email_cae` por intento; `audit_logs` `receipt_cae_emailed` o `receipt_cae_email_failed` (sólo el definitivo). Todo en una transacción (antes eran tres escrituras sueltas desde la Edge).
+6. Constantes en SQL (`c_max = 5`, ventana 3 días) con espejo TS (`CAE_EMAIL_MAX_ATTEMPTS`, `caeEmailBackoffMinutes`), verificado por `tests/unit/fis071Migration.test.ts`. Backfill: los `failed` de FIS-003 de los últimos 3 días quedan para reintentar.
+
+**Alternativas descartadas.** (a) Despachar por `process_pending_emails`: manda con los proveedores de la plataforma, no con el email del negocio (mismo motivo que ADR-244). (b) Cron propio del barrido: `arca-wsfe` ya corre cada minuto y `arca_any_due()` es el punto de enganche (como FIS-009); un job más es otra URL y otro secreto. (c) Columna `sale_id` en `system_emails` para la guarda: cambio de esquema en una tabla compartida para una ventana de segundos; alcanza con el destinatario y la ventana de 2 min. (d) Mandar el adjunto en el mismo cambio: sigue siendo FIS-053 (TODO en `caeEmail.ts`).
+
+### Riesgos y seguimiento
+
+- Un timeout no prueba que el email no salió: si el SMTP sólo era lento, el reintento puede duplicarlo. Se prefiere un duplicado de un email informativo a que el cliente no reciba el CAE.
+- La guarda de envío en curso es por destinatario: otra venta al mismo cliente en esos 2 min demora el reenvío 1 minuto (nunca lo omite).
+- "Enviado después del CAE" supone que el PDF que mandó el cajero ya tenía el CAE (mismo supuesto que ADR-244).
+- Con la migración aplicada y la Edge vieja, los `failed` reactivados mantienen `arca_any_due()` en true sin que nadie los tome: desplegar `arca_wsfe` enseguida (o antes) de la migración. La Edge nueva sin la migración registra el error del claim y sigue.
+- El reenvío sale con hasta ~1 min de demora (el próximo tick), también en `emitir_venta`.
+
+### Rollback
+
+`drop function public.arca_cae_email_claim(integer, integer); drop function public.arca_cae_email_finish(uuid, integer, boolean, text, text);` recrear `arca_any_due` desde `20270205130000_fis009_arca_series_checks.sql`; `drop function public._arca_cae_email_due(); drop function public._arca_cae_email_missing(integer);` recrear `arca_cae_email_enqueue` desde `20270205140000_fis003_cae_email_resend.sql`; `drop index if exists public.fiscal_document_events_cae_email_recent_idx;` y redeploy de las Edges anteriores.
+
+---
+## ADR-258: Links públicos de presupuestos y seguimiento de pedidos: estado del negocio, feature y vencimiento (SEC-54 · SEC-55)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208130000_sec54_presupuesto_publico_estado.sql` · **Edge:** ninguna · **Base:** ADR-122/123 (presupuestos), ADR-130 (pedidos del catálogo), ADR-205 (SEC-34)
+
+### Contexto
+
+`quote_public_get`, `quote_public_respond` y `public_catalog_order_status` (anon, por token) no miraban si el negocio seguía activo ni si su plan incluía la función: un negocio suspendido o dado de baja, o que bajó de plan, seguía exponiendo presupuestos (con datos del cliente) y pedidos. El link de un presupuesto se podía leer para siempre, y `quote_public_respond` aceptaba presupuestos en borrador (con token generado por un envío por email fallido, o vueltos a borrador al editarlos después de enviarlos).
+
+### Decisión
+
+1. **Negocio:** `tenants.deleted_at is null` y `status in ('trial', 'active')`, el mismo criterio inline que `public_catalog` y `public_catalog_order_create` (no hay helper compartido; agregar uno sumaba una función SECURITY DEFINER con `p_tenant` a la superficie).
+2. **Feature:** `tenant_has_feature_for(tenant, 'presupuestos')` en los dos RPC de presupuestos y `'catalogo_pedidos'` en el seguimiento (la feature que crea esos pedidos).
+3. **Vencimiento de lectura del presupuesto** (columnas existentes, sin esquema nuevo):
+   - con validez: el link abre hasta `valid_until + 30 días` (en ese margen se ve como vencido y no se responde, como antes);
+   - sin vencimiento (`valid_until` null): hasta 180 días desde `updated_at` (editarlo, enviarlo o responderlo lo renueva).
+4. **Respuesta genérica:** cualquier bloqueo devuelve lo mismo que un token inexistente: `null` en las lecturas y `quote_not_found` en `quote_public_respond`, para no revelar el estado del negocio.
+5. **SEC-55:** `quote_public_respond` responde sólo presupuestos en `sent`; un borrador da `quote_not_found`. `quote_share` ya pasa `draft → sent` y `quote_email_finish` lo hace con al menos un envío bueno; no cambian.
+6. La página pública `/presupuesto/[token]` muestra un mensaje claro cuando el link no abre (no válido, vencido o no disponible) y, para un borrador, avisa que el negocio lo está actualizando sin mostrar los botones.
+
+Cuerpos copiados de `20270201100000_sec34_public_rpc_rate_limit.sql` con los bloques marcados (`tests/unit/sec54Migration.test.ts` compara la copia). Firma, volatilidad, `search_path` y grants no cambian.
+
+**Alternativas descartadas.** (a) Vencer el link N días después de `sent_at`: `sent_at` no se renueva al reenviar (`coalesce`), así que cortaba presupuestos reeditados y reenviados. (b) Bloquear también la lectura de borradores: el cliente que abre el link mientras el negocio edita vería "no disponible"; mostrarlo sin botones es más claro. (c) Incluir `past_due` como activo: se siguió el criterio del catálogo; si molesta en la gracia de cobro, se amplía en las tres funciones a la vez.
+
+### Riesgos y seguimiento
+
+- Un negocio moroso (`past_due`) deja de exponer sus links mientras regulariza (igual que el catálogo).
+- Un presupuesto aceptado o convertido deja de verse 30 días después de su validez; si el negocio lo necesita, lo reenvía editado o lo descarga.
+- El token sigue en texto plano (SEC-53, aparte).
+
+### Rollback
+
+Re-aplicar las tres funciones de `20270201100000_sec34_public_rpc_rate_limit.sql`.
+
+---
+
+
+## ADR-259: API pública y ficha del QR: token sin oráculo de client_id, errores de datos sin texto SQL, ficha sin insumos (SEC-57)
+
+**Fecha:** 2026-12-29 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208140000_sec57_api_menores.sql` · **Edge:** ninguna · **Base:** ADR-094 (API pública), ADR-205 (SEC-34, `_public_rate_hit`), ADR-148 (ficha pública), ADR-177 (products.usage)
+
+### Contexto
+
+Tres hallazgos menores del relevamiento de RPC anónimas (`docs/05-security.md`):
+
+1. `api_token_issue` respondía distinto según existiera o no el `client_id`: el inexistente devolvía 401 sin pasar por ningún límite; el existente con secreto equivocado pasaba por el límite del cliente (cabeceras `RateLimit-*` y 429 pasado el tope). Se podía saber qué `client_id` existen. Además, cada secreto equivocado gastaba la cuota por minuto de la API del cliente legítimo.
+2. `_api_from_exception` devolvía al cliente de la API hasta 200 caracteres del mensaje del error SQL en los errores de datos (SQLSTATE 22xxx / 23xxx): nombres de columnas, de constraints y valores internos.
+3. `public_product_sheet` (QR de las etiquetas) no excluía los insumos (`usage = 'purchase'`) ni exigía `catalogo_publico`, a diferencia de `public_catalog`.
+
+### Decisión
+
+1. **Token**: antes de buscar la credencial se cuenta el intento por `client_id` pedido con `_public_rate_hit('api_token_issue', …, 60, 1 minuto)` (SEC-34: ventana fija, clave hasheada, no escribe pasado el tope, purga por pg_cron). Pasado el tope, 429 `rate_limited` sin `rate`, exista o no el `client_id`. Inexistente, revocado o secreto equivocado → un único 401 `invalid_client` sin `rate`; el hash del secreto se calcula siempre. El límite del cliente (`_api_rate_hit`, cabeceras `RateLimit-*`) se cuenta recién con la credencial válida. Firma, grants y respuesta exitosa iguales.
+2. **Errores de datos**: `validation_error` 422 con mensaje fijo por clase y `details = {reason, sqlstate}`; `reason` ∈ `required` (23502), `reference` (23503), `format` (22xxx), `constraint` (resto de 23xxx salvo 23505, que sigue siendo `conflict`). El SQLSTATE es un código estándar y no revela esquema. Los errores de negocio (`_api_fail`) no cambian.
+3. **Ficha**: el negocio tiene que tener `etiquetas_pro` **y** `catalogo_publico` (`tenant_has_feature_for`), y el producto no puede ser insumo (`coalesce(usage, 'both') <> 'purchase'`, mismo filtro que `public_catalog`). Si no, `null` (la página da 404). Sigue STABLE, sin escrituras (ADR-205).
+
+**Alternativas descartadas.** (a) Contar los intentos fallidos en `api_rate_windows` con un cliente "fantasma": la tabla tiene FK a `api_clients` y `tenants`. (b) Imitar el límite por cliente para los inexistentes con el tope por defecto (600): el tope del cliente es configurable, así que seguiría siendo distinguible, y además dejaría que cualquiera gaste la cuota de la API de un cliente conocido. (c) No limitar el endpoint de token: pierde el freno a la fuerza bruta. (d) Loguear el mensaje SQL con `raise log`: hoy no se registra en ningún lado y el log de Postgres puede traer datos del cliente; queda el `sqlstate` en la respuesta para soporte.
+
+### Riesgos y seguimiento
+
+- Una integración que pide un token por cada llamada a más de 60 por minuto con el mismo `client_id` empieza a recibir 429 en el token (el token dura 1 hora; la guía ya pide reusarlo). Si aparece, subir el tope en la función.
+- Un tercero que conoce un `client_id` puede seguir bloqueando la emisión de tokens de ese cliente mientras inunde el endpoint (antes también, y además gastaba la cuota de la API); los tokens ya emitidos siguen funcionando.
+- Tenants con `etiquetas_pro` y sin `catalogo_publico` (sólo por un override manual: los planes con etiquetas PRO incluyen el catálogo) dejan de mostrar la ficha del QR.
+- Los mensajes de los errores de datos son más genéricos: para depurar queda el `sqlstate` (y `reason`).
+
+### Rollback
+
+Re-aplicar `_api_from_exception` de `20261109400200_api_publica_auth.sql`, `api_token_issue` de `20261228100000_api_portal_sandbox.sql` y `public_product_sheet` de `20261216100000_etiquetas_pro.sql`. Las filas del bucket `api_token_issue` en `public_rate_windows` las purga el cron.
+
+---
+
+## ADR-260: Token del link público de presupuestos guardado como hash, con varios links vigentes por presupuesto (SEC-53)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208150000_sec53_presupuesto_token_hash.sql` · **Edge:** ninguna · **Base:** ADR-122/123 (presupuestos), ADR-130 (`sale_orders.public_token_hash`), ADR-258 (SEC-54/55)
+
+### Contexto
+
+`quotes.public_token` guardaba el token del link público en texto plano. Quien pudiera leer la tabla (el equipo del negocio por el Data API: `quotes` tiene SELECT de tabla entera para `authenticated`; un backup; un volcado) podía abrir y responder el presupuesto como si fuera el cliente. Los pedidos del catálogo (`sale_orders.public_token_hash`) y los tokens de la API pública ya guardan sólo el hash.
+
+El front no relee el token: "Copiar link", WhatsApp y el email (`quote_email_prepare`) piden el link a la RPC cada vez, que hasta ahora devolvía siempre el mismo token guardado. Con sólo el hash la base ya no puede devolver un token emitido antes.
+
+### Decisión
+
+1. **Tabla `quote_public_links`** (`tenant_id`, `quote_id`, `public_token_hash` = sha256 hex, único; `created_at`, `created_by`, `revoked_at`). RLS activa, **sin policies ni grants** para `anon` / `authenticated` (sólo las RPC SECURITY DEFINER y `service_role`). Se eligió una tabla y no la columna `quotes.public_token_hash` por dos motivos: (a) un presupuesto necesita **varios links vigentes** (ver 2) y (b) una columna en `quotes` quedaba expuesta por el SELECT de tabla entera de `authenticated`; separar el hash evita pasar `quotes` a grants por columna con el front actual (`select("*")`).
+2. **Re-compartir emite un link nuevo y no invalida los anteriores.** `quote_share` y `quote_email_prepare` llaman a `_quote_link_issue`: genera un token, guarda sólo su hash y devuelve el token en claro una única vez. Rotar (invalidar el anterior en cada envío) se descartó: mandar el presupuesto por email y después copiar el link para WhatsApp rompería el link que el cliente ya tiene. Tope: **50 links vigentes por presupuesto**; el 51.º revoca el más viejo (`revoked_at`, baja lógica). Borrar el presupuesto corta todos sus links (las lecturas exigen `quotes.deleted_at is null`). Cada link nuevo deja `quote_shared` en `audit_logs` (misma condición que antes: no había token).
+3. **Front:** el detalle del presupuesto reusa el mismo link mientras el modal está abierto (misma versión y estado, nunca para un borrador), para no emitir uno por clic. Firmas y respuestas de las RPC no cambian (`{id, token}`); el front viejo funciona con la base nueva.
+4. **Expand (esta migración):** backfill del hash de cada `quotes.public_token` existente (`quote_public_links_backfill()`, idempotente, sólo `service_role`), así los links ya enviados siguen abriendo. Un presupuesto con token viejo en claro sigue devolviendo **ese mismo token** al compartir (mismo link que ya tiene el cliente). Los nuevos nunca escriben `public_token`. `quote_public_get` / `quote_public_respond` buscan sólo por `sha256(token)`.
+5. Cuerpos copiados de la última definición (`quote_share` de `20261120100100`, `quote_email_prepare` de `20261121100000`, `quote_public_get` / `quote_public_respond` de `20270208130000`) con los bloques `-- SEC-53` marcados; `tests/unit/sec53Migration.test.ts` compara la copia. Grants de funciones iguales; `grants.expected.json` suma la tabla y las dos funciones internas.
+
+**Alternativas descartadas.** (a) Columna `quotes.public_token_hash` con rotación en cada envío: rompe links ya mandados (ver 2) y expone el hash por el SELECT de `quotes`. (b) Token derivado (HMAC del id con un secreto) para poder recalcularlo: el secreto en la base vuelve a dejar los links a un volcado de distancia. (c) Cachear el token en el navegador: sólo sirve en ese dispositivo y sesión. (d) Seguir buscando también por el token en claro durante la transición: el backfill lo hace innecesario y deja una sola ruta de lectura.
+
+### Riesgos y seguimiento
+
+- **Paso de contracción (tarjeta aparte, SEC-53b):** con esta migración aplicada en producción y el front desplegado, una migración nueva (1) re-ejecuta `quote_public_links_backfill()`, (2) `update quotes set public_token = null where public_token is not null`, (3) recrea `quote_share` / `quote_email_prepare` sin el parámetro del token viejo (`_quote_link_issue` sin `p_legacy`), (4) `alter table quotes drop column public_token` (sacar también el `- 'public_token'` de `_quote_snapshot`, `quote_delete` y el campo de `Quote` en `lib/quotes/logic.ts`) y (5) borra `quote_public_links_backfill()`. Desde ahí, re-compartir un presupuesto viejo emite un link nuevo; el viejo sigue abriendo por su hash.
+- Un `quote_share` con la función vieja que confirme mientras corre la migración podría dejar un token en claro sin hash: el paso de producción re-ejecuta el backfill apenas aplicada; además el próximo `quote_share` de ese presupuesto lo repara.
+- Los links no tienen revocación manual desde la UI (sólo el tope y el borrado). Si un negocio lo pide, sumar "Revocar links" (una RPC que pone `revoked_at` a todos los vigentes).
+- `quotes.public_token` sigue legible por el equipo del negocio para los presupuestos anteriores hasta la contracción.
+
+### Rollback
+
+Re-aplicar `quote_share` de `20261120100100_presupuestos.sql`, `quote_email_prepare` de `20261121100000_presupuestos_v2.sql` y `quote_public_get` / `quote_public_respond` de `20270208130000_sec54_presupuesto_publico_estado.sql`. Los links emitidos después de SEC-53 dejan de abrir (sólo existen como hash); los anteriores siguen en `quotes.public_token`. Después: `drop function _quote_link_issue(uuid, uuid, text); drop function quote_public_links_backfill(); drop table quote_public_links;`.
+
+---
+
+## ADR-261: Venta offline sincronizada en otro turno: la fecha de registro manda en todos los reportes (PRD-70)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** ADR-077 (venta offline), OPS-26 (`tests/integration/flujo-offline-z.test.ts`), FIS-001 (fecha fiscal del comprobante offline), PRD-69 (aviso de offline en revisión)
+
+### Contexto
+
+OPS-26 dejó fijado que una venta hecha sin conexión durante el turno A, que no llegó a sincronizarse antes del cierre, queda en revisión y el dueño la puede registrar en un turno abierto B. Esa venta conserva `sales.offline_sold_at` (la hora real, dentro de A y anterior a la apertura de B) y tiene `created_at` (sincronización) y `cash_shift_id` de B. La duda era qué fecha manda en cada reporte: si un reporte agrupara por `offline_sold_at` la pondría en el período de A mientras el Z la cuenta en B, y los números no cuadrarían.
+
+Inventario (definiciones vigentes):
+
+| Reporte | Fecha / turno |
+|---|---|
+| Z (`close_cash_shift` → `cash_z_closures`) | `sales.cash_shift_id` y `cash_movements` del turno |
+| `sales_report` (total, por día, medio, categoría, cajero, producto, cliente; Reportes y resumen de /ventas) | `sales.created_at` |
+| Heatmap día × hora (`reportsApi.saleTimes`), flujo de caja (`cash_movements.created_at`), garantías | `created_at` |
+| `branch_compare_report`, `staff_productivity`, `gastro_*_report`, gestión | `created_at` |
+| Listado de ventas (/ventas, filtros y export) | `created_at` |
+| Fecha del comprobante ARCA (FIS-001) y Libro IVA | `offline_sold_at ?? created_at` (regla fiscal propia) |
+| Promociones al registrar la venta offline | hora real (`ninja.offline_sold_at`) |
+
+Ningún reporte operativo ni comercial agrupa hoy por `offline_sold_at`: el riesgo era partir la regla (comerciales por hora real, caja por registro), como se había propuesto.
+
+### Decisión
+
+1. **Una sola regla para todos los reportes operativos y comerciales: la fecha de registro** (`sales.created_at`, momento de la sincronización) **y su turno** (`sales.cash_shift_id`). No se parte la regla.
+2. `offline_sold_at` queda **informativo**: se muestra en la venta y alimenta los avisos. Las promociones siguen evaluándose a la hora real y la **fecha fiscal (FIS-001) no cambia**: el comprobante y el Libro IVA siguen la fecha de la venta real por norma de ARCA y pueden caer en otro día o mes que el reporte comercial; es intencional.
+3. **UI:**
+   - Cada venta offline muestra en el listado y en el detalle "Venta offline del dd/mm/aaaa hh:mm · sincronizada el …" (`OfflineSaleDateMark`).
+   - Reportes muestra un aviso si en el período hay ventas offline que se vendieron antes del período, otro día dentro del período, o que se vendieron en el período y se sincronizaron después (`OfflinePeriodNotice`, `reportsApi.offlineInPeriod`). Sólo cuenta: no cambia ningún número.
+   - El detalle del Z avisa cuántas ventas del turno se vendieron offline antes de su apertura (`OfflineShiftEarlierNotice`, dueño y encargado, como el aviso de PRD-69).
+4. Lógica pura en `lib/sales/offlineDate.ts` (`tests/unit/offlineDate.test.ts`); el escenario A → revisión → B se fija en `tests/integration/prd70-fecha-venta-offline.test.ts` (Z de A y B, `sales_report` por la ventana de cada turno y juntos contra la suma de los Z, caja y pagos, y las consultas de los avisos).
+
+**Por qué una sola regla y no la partida.** Los pagos (`payments.created_at`) y los movimientos de caja (`cash_movements.created_at`, `cash_shift_id`) de la venta offline nacen al sincronizar. `sales_report.by_method` suma pagos de las ventas del período: si las ventas fueran por hora real y la caja por registro, "Ventas del día" y "Caja del día" (y la suma de los Z de un día) dejarían de coincidir justo en los días con offline, y habría que cambiar unas diez RPC y consultas del cliente para mantener cada reporte coherente consigo mismo. La política offline limita la antigüedad (`max_hours`, 48 h por defecto), así que el corrimiento es acotado y el aviso lo hace visible.
+
+**Alternativas descartadas.** (a) Regla partida (comerciales por `offline_sold_at`, caja y Z por turno): ver arriba. (b) Reescribir `created_at` con la hora real al sincronizar: rompe la auditoría de cuándo entró la venta, los movimientos de caja quedarían fuera de su turno y el Z de A (foto) no la incluye. (c) Agregar los conteos de offline dentro de `sales_report`: obliga a una migración para un dato que sólo usa un aviso; la consulta aparte usa la RLS de `sales` y respeta la sucursal.
+
+### Riesgos y seguimiento
+
+- El aviso de Reportes respeta sucursal pero no los filtros de medio y categoría (es informativo); trae hasta 1000 ventas offline del período.
+- Si un día se quiere un reporte "por fecha real de venta", debe ser uno nuevo y explícito, no un cambio de los existentes.
+
+### Rollback
+
+Revertir el PR (sólo UI, consultas de lectura y tests; sin migración).
+
+---
+
+## ADR-262: "Verificar cadena" en el panel interno con una RPC envoltorio que audita (SEC-41)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208170000_sec41_audit_chain_verified.sql` · **Edge:** ninguna · **Base:** ADR-083 (cadena), ADR-207 (ancla, SEC-40), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+`audit_chain_verify(tenant)` y `audit_chain_verify_anchor(fecha)` existían sólo para SQL: no había botón en `/internal` y ninguna dejaba rastro, así que el staff podía revisar la cadena de un negocio sin que quedara en `audit_logs` (principio 3). Además `audit_chain_verify_anchor` pide una fecha y la tabla `audit_anchors` no tiene acceso para `authenticated`, así que el front no podía saber cuál es la última ancla.
+
+### Decisión
+
+1. **RPC nueva `internal_audit_chain_verify(p_tenant, p_from_seq default null)`**, SECURITY DEFINER, mismo guard que las otras dos (staff en `internal_scope()` o `service_role`; todos los niveles internos leen auditoría cross-tenant, docs/06 §3). No se redefine `audit_chain_verify` (no hay cuerpos copiados): llamarla desde SQL o desde la Edge del ancla sigue sin escribir nada.
+2. Devuelve `{ ok, chain, anchor, verified_at }`: `chain` es el resultado de `audit_chain_verify` con cada problema enriquecido con su fila (`row`: id, seq, created_at, action, entity_type; `null` si no existe, p. ej. `tail_missing`); `anchor` es la última fila de `audit_anchors` verificada con `audit_chain_verify_anchor`, con la cabeza anclada del negocio, `tenant_ok` (sin problemas de ese negocio ni `digest_mismatch`) y el total de problemas del ancla. `ok` = cadena ok y ancla del negocio ok; un negocio sin cabeza anclada (sin filas selladas ese día) no es un problema.
+3. **Auditoría:** inserta `audit_chain_verified` (`entity_type = 'audit_chain'`, `entity_id` = negocio, actor = el staff, `after_data` con el resumen: ok, checked, seqs, tipos de problema, fecha del ancla) en la cadena del propio negocio, después de verificar y antes de responder. Queda visible en el visor del dueño como acción del staff, igual que los accesos como el negocio.
+4. **UI:** tarjeta "Integridad de la cadena" arriba del timeline de la pestaña Auditoría (`components/internal/AuditChainVerifyCard.tsx`, mutación de TanStack Query que refresca el timeline). Con 20.000 filas o más la verificación es parcial y ofrece "Seguir desde #N" (`p_from_seq`).
+
+### Riesgos y seguimiento
+
+- Verificar el ancla recorre todas las cabezas del día (un index lookup por negocio): barato hoy; si crece mucho, filtrar por negocio en una variante de `audit_chain_verify_anchor`.
+- Cada clic suma una fila a la cadena del negocio. Sin tope: es una acción manual del staff.
+- Sin screenshots: el repo no tiene un harness visual local sin credenciales de producción (la receta `/verify` usa prod).
+
+### Rollback
+
+`drop function public.internal_audit_chain_verify(uuid, bigint);` y sacar la tarjeta de la pestaña. Las filas `audit_chain_verified` quedan (la auditoría es inmutable).
+
+---
+
+## ADR-263: Extensiones en public aceptadas (pg_net, pg_trgm) (SEC-18)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** SEC-04 (`deploy-check --advisors`, `scripts/security-baseline.json`), PLT-49 (`20270207220000_plt49_busqueda_sin_acentos`, `unaccent` en `extensions`)
+
+### Contexto
+
+El advisor de seguridad de Supabase `extension_in_public` (WARN) marca dos extensiones instaladas en el schema `public`: `pg_net` (`20260608420000_email_autosend.sql`) y `pg_trgm` (`20260608380000_tiendita_catalogs.sql`, repetida sin schema en `20270207220000_plt49_busqueda_sin_acentos.sql`). Las dos se crearon con `create extension if not exists …` sin `with schema`. El resto ya está fuera de `public`: `pgcrypto` en `extensions` (default de Supabase), `pg_cron` en `pg_catalog`/`cron`, `unaccent` en `extensions` (PLT-49, explícito).
+
+Inventario de índices que usan las clases de operadores de `pg_trgm`, sacado de `supabase/migrations/` (grep de `gin_trgm_ops`, `gist_trgm_ops`, `similarity(`, `word_similarity`, `%`, `<%`, `%>`, `<->`):
+
+| Índice | Tabla | Expresión | Migración |
+|---|---|---|---|
+| `catalog_products_titulo_trgm_idx` | `public.catalog_products` | `gin (titulo gin_trgm_ops)` | `20260608380000_tiendita_catalogs.sql` |
+| `catalog_items_titulo_trgm_idx` | `public.catalog_items` | `gin (titulo gin_trgm_ops)` | `20261111200000_catalogo_maestro_ean.sql` |
+| `products_search_text_trgm_idx` | `public.products` | `gin (public.product_search_text(name, sku, barcode, plu, tags) gin_trgm_ops)` | `20270207220000_plt49_busqueda_sin_acentos.sql` |
+| `customers_search_text_trgm_idx` | `public.customers` | `gin (public.customer_search_text(name, document_number, phone) gin_trgm_ops)` | `20270207220000_plt49_busqueda_sin_acentos.sql` |
+
+No hay índices `gist_trgm_ops` ni llamadas a `similarity()` / `word_similarity()` ni a los operadores trigram (`%`, `<%`, `%>`, `<->`): los cuatro índices sirven a `ilike` / `like` (catálogo maestro, Tiendita, `product_search`, `customer_search`). `gin_trgm_ops` aparece sin calificar en las cuatro definiciones.
+
+`pg_net` deja sus objetos en el schema `net` (`net.http_post`, `net.http_get`, colas `net.http_request_queue` / `net._http_response`); lo que queda en `public` es sólo el registro de la extensión. Lo usan unas 25 migraciones (crons de ARCA, Mercado Libre, envíos, delivery, cotización, NubCeo, billing, alertas, backups, emails automáticos y otros) vía `net.http_*`.
+
+### Decisión
+
+1. No se mueve ninguna de las dos. Quedan aceptadas en `public`.
+2. `scripts/security-baseline.json` suma `extension_in_public` con `max: 2` y severidad `error`: si aparece una tercera extensión en `public`, `deploy-check --advisors` (drift nocturno) da A1. El test `tests/unit/deployCheckAdvisors.test.ts` fija el umbral y el caso de la tercera extensión.
+3. Regla para migraciones nuevas: toda extensión nueva va con `create extension if not exists <x> with schema extensions` (como `unaccent` en PLT-49).
+4. Se revisa si Supabase ofrece un camino soportado para mover `pg_net`, o si se rehace la búsqueda del catálogo por otro motivo (ahí se aprovecha para mover `pg_trgm`).
+
+### Por qué no se mueven
+
+**`pg_trgm`.** Es relocatable (`alter extension pg_trgm set schema extensions`), pero el cambio no es gratis:
+- Los cuatro índices quedan atados por OID a la opclass y sobreviven el `set schema`, pero su definición pasa a deparsearse como `extensions.gin_trgm_ops`. Si en cambio se mueve con drop/create (la otra vía), los cuatro índices se caen y hay que reconstruirlos; `products` y `customers` son tablas calientes y, como ya advierte PLT-49, un `create index` sin `CONCURRENTLY` frena las escrituras (ventas) mientras se arma.
+- Las migraciones ya aplicadas son inmutables: siguen diciendo `create extension if not exists pg_trgm` (sin schema) y `gin_trgm_ops` sin calificar. En una base nueva (local, CI, restore) se crearía en `public` y los índices resolverían la opclass por `search_path`; producción quedaría distinta del repo (drift) salvo con una migración correctiva que haga el `set schema` en todos los entornos, y cualquier índice nuevo tendría que calificar `extensions.gin_trgm_ops`.
+- Las funciones fijan `search_path = public, pg_temp` (SEC-15/SEC-16): una función que use `similarity()` o `%` dejaría de encontrarlos con la extensión en `extensions`. Hoy ninguna los usa, pero sería una trampa para la próxima.
+- PostgREST no expone nada de `pg_trgm` que el front use; moverla no cambia el Data API, pero tampoco gana nada visible: el riesgo que marca el advisor (objetos de la extensión expuestos en el schema de la API) es bajo para `pg_trgm`, cuyas funciones son de cálculo puro sobre texto.
+
+**`pg_net`.** No es relocatable (`alter extension pg_net set schema` falla). Moverla obliga a `drop extension pg_net` + `create extension pg_net with schema extensions`, lo que borra la cola y las respuestas pendientes de `net` y, en la ventana, rompe todos los crons y triggers que llaman `net.http_*`. Supabase la gestiona como extensión de plataforma (Database Webhooks la usa) y esa operación no se puede hacer de forma segura desde una migración versionada. Sus funciones viven en `net`, no en `public`, así que el registro en `public` no expone nada nuevo por PostgREST.
+
+### Alternativas descartadas
+
+- Mover `pg_trgm` con una migración `alter extension … set schema extensions`: posible, pero deja migraciones viejas y nuevas con supuestos distintos sobre dónde está la opclass, sin una mejora de seguridad concreta. Se reconsidera junto con un rediseño de la búsqueda.
+- Silenciar el lint sin umbral: no avisaría si alguien agrega una extensión nueva en `public`.
+
+### Riesgos y seguimiento
+
+- Si Supabase cambia el nivel del lint a ERROR, el umbral lo cubre igual (no da A3 porque está en el baseline).
+- Si se instala otra extensión sin `with schema`, el drift nocturno corta con A1: corregir la migración, no subir el umbral.
+
+### Rollback
+
+Revertir el PR (sólo docs, baseline y test; sin migración).
+
+---
+
+## ADR-264: Los reportes agrupan por día y hora de Argentina, no por UTC (PRD-72)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208180000_prd72_reportes_dia_local.sql` · **Edge:** ninguna · **Base:** PRD-70 (ADR-261, inventario de fechas de los reportes)
+
+### Contexto
+
+En el inventario de PRD-70 apareció que `sales_report.by_day` agrupaba con `date_trunc('day', created_at)` sobre `timestamptz`. La sesión de la base corre en UTC, así que una venta de las 22:30 de Argentina (01:30 UTC del día siguiente) caía en el día siguiente en "Evolución de ventas", mientras `branch_compare_report` y `owner_dashboard_stats` ya usaban el día local. En el cliente, el heatmap día × hora y el flujo de caja por día usaban la zona del navegador.
+
+No existe una zona horaria por negocio: todo el sistema usa la zona fija `America/Argentina/Buenos_Aires` (más de 200 usos en migraciones; `AR_TZ` en `lib/sales/salesList.ts`).
+
+### Decisión
+
+1. **Zona de los reportes: `America/Argentina/Buenos_Aires`**, la misma que el resto del sistema. No se crea un concepto de zona por negocio (no hay clientes fuera de Argentina; si aparecen, es una feature propia).
+2. **Servidor:** `sales_report.by_day` usa `(created_at at time zone 'America/Argentina/Buenos_Aires')::date`. `internal_tenant_360` ("ventas de hoy" de la ficha 360 interna) cuenta desde las 00:00 de Argentina. Copias exactas de su última definición con las líneas marcadas (`tests/unit/prd72Migration.test.ts`); grants iguales.
+3. **Cliente:** `lib/reports/localDay.ts` (`arDayKey`, `arWeekdayHour`, `arDayStartIso`). El heatmap (`hourMatrix`) y el flujo de caja (`cashFlowByDay`) agrupan por día y hora de Argentina; los límites del rango de Reportes (y del período anterior) son la medianoche de Argentina del día elegido en el calendario. Con el navegador en Argentina no cambia nada; en otra zona, el cliente coincide con el servidor.
+4. **Auditoría sin cambios** (ya usan el día local o no agrupan por fecha): `branch_compare_report`, `owner_dashboard_stats.by_hour`, `report_profitability`, `report_dead_stock`, `ai_sales_summary`, `customer_360_*`, `staff_productivity`, `gastro_*_report`.
+5. **Fecha fiscal fuera de alcance:** `report_iva_ventas`, `libro_iva_data` y `cbte_fch` de ARCA ya usan el día de Argentina; no se tocan.
+
+### Riesgos y seguimiento
+
+- Los días históricos de "Evolución de ventas" cambian para las ventas de 21:00 a 24:00 (pasan a su día real). Los totales del período no cambian.
+- Quedan pantallas fuera de Reportes que arman el día con la zona del navegador o con `-3 h` fijo (p. ej. tesorería, impuestos, logística). En Argentina dan lo mismo; si se quiere unificar, usar `lib/reports/localDay.ts`.
+
+### Rollback
+
+Revertir el PR y aplicar una migración que recree `sales_report` (copia de `20270202160000`) e `internal_tenant_360` (copia de `20261107100200`).
+
+---
+
+## ADR-265: Panel interno de crons, sólo lectura, con una RPC acotada a 7 días (OPS-37)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208210000_ops37_internal_cron_status.sql` · **Edge:** ninguna · **Base:** OPS-32 (ADR-220), OPS-33 (ADR-228), OPS-35 (ADR-229)
+
+### Contexto
+
+Los ~47 jobs de pg_cron sólo se veían por SQL. 24 son `net.http_post` a Edges: para pg_cron "succeeded" sólo significa que el pedido quedó en la cola de pg_net (`net._http_response` dura unas horas y no se puede ligar al job). `cron.job_run_details` sólo tiene el índice pkey (`runid`) y retiene 14 días (OPS-33); prod tuvo un incidente de Disk IO el 2026-12-26 (ADR-201).
+
+### Decisión
+
+1. **RPC `internal_cron_status()`** (`security definer`, `set search_path = ''`, `stable`, `statement_timeout` 10 s): una fila por job de `cron.job` con `jobid`, `jobname`, `schedule`, `active`, `kind` (`http` si el comando contiene `net.http_`, si no `sql`), última corrida (inicio, fin, estado, `return_message` recortado a 300), fallos en 1 h / 24 h / 7 d y corridas en 7 d. Guard igual que SEC-41 (ADR-262): staff con `internal_scope()` o `service_role`; si no, 42501. `execute` para `authenticated` (guard adentro) y `service_role`; nada para `public`/`anon`. Lectura pura: no escribe `audit_logs` (`internalRpcAudit` sólo exige auditoría a las volatile que escriben).
+2. **Costo acotado:** las últimas 120.000 corridas por `runid` (backward index scan con `LIMIT`, el patrón de OPS-32; 7 días son ~90.000 a ~530/h), filtradas por `start_time`; la última corrida de cada job se busca por pkey. Un job sin corridas en 7 días sale con `last_*` en null. El panel no se refresca solo (`staleTime` 60 s, sin refetch al volver a la pestaña; botón "Actualizar").
+3. **`/internal/ops/crons`** (entrada "Crons" en el menú, debajo de Incidentes): rojo si falló en la última hora o está trabado; ámbar si tuvo fallos en 24 h; "Pausado" si `active = false`. "Trabado" = la última corrida es más vieja que 2× el intervalo + 1 min. El intervalo es el **hueco más largo** entre corridas en una semana (`lib/internal/cronStatus.ts#cronIntervalMs`: `N seconds`, `@hourly`/`@daily`/`@weekly` y cron de 5 campos con día del mes y mes en `*`); "cada 5 min de 05 a 08 UTC" cuenta como ~20 h. Si el schedule no es simple (mensual, nombres), no hay aviso de trabado. Los jobs `http` llevan la nota "OK = pedido encolado".
+4. **Sólo lectura:** sin pausar ni editar jobs desde el panel (eso sigue siendo una migración).
+5. El menú interno marca sólo la sección más específica (`/internal/ops/crons` no marca también Incidentes).
+
+### Riesgos y seguimiento
+
+- Si el ritmo de corridas crece más de ~30 % (más de 120.000 en 7 días), los fallos de 7 d se subcuentan para los días más viejos. Se ve en `runs_7d`; la salida es subir el `LIMIT` o un índice por `start_time` (pg_cron no lo trae).
+- El resultado real de las Edges sigue sin verse acá (OPS-38: corridas de las Edges de cron).
+
+### Rollback
+
+Revertir el PR y `drop function public.internal_cron_status();`.
+
+---
+
+## ADR-266: Policies PERMISSIVE consolidadas y appointments_staff_own_select otra vez RESTRICTIVE (SEC-20)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208200000_sec20_policies_consolidadas` · **Edge:** ninguna · **Base:** ADR-052 (`internal_scope()`), H39 (`staff_sees_own_only`), ADR-115/FIS-048 (cobranza de la plataforma)
+
+### Contexto
+
+El advisor de rendimiento `multiple_permissive_policies` de producción marca 38 hallazgos en 13 tablas: dos policies PERMISSIVE para el mismo rol y comando, que Postgres evalúa las dos en cada fila. Las 13 caen en tres casos:
+
+1. `coupons`, `delivery_zones`, `menus`, `menu_windows`, `product_menus`: `<t>_select` (miembro del negocio) y `<t>_write` FOR ALL (dueño o encargado), las dos sin `to` (rol `public`), así que se solapan en SELECT para todos los roles (`anon`, `authenticated`, `authenticator`, `dashboard_user`…).
+2. `tenant_billing_terms`, `platform_charges`, `platform_charge_lines`, `platform_billing_mode_changes`, `platform_transfer_reports`, `platform_documents`, `platform_document_lines`: `<t>_staff` y `<t>_owner`, las dos `for select to authenticated`.
+3. `appointments`: `appointments_tenant_isolation` (FOR ALL) y `appointments_staff_own_select`. H39 (`20260608550000`) creó esta última **RESTRICTIVE**, pero `20260608640000_perf_appointments_rls_initplan` la recreó sin `as restrictive` y quedó PERMISSIVE. Su USING no mira `tenant_id`, así que sumada con OR a la de aislamiento dejaba a cualquier usuario autenticado leer los turnos de **otros negocios** (basta con que su negocio activo no tenga `staff_sees_own_only`, o no tener negocio), y además anulaba `staff_sees_own_only`. Fuga de aislamiento multi-tenant que el advisor destapó.
+
+### Decisión
+
+1. **Caso 1: se divide el FOR ALL.** `<t>_write` se reemplaza por `<t>_insert`, `<t>_update` y `<t>_delete` con el mismo predicado (USING y WITH CHECK copiados). `<t>_select` no cambia: la lectura combinada era `select OR (select AND dueño/encargado)`, que es `select`. Mismo patrón que `20260604121000_perf_rls_initplan`.
+2. **Caso 2: OR en una sola `<t>_select`** (`for select to authenticated`), `using ((staff) or (owner))` con las expresiones copiadas. El staff sigue entrando por lo mismo que hoy: `internal_scope()` en cinco tablas y `platform_staff_billing_role() in ('cobranzas','admin','super_admin')` (que ya exige `internal_scope()`) en `platform_documents` / `platform_document_lines`. Ningún `is_internal()`.
+3. **Caso 3: `appointments_staff_own_select` vuelve a ser RESTRICTIVE** con la expresión de `20260608640000`. No se fusiona con OR: fusionarla mantendría la fuga. Es un cambio de acceso deliberado: (a) nadie ve turnos de otro negocio; (b) con `staff_sees_own_only` activo, el staff que no es dueño ve sólo sus turnos y los sin profesional, como documenta el roadmap (H39). El staff interno nunca tuvo acceso directo a `appointments` por una policy (sólo por la fuga): queda sin acceso directo, como el resto de la agenda.
+4. Expresiones copiadas verbatim de su última definición, con las llamadas ya envueltas en `(select …)` como las dejaron en `pg_policies` `20261106200000` y `20261108500000` (initplan). RESTRICTIVE ajenas (`appointments_driver_scope` y demás) no se tocan. Sin begin/commit propios: la CLI aplica la migración en una transacción.
+5. **Guardarraíl de catálogo:** `rls_multiple_permissive_policies()` (SECURITY DEFINER, `search_path = ''`, sólo `service_role`) lista las tablas de `public` con 2+ PERMISSIVE para el mismo rol y comando (FOR ALL cuenta en los cuatro comandos; el rol `public` choca con cualquiera). El job `rls` exige 0 filas fuera de una allowlist, hoy vacía.
+
+### Tests
+
+- `tests/unit/sec20Migration.test.ts`: parsea `supabase/migrations/`, toma la última definición de cada policy reemplazada y verifica que cada expresión nueva sea exactamente la original (insert/update/delete) o el OR de las dos (cobranza), que `appointments_staff_own_select` conserve la expresión y vuelva a RESTRICTIVE, que todo quede initplan y sin `is_internal()`.
+- `tests/integration/rls-sec20-policies.test.ts` (job `rls`): A ve lo suyo y B no en cada tabla; el cajero lee y no escribe en el catálogo gastronómico; staff con header ve los dos negocios en cobranza (sin header, nada; `platform_documents` sólo con Cobranzas); anon nada; `appointments` sin fuga y con `staff_sees_own_only`; catálogo sin multiple permissive y guardarraíles de RLS en 0.
+- `supabase/security/grants.expected.json`: cuenta de policies por tabla y la función nueva.
+
+### Riesgos y seguimiento
+
+- Negocios con `staff_sees_own_only = true` en producción: sus cajeros/encargados pasan a ver sólo sus turnos (lo que el dueño eligió). Revisar cuántos lo tienen antes de aplicar (`select count(*) from pos_settings where staff_sees_own_only`).
+- Si una RPC SECURITY INVOKER leía turnos de otro negocio apoyada en la fuga, deja de verlos: no se encontró ninguna (las de agenda son DEFINER o filtran por `current_tenant_id()`).
+- Policy nueva con OR de dos predicados: escribirla consolidada desde el principio; el job `rls` corta si aparecen dos PERMISSIVE para el mismo rol y comando.
+
+### Rollback
+
+Migración nueva que recree `<t>_write` FOR ALL, `<t>_staff` / `<t>_owner` y `appointments_staff_own_select` PERMISSIVE con las expresiones de esta migración (la última reabre la fuga: no recomendado), y borre la función.
+
+## ADR-267: El guard de rol corre antes que la búsqueda de la fila; matriz con entidades reales y sonda del cajero (OPS-27b)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208220000_ops27b_guard_antes_lookup.sql` · **Edge:** ninguna · **Base:** ADR-219 (matriz RPC × rol, OPS-27), ADR-071 (viewer no escribe nunca)
+
+### Contexto
+
+La matriz de OPS-27 (`tests/integration/rpc-matriz-roles.test.ts`) llama cada RPC de escritura como `viewer` con IDs de relleno. 130 entradas del manifiesto estaban marcadas `viewer: "datos"`: la RPC contestaba `*_not_found` / `invalid_*` antes de llegar al control de rol, así que no estaba probado que el guard existiera. En varias (cobros en espera, `customer_note_add`, `cash_drawer_open`) el único corte del viewer era el trigger `role_write_guard` de la tabla, o ninguno. La frontera cajero / encargado / dueño del manifiesto era sólo declarativa.
+
+### Decisión
+
+1. **Guard primero (migración).** 25 funciones, cada una copia de su última definición más un guard al principio marcado `-- OPS-27b`, con el mismo errcode y mensaje que el guard que ya cortaba después (el original queda donde estaba: los roles autorizados recorren el mismo camino):
+   - `member_role_in(negocio) = 'viewer'` → `forbidden_read_only` (42501, igual que `trg_role_write_guard`): `_pc_lock_for_user` (cubre `ack_`, `cancel_`, `complete_`, `update_pending_charge` y `replace_pending_charge_intent`), `_pc_on_close`, `park_pending_charge`, `mark_pending_charge_shared`, `open_cash_shift`, `close_cash_shift`, `cash_shift_save_count`, `cash_drawer_open`, `log_cart_removal`, `return_sale`, `redeem_store_credit_voucher`, `register_production`, `customer_note_add`, `customer_attachment_add`. Sólo corta al viewer: staff interno sin membresía, cron y service_role siguen igual.
+   - Logística, `stock_my_role()` null o viewer → `forbidden` (42501, igual que `_dispatch_lock` / `_order_assert` / `_logi_assert`): `_dispatch_lock` (cubre las `dispatch_*` que lo llaman en el `declare`), `dispatch_cancel` (también adelanta `cancel_requires_manager`), `dispatch_create_for_sale`, `dispatch_check_justify`, `dispatch_check_reset`, `dispatch_scan`, `route_remove_stop`.
+   - `config_override_copy` / `_set`: `is_tenant_manager()` → `forbidden` antes de validar argumentos. `stock_adjustment_decide` / `_decide_many`: `_stock_can_approve` → `forbidden_approver` antes de buscar el ajuste (`_decide_many` antes devolvía 2xx con el error adentro).
+   - `tests/unit/ops27bMigration.test.ts` compara cada copia con su origen (sin las líneas marcadas), verifica que el guard quede antes de cualquier `select` o helper de búsqueda, grants y SECURITY DEFINER/INVOKER iguales, y que nadie la redefina después.
+2. **Entidades reales.** La matriz siembra una sucursal (y otra para traslados), caja, turno abierto, producto, cliente, depósito, ajuste pendiente y traslado pendiente de aprobación; `REAL_ARGS` pasa esos IDs (y valores válidos donde había una validación de argumentos) a 24 RPC de caja, stock, depósitos, traslados y clientes. El test falla si la siembra falla.
+3. **Sonda del cajero.** Toda RPC de mínimo `manager` u `owner` se llama también como `cashier` (después del viewer, sobre las mismas entidades) y tiene que dar error de permiso. Nueva marca `cashier: "datos" | "trigger"` con el mismo trinquete.
+4. **Mínimos corregidos** con lo que mostró la sonda: `create_sale`, `complete_pending_charge` (el guard de encargado es sólo para `p_force`), `dispatch_deliver` (el de encargado es sólo para el override), `cash_drawer_open`, `log_cart_removal`, `cash_shift_save_count` (capacidad `cash.close`) pasan a `cashier`; `config_override_copy` / `_set` a `manager` (guard `is_tenant_manager`); `register_heartbeat` a `member` (telemetría de la caja).
+
+### Resultado
+
+- `viewer: "datos"`: de 130 a 81 (49 pasan a error de permiso: 30 por la migración, 19 por las entidades reales, de las cuales 6 necesitaron además el guard nuevo).
+- `cashier: "datos"`: 26 RPC de manager / owner donde el cajero recibe un error de datos antes del guard.
+- Quedan sin entidad real (deuda documentada, con nota en el manifiesto): gastronomía (mesas, comandas, delivery propio, reservas, lista de espera: ~35), pedidos de venta y reservas de stock (~10), ventas pausadas (5), remitos (3), movimientos entre depósitos, supervisor / PIN, Z, presupuestos, permisos y tickets. Requieren armar órdenes con ítems, supervisores con PIN o configuración fiscal.
+
+### Riesgos
+
+- Un viewer (o un usuario sin rol en logística) que antes recibía `*_not_found` con un ID inexistente ahora recibe el error de permiso: ningún flujo de la UI lo usa.
+- `stock_adjustment_decide_many` para quien no puede aprobar pasa de 2xx con errores a excepción `forbidden_approver` (la UI no muestra la acción a quien no aprueba).
+- En `customer_note_add` / `customer_attachment_add` la búsqueda del cliente está en el `declare` (`_c360_assert`): el guard queda primero en el cuerpo, no antes de esa búsqueda.
+
+### Rollback
+
+Migración nueva que recree las 25 funciones desde su origen (el archivo indicado en cada bloque de `20270208220000`). El test y el manifiesto vuelven con el revert del PR.
+
+---
+
+## ADR-268: Las Edge de cron registran su resultado con withJobLog y ops_job_runs (OPS-38)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208230000_ops38_job_runs.sql` · **Edge:** 15 (envoltorio, sin cambio de lógica) · **Base:** OPS-35 (ADR-229), OPS-37 (ADR-265), ADR-070 (`withWebhookLog`)
+
+### Contexto
+
+Para pg_cron un job `net.http_post` "succeeded" sólo significa que el pedido quedó en la cola de pg_net (ADR-265). Lo que contesta la Edge (`{"processed":0,"sent":0,"failed":0,...}`, un 500, un 403 por el secreto) se perdía: no había log estructurado ni incidente si una corrida fallaba entera o en parte.
+
+### Decisión
+
+1. **`supabase/functions/_shared/jobLog.ts` · `withJobLog(name, handler)`**, mismo patrón que `withWebhookLog` (ADR-070). Sólo mira los pedidos del cron (POST con header `X-Cron-Secret`, sin leer su valor); el resto (panel, staff, usuarios de las Edge mixtas como `arca_wsfe`, `catalog_sync`, `process_pending_emails`, `platform_fx_sync`) pasa directo al handler. Mide la duración y, si la respuesta es JSON, toma `processed` / `failed` (número o largo de la lista; también dentro de `result`) y el código `error` de un **clon** de la respuesta: el body del llamador no se toca. Una excepción se vuelve a lanzar (Deno responde 500 como antes).
+2. **Estado:** `error` si lanza o responde ≥ 400 (salvo 409/429, "ocupado"); `failed` si `failed > 0`; si no, `ok`.
+3. **Salidas**, en segundo plano (`EdgeRuntime.waitUntil`) y tragando cualquier error: una línea `{"evt":"job_run",...}` en el log; `ops_incident_upsert('edge', 'job:<jobname>', high|medium)` si no es ok; `ops_job_run_record(...)`. Nunca el body del pedido ni secretos; el error pasa por `errorText` (tapa Bearer/access_token) y `ops_redact`, recortado a 300.
+4. **Nombre = `jobname` de pg_cron** (no la carpeta), así el panel los cruza: `ml_worker` atiende cuatro jobs y elige el nombre por el `mode` del body (`cronMode`, leído de un clon).
+5. **`ops_job_runs`** (RLS sin policies, sin grants para anon/authenticated; tabla de plataforma, sin `tenant_id`). `ops_job_run_record` (SECURITY DEFINER, sólo `service_role`) inserta, borra las filas de **ese** job de más de 14 días (índice `(job_name, started_at desc)`) y, si la corrida es ok, **resuelve** el incidente `edge/job:<name>` abierto. `internal_job_runs_last()` (guard de `internal_cron_status`) devuelve la última corrida por job y errores/corridas en 24 h.
+6. **`/internal/ops/crons`:** los jobs http con datos muestran la línea "Edge: OK / Con fallos / Error · N procesados · M fallidos · duración · hora" y los errores en 24 h; sin datos queda la nota "OK = encolado". La salud del job (rojo/ámbar) no cambia.
+
+Edge envueltas (jobname → carpeta): account-reminders → `account_reminders`, alerts-email → `alerts_email`, arca-wsfe → `arca_wsfe`, catalog-sync-continue → `catalog_sync`, delivery-channels → `delivery_channel_worker`, dispatch-system-emails → `process_pending_emails`, ml-full-sync → `ml_full`, ml-worker / ml-reconcile / ml-tokens / ml-reputation → `ml_worker`, nubceo-sync → `nubceo_sync`, pending-charges-sync → `pending_charges_sync`, platform-fx-sync → `platform_fx_sync`, platform-mp-amount-sync → `mp_update_subscription_amount`, platform-mp-reconcile → `platform_mp_reconcile`, settlements-sync → `settlements`, shipping-worker → `shipping`.
+
+### Riesgos y seguimiento
+
+- `catalog_sync` responde 202 y sigue en segundo plano: se registra la aceptación, no el resultado del procesamiento.
+- Volumen: ~5 jobs por minuto ≈ 7.000 filas/día, ~100.000 con la retención de 14 días.
+- Si la Edge se despliega antes que la migración, las RPC fallan (404) y sólo queda la línea de log y el incidente; nada se rompe. Orden recomendado: migración, después Edges.
+- `audit-anchor` (`audit_anchor`) no se envolvió (fuera del alcance de OPS-38).
+
+### Rollback
+
+Revertir el PR y redesplegar las 15 Edge; `drop function public.internal_job_runs_last(); drop function public.ops_job_run_record(text, timestamptz, integer, text, integer, integer, integer, text); drop table public.ops_job_runs;`.
+
+## ADR-269: Tablas con RLS sin policies quedan así, documentadas y bajo control (SEC-17)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208240000_sec17_tablas_service_role.sql` · **Edge:** no · **Base:** SEC
+
+### Contexto
+
+El advisor `rls_enabled_no_policy` marca 52 tablas en producción (54 en el repo con `ops_job_runs` y `quote_public_links`). Son tablas de secretos, tokens, rate limits, caches, auditoría y operación que sólo usan Edge Functions, crons y RPC `SECURITY DEFINER`. En producción ninguna tiene grants para anon o authenticated (relevado 2026-12-30), y en una base nueva tampoco (`grants.expected.json`, paridad estricta).
+
+### Decisión
+
+1. Se quedan con RLS y sin policies. **No** se agregan policies "deny all" para callar el advisor.
+2. Cada una lleva en su comentario la marca `service_role only (RLS sin policy a propósito, SEC-17)`; si ya tenía comentario, la marca se agrega al final.
+3. Lista con grupo y motivo en `supabase/security/service-role-tables.json`. Tests en `quality` (contra `grants.expected.json`) y en `rls` (contra el catálogo local): toda tabla en ese estado está en la lista, sin privilegios de tabla ni de columna para anon/authenticated, y la lista no tiene sobras. Una tabla nueva así obliga a decidir.
+4. Sin revokes: no hacen falta (ver contexto).
+
+### Rollback
+
+Revertir el PR. Los comentarios quedan (son inocuos); para quitar la marca, `comment on table public.<t> is <texto anterior>`.
+
+## ADR-270: El número de cierre Z del negocio lleva índice único; el lock sigue en el trigger (PRD-75)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270208250000_prd75_z_numero_unico.sql` · **Edge:** no · **Base:** ADR-080
+
+### Contexto
+
+PRD-75 (de OPS-43) señaló que `close_cash_shift` calcula `max(z_number) + 1` sin lock y que `cash_z_closures` no tiene índice único `(tenant_id, z_number)`. Revisando las migraciones vigentes: `z_number` es **por negocio**, `store_z_number` por sucursal y `register_z_number` por caja. Los tres los asigna el trigger `BEFORE INSERT` `czc_numbering` (ADR-080, `SECURITY DEFINER`) bajo `pg_advisory_xact_lock('czc:' || tenant_id)`, y pisa lo que calculó `close_cash_shift`; vale para todo escritor (cierre normal, offline, Z a pedido). La sucursal y la caja ya tenían índice único; el negocio no. Producción: 6 filas, 0 duplicados.
+
+### Decisión
+
+1. Índice único `czc_tenant_z_number_key` sobre `(tenant_id, z_number)` (`if not exists`, tabla chica, sin `CONCURRENTLY`).
+2. **No** se recrea `close_cash_shift` ni se agrega otro lock: el del trigger ya serializa por negocio, que es el alcance exacto de los tres correlativos. Un segundo lock sería redundante y otra copia de 200 líneas que mantener.
+3. Test de migración (`quality`) que exige que la última `trg_czc_numbering` tome el lock por negocio antes del `max + 1`; test de integración (`rls`) con cierres simultáneos de dos cajas de la misma sucursal y un duplicado manual rechazado por el índice.
+
+### Rollback
+
+`drop index if exists public.czc_tenant_z_number_key;` (no hay datos que revertir).

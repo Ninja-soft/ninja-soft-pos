@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.2.13",
+    "date": "2026-12-30",
+    "time": "20:59",
+    "title": "Notas de crédito parciales y más seguridad",
+    "changes": [
+      "Podés hacer notas de crédito por una parte de la factura, con el importe exacto al centavo.",
+      "Si el mail del comprobante con CAE no salió, el sistema lo vuelve a enviar solo.",
+      "Los reportes cuentan los días en hora argentina y las ventas sin conexión se toman por su fecha de registro.",
+      "El usuario de solo lectura ya no ve botones de acciones que no puede hacer.",
+      "El número de cierre Z no se puede repetir dentro del mismo negocio.",
+      "Los links públicos de presupuestos y de seguimiento de pedido controlan que el negocio esté activo y que el link no haya vencido.",
+      "Más controles de seguridad en la agenda de turnos, la API pública, la ficha QR de productos y los mails de pedido.",
+      "Consultas más rápidas gracias a nuevos índices en la base de datos."
+    ]
+  },
+  {
     "version": "0.2.12",
     "date": "2026-12-29",
     "time": "22:26",

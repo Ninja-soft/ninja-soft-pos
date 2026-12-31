@@ -193,6 +193,16 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270206113000_sec48_backup_soporte.sql",
     sql: "revoke all on table public.tenant_backups from public, anon, authenticated;",
   },
+  // SEC-53 (ADR-260): hashes de los links públicos de presupuestos; sólo por RPC / service_role.
+  quote_public_links: {
+    migration: "20270208150000_sec53_presupuesto_token_hash.sql",
+    sql: "revoke all on table public.quote_public_links from public, anon, authenticated;",
+  },
+  // OPS-38 (ADR-268): resultado de las corridas de cron de las Edge; escribe service_role, el staff lee por RPC.
+  ops_job_runs: {
+    migration: "20270208230000_ops38_job_runs.sql",
+    sql: "revoke all on table public.ops_job_runs from public, anon, authenticated;",
+  },
 };
 
 describe("grants-migration", () => {

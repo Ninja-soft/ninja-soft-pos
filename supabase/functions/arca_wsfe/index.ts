@@ -26,6 +26,9 @@
 // comprobante ya se había mandado por email sin CAE, se reenvía con los datos
 // de la factura (arca_cae_email_enqueue decide e idempotencia cae:{doc_id};
 // sale con el email del negocio, sendTenantEmail). Flag arca_settings.email_on_cae.
+// FIS-071 (ADR-257): también con CAEA. El worker sólo encola; el cron manda al
+// final del tick (arca_cae_email_claim / _finish: lease, backoff, tope de 5
+// intentos, guarda contra send_receipt_email) con timeout de 8 s por envío.
 //      staff interno (app_metadata.is_internal):
 //        { action: "platform_set_cuit" | "platform_generar_csr" | "platform_subir_certificado" | "platform_subir_par" (ADR-133; con `cuit` opcional de la empresa titular), ... }
 //
@@ -52,10 +55,18 @@ import { processDocument, type AuthOutcome, type Snapshot, type WorkerDeps } fro
 import { runCaeaTasks, type CaeaTasks } from "../_shared/arca/caeaTasks.ts";
 import { isTransientWsaaCode, withRetry } from "../_shared/arca/retry.ts";
 import { runSeriesChecks, seriesCheckWindow, type SeriesRecordStatus, type SeriesToCheck } from "../_shared/arca/seriesCheck.ts";
-import { buildCaeEmail, resendOnCae, type CaeEmailDeps, type EnqueueResult } from "../_shared/arca/caeEmail.ts";
+import {
+  buildCaeEmail,
+  enqueueOnCae,
+  sweepCaeEmails,
+  type CaeEmailPayload,
+  type CaeSweepDeps,
+  type EnqueueResult,
+} from "../_shared/arca/caeEmail.ts";
 import { sendTenantEmail, tenantProviderReady, type TenantEmailCfg } from "../_shared/tenantMailer.ts";
 import { fetchTradeName } from "../_shared/businessName.ts";
 import { openSecrets } from "../_shared/secretBox.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -243,14 +254,20 @@ async function authFor(
 
 // -----------------------------------------------------------------------------
 // FIS-003: reenvío del comprobante con CAE (cola en la base, envío acá)
+// FIS-071 (ADR-257): el worker sólo encola; el barrido manda al final del tick.
 // -----------------------------------------------------------------------------
-function caeEmailDeps(admin: SupabaseClient): CaeEmailDeps {
-  const subjects = new Map<string, string>();
+async function caeEmailEnqueue(admin: SupabaseClient, id: string): Promise<EnqueueResult> {
+  const { data, error } = await admin.rpc("arca_cae_email_enqueue", { p_doc: id });
+  if (error) throw new Error(`arca_cae_email_enqueue: ${error.message}`);
+  return data as EnqueueResult;
+}
+
+function caeSweepDeps(admin: SupabaseClient): CaeSweepDeps {
   return {
-    enqueue: async (id) => {
-      const { data, error } = await admin.rpc("arca_cae_email_enqueue", { p_doc: id });
-      if (error) throw new Error(`arca_cae_email_enqueue: ${error.message}`);
-      return data as EnqueueResult;
+    claim: async (limit) => {
+      const { data, error } = await admin.rpc("arca_cae_email_claim", { p_limit: limit });
+      if (error) throw new Error(`arca_cae_email_claim: ${error.message}`);
+      return (data ?? []) as CaeEmailPayload[];
     },
     send: async (p) => {
       const { data: raw } = await admin.from("tenant_email_smtp").select("*").eq("tenant_id", p.tenant_id).maybeSingle();
@@ -264,47 +281,28 @@ function caeEmailDeps(admin: SupabaseClient): CaeEmailDeps {
       const b = brand as { legal_name?: string | null; logo_url?: string | null; accent?: string | null } | null;
       const name = tradeName || b?.legal_name || cfg.from_name || "NinjaSoft POS";
       const mail = buildCaeEmail(p, { name, accent: b?.accent ?? null, logoUrl: b?.logo_url ?? null });
-      subjects.set(p.email_id, mail.subject);
       // Complemento NinjaSoft: cupo y vigencia se validan acá (ADR-156).
       await sendTenantEmail(admin, p.tenant_id, cfg, { to: p.to, subject: mail.subject, html: mail.html, text: mail.text, fromName: name });
+      return { subject: mail.subject };
     },
+    // system_emails, evento email_cae y auditoría, en una transacción de la base.
     finish: async (p, r) => {
-      const now = new Date().toISOString();
-      const subject = subjects.get(p.email_id);
-      await admin
-        .from("system_emails")
-        .update({
-          status: r.ok ? "sent" : "failed",
-          sent_at: r.ok ? now : null,
-          error_message: r.ok ? null : r.error.slice(0, 500),
-          attempts: 1,
-          last_attempt_at: now,
-          ...(subject ? { subject: subject.slice(0, 200) } : {}),
-        })
-        .eq("id", p.email_id);
-      const { data: doc } = await admin.from("fiscal_documents").select("environment, attempts").eq("id", p.document_id).maybeSingle();
-      const d = doc as { environment: string; attempts: number } | null;
-      await admin.from("fiscal_document_events").insert({
-        tenant_id: p.tenant_id,
-        document_id: p.document_id,
-        environment: d?.environment ?? "produccion",
-        action: "email_cae",
-        outcome: r.ok ? "enviado" : "fallido",
-        attempt: d?.attempts ?? null,
-        error_code: p.idempotency_key,
-        error_msg: r.ok ? p.email_id : r.error.slice(0, 500),
+      const { error } = await admin.rpc("arca_cae_email_finish", {
+        p_email: p.email_id,
+        p_attempt: p.attempt ?? 0,
+        p_ok: r.ok,
+        p_error: r.ok ? null : r.error.slice(0, 500),
+        p_subject: r.ok ? (r.subject ?? null) : null,
       });
-      await admin.from("audit_logs").insert({
-        tenant_id: p.tenant_id,
-        actor_user_id: null,
-        entity_type: "sale",
-        entity_id: p.sale_id,
-        action: r.ok ? "receipt_cae_emailed" : "receipt_cae_email_failed",
-        after_data: { document_id: p.document_id, email_id: p.email_id, idempotency_key: p.idempotency_key },
-        ...(p.store_id ? { store_id: p.store_id } : {}),
-      });
+      if (error) throw new Error(`arca_cae_email_finish: ${error.message}`);
     },
   };
+}
+
+async function runCaeEmailSweep(admin: SupabaseClient, deadline: number) {
+  const summary = await sweepCaeEmails(caeSweepDeps(admin), { deadline });
+  if (summary.claimed || summary.error) console.log(JSON.stringify({ fn: "arca_wsfe", task: "cae_email", ...summary }));
+  return summary;
 }
 
 // -----------------------------------------------------------------------------
@@ -312,7 +310,6 @@ function caeEmailDeps(admin: SupabaseClient): CaeEmailDeps {
 // -----------------------------------------------------------------------------
 function makeDeps(admin: SupabaseClient, tenantId: string, s: Settings, emitter: { cuit: string | null }): WorkerDeps {
   const authCache = new Map<ArcaEnv, Promise<AuthOutcome>>();
-  const caeMail = caeEmailDeps(admin);
   const rpc = async (fn: string, args: Record<string, unknown>) => {
     const { data, error } = await admin.rpc(fn, args);
     if (error) throw new Error(`${fn}: ${error.message}`);
@@ -332,8 +329,9 @@ function makeDeps(admin: SupabaseClient, tenantId: string, s: Settings, emitter:
     // QR de un comprobante CAEA emitido sin acceso a ARCA: la CUIT del negocio.
     cuitFor: (_env, snap: Snapshot) => snap.emitter.cuit ?? emitter.cuit,
     // FIS-003: la base decide (flag, envío previo, idempotencia); nunca lanza.
+    // FIS-071: sólo encola (una RPC); el envío lo hace el barrido del cron.
     afterApproved: async (id) => {
-      const r = await resendOnCae(caeMail, id);
+      const r = await enqueueOnCae({ enqueue: (d) => caeEmailEnqueue(admin, d) }, id);
       if (r.outcome !== "omitido") console.log(JSON.stringify({ fn: "arca_wsfe", tenant: tenantId, doc: id, cae_email: r.outcome }));
       return r;
     },
@@ -764,7 +762,7 @@ async function platformAction(admin: SupabaseClient, userId: string, action: str
 // -----------------------------------------------------------------------------
 // Entrada
 // -----------------------------------------------------------------------------
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("arca-wsfe", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -817,7 +815,17 @@ Deno.serve(async (req: Request) => {
         }
       }
     }
-    return json({ ok: true, tenants: out, series, ms: Date.now() - t0 });
+    // FIS-071: reenvíos con CAE vencidos (lease, backoff, tope), fuera del
+    // camino de la factura y con timeout corto por envío. Con lo que quede del
+    // presupuesto (hasta el mismo tope duro que runTenant).
+    let caeEmail: unknown = null;
+    try {
+      caeEmail = await runCaeEmailSweep(admin, t0 + CRON_BUDGET_MS + 10_000);
+    } catch (e) {
+      console.error(JSON.stringify({ fn: "arca_wsfe", task: "cae_email", error: String(e) }));
+      caeEmail = { error: "failed" };
+    }
+    return json({ ok: true, tenants: out, series, cae_email: caeEmail, ms: Date.now() - t0 });
   }
 
   // --- Usuario ----------------------------------------------------------------
@@ -973,4 +981,4 @@ Deno.serve(async (req: Request) => {
   }
 
   return json({ error: "invalid_action", envs: ENVS }, 400);
-});
+}));

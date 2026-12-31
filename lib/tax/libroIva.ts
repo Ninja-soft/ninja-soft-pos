@@ -302,6 +302,8 @@ export interface LibroVentaDoc {
   receptor_name: string | null;
   sale: { number?: number | null; total: number | string; net_taxed?: number | string | null; iva_total?: number | string | null };
   tax_lines: TaxLine[];
+  /** FIS-070: devoluciones anteriores de la venta (como arca_snapshot.prior_credits). */
+  prior_credits?: (number | string)[] | null;
 }
 
 export interface LibroPendingDoc {
@@ -395,7 +397,8 @@ export function ventaBreakdown(d: LibroVentaDoc): Breakdown | null {
   if (!letter) return null;
   const full = breakdownFromSale(letter, d.sale, d.tax_lines ?? []);
   if (d.origin === "sale") return full;
-  return scaleBreakdown(full, Number(d.imp_total));
+  // FIS-070: devolución / anulación sobre lo que queda (como el worker).
+  return scaleBreakdown(full, Number(d.imp_total), d.origin === "financial_credit" ? [] : (d.prior_credits ?? []));
 }
 
 export function buildVenta(d: LibroVentaDoc, issues: LibroIssue[]): LibroVenta | null {

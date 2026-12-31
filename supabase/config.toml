@@ -18,7 +18,8 @@ max_rows = 1000
 [db]
 port = 54322
 shadow_port = 54320
-major_version = 15
+# OPS-52: igual a producción (PostgreSQL 17.6), así local y CI replican prod.
+major_version = 17
 
 [studio]
 enabled = false

@@ -40,6 +40,7 @@ import {
 import type { CarrierContext, FetchLike, LabelFile, Package, Quote, TrackingEvent } from "../_shared/shipping/types.ts";
 import { openRowSecrets, sealSecrets } from "../_shared/secretBox.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -251,7 +252,7 @@ async function mergePdfs(files: Uint8Array[]): Promise<Uint8Array> {
 // ---------------------------------------------------------------------------
 // Handler
 // ---------------------------------------------------------------------------
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("shipping-worker", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -658,4 +659,4 @@ Deno.serve(async (req: Request) => {
     console.error(JSON.stringify({ fn: "shipping", action, error: String(e instanceof Error ? e.message : e) }));
     return json({ error: "internal_error" }, 500);
   }
-});
+}));

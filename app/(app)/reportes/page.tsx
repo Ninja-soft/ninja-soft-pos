@@ -86,6 +86,7 @@ import { BranchCompare } from "@/components/reports/BranchCompare";
 import { BranchDot } from "@/components/branches/BranchSwitcher";
 import { useLowStockByStore, useMultiStoreStock } from "@/modules/stock/hooks";
 import { branchFileTag, filterByStore, reportScopeLabel } from "@/lib/reports/branchScope";
+import { arDayStartIso } from "@/lib/reports/localDay";
 import { useDeliveryEnabled } from "@/modules/delivery/hooks";
 import { useFeature } from "@/modules/saas/gating";
 import { useQuoteIssuerReport } from "@/modules/quotes/hooks";
@@ -107,6 +108,7 @@ import { PAYMENT_METHOD_LABELS as METHOD_LABELS } from "@/lib/utils/paymentMetho
 import { ReportSection, type ReportChartSpec } from "@/components/reports/ReportSection";
 import { KpiCard } from "@/components/reports/KpiCard";
 import { PaymentFeesSection } from "@/components/reports/PaymentFeesSection";
+import { OfflinePeriodNotice } from "@/components/sales/OfflineDateNotice";
 import { Segmented, type SegmentedOption } from "@/components/ui/Segmented";
 import {
   bulletOption,
@@ -187,7 +189,8 @@ export default function ReportesPage() {
     const f = startOfDay(range?.from ?? new Date());
     const t = startOfDay(range?.to ?? range?.from ?? new Date());
     t.setDate(t.getDate() + 1); // inclusivo del día "hasta"
-    return { fromISO: f.toISOString(), toISO: t.toISOString() };
+    // PRD-72: límites a la medianoche de Argentina (la zona de los reportes).
+    return { fromISO: arDayStartIso(f), toISO: arDayStartIso(t) };
   }, [range]);
 
   // Sucursal del chip del panel (F17 · H97): null = todas las que el usuario
@@ -696,8 +699,8 @@ export default function ReportesPage() {
     return { rangeFrom: f, rangeTo: t, prev: previousRange(f, t) };
   }, [range]);
   const nDays = rangeDays(rangeFrom, rangeTo);
-  const prevFromISO = prev.from.toISOString();
-  const prevToISO = addDays(prev.to, 1).toISOString();
+  const prevFromISO = arDayStartIso(prev.from);
+  const prevToISO = arDayStartIso(addDays(prev.to, 1));
   const { data: prevData, isLoading: prevLoading } = useSalesReport(prevFromISO, prevToISO, {
     enabled: compare && !!data,
     storeId,
@@ -1067,6 +1070,8 @@ export default function ReportesPage() {
           </div>
         ) : (
         <>
+        {/* PRD-70 (ADR-261): todo se cuenta por fecha de registro; avisa si hay offline de otro día. */}
+        <OfflinePeriodNotice fromISO={fromISO} toISO={toISO} storeId={storeId} className="mt-6" />
 
         <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <KpiCard

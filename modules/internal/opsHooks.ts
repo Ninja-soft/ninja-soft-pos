@@ -67,6 +67,35 @@ export function useTenant360(tenantId: string) {
   });
 }
 
+// SEC-41: es mutación porque deja un audit_chain_verified; refresca el timeline.
+export function useVerifyAuditChain(tenantId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (fromSeq?: number | null) => opsApi.verifyAuditChain(tenantId, fromSeq),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["internal", "audit"] }),
+  });
+}
+
+// OPS-37: panel de crons. Sin refresco automático (la RPC lee hasta 7 días de
+// cron.job_run_details): se refresca con el botón "Actualizar".
+export function useCronStatus() {
+  return useQuery({
+    queryKey: ["internal", "cron-status"],
+    queryFn: () => opsApi.cronStatus(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useJobRuns() {
+  return useQuery({
+    queryKey: ["internal", "job-runs"],
+    queryFn: () => opsApi.jobRuns(),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
 export function useNotifySegment() {
   const qc = useQueryClient();
   return useMutation({

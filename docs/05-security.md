@@ -244,21 +244,21 @@ Las únicas funciones SECURITY DEFINER que `anon` puede ejecutar son las de `sup
 | Función | Qué valida | Token / comparación | Qué devuelve | Rate limit | Huecos (tarjeta) |
 |---|---|---|---|---|---|
 | `ai_public_config()` | nada | — | campos de `platform_secrets.ai_config` en lista blanca (imagen, proveedor, texto, precio del complemento) | no | — |
-| `api_token_issue` | client_id, secret (`sha256`), estado del negocio, feature, scope | secret 256 bits; hash | access token, scope, entorno; audita | por cliente (cuenta secretos malos) | client_id conocido vs desconocido distinguible por el 429 (SEC-57) |
+| `api_token_issue` | client_id, secret (`sha256`), estado del negocio, feature, scope | secret 256 bits; hash | access token, scope, entorno; audita | 60 intentos/min por client_id pedido, antes de buscarlo (`_public_rate_hit`); el límite del cliente sólo con credencial válida (SEC-57, ADR-259) | client_id inexistente, revocado o con secreto malo: mismo 401 y mismo 429, sin `rate` (SEC-57, ADR-259) |
 | `api_v1_customers_list` | `_api_auth` `customers:read` | hash | **PII completa** (nombre, email, teléfono, documento, dirección) | por cliente | credencial de sandbox lee datos reales (SEC-56) |
-| `api_v1_customers_upsert` / `prices_update` / `products_upsert` / `stock_adjust` | `_api_auth` + scope de escritura; sandbox revierte | hash | resultado de la escritura | por cliente | eco de hasta 200 caracteres del error SQL (SEC-57) |
+| `api_v1_customers_upsert` / `prices_update` / `products_upsert` / `stock_adjust` | `_api_auth` + scope de escritura; sandbox revierte | hash | resultado de la escritura | por cliente | errores de datos con código estable y `details {reason, sqlstate}`, sin el texto del error SQL (SEC-57, ADR-259) |
 | `api_v1_products_list` | `products:read` | hash | productos con **costo**, precio, stock | por cliente | sandbox lee datos reales (SEC-56) |
 | `api_v1_sales_list` | `sales:read`, rango ≤ 93 días | hash | ventas, ítems, pagos con `reference` libre | por cliente | sandbox lee datos reales (SEC-56) |
 | `api_v1_stock_list` / `stores_list` | `stock:read`, sucursal del negocio | hash | stock / sucursales | por cliente | — |
 | `current_tenant_id()` | claim + membresía activa | — | `null` para anon | — | — |
 | `public_catalog(slug)` | negocio activo o en prueba, feature `catalogo_publico` | slug público | marca, teléfono y dirección del negocio, productos con precio (sin costo, sin insumos) | no (SEC-34) | — |
-| `public_catalog_order_create` | honeypot, negocio y features, token del cliente ≥ 32 chars, validación de datos | token generado por el cliente (256 bits en el real), se guarda `sha256` | número de pedido, total, código de retiro; reserva stock y **manda email** a la dirección cargada | 5 por IP (`cf-connecting-ip`, SEC-51) y negocio cada 10 min, 60 por negocio por hora | IP resuelta (SEC-51, ADR-216); relay de emails (SEC-52); TTL de reservas y captcha pendientes (ADR-216) |
-| `public_catalog_order_status(token)` | token, `sha256`, origen catálogo | hash | estado, líneas, **nombre y dirección del cliente**, seguimiento | no (SEC-34) | sin chequeo de estado del negocio (SEC-54) |
+| `public_catalog_order_create` | honeypot, negocio y features, token del cliente ≥ 32 chars, validación de datos | token generado por el cliente (256 bits en el real), se guarda `sha256` | número de pedido, total, código de retiro; reserva stock y **manda email** a la dirección cargada | 5 por IP (`cf-connecting-ip`, SEC-51) y negocio cada 10 min, 60 por negocio por hora; email: 3 por destinatario y negocio cada 24 h, 20 por negocio por hora (SEC-52, ADR-256) | IP resuelta (SEC-51, ADR-216); relay de emails acotado (SEC-52, ADR-256); TTL de reservas y captcha pendientes (ADR-216) |
+| `public_catalog_order_status(token)` | token, `sha256`, origen catálogo, negocio activo o en prueba, feature `catalogo_pedidos` (SEC-54, ADR-258) | hash | estado, líneas, **nombre y dirección del cliente**, seguimiento | no (SEC-34) | — |
 | `public_plans()` | nada | — | planes activos con precio y límites | no | — |
-| `public_product_sheet(slug, product)` | negocio activo, feature `etiquetas_pro`, producto del negocio | uuid del producto | ficha con precio, medios y cuotas | no (SEC-34) | no excluye insumos ni exige `catalogo_publico` (SEC-57) |
+| `public_product_sheet(slug, product)` | negocio activo, features `etiquetas_pro` y `catalogo_publico`, producto del negocio que no sea insumo (`usage <> 'purchase'`) | uuid del producto | ficha con precio, medios y cuotas | no (SEC-34) | — (SEC-57, ADR-259) |
 | `public_withdrawal_request(email, doc, name, reason, website)` | honeypot, email, documento de 7 a 11 dígitos, largos; vincula el negocio sólo si el email es del dueño de uno solo (no lo revela) | — (la Res. 424/2020 prohíbe pedir registro) | `{ok, code}`: el código del pedido; **manda email** a la dirección cargada; audita | 5 por IP (`cf-connecting-ip`), 3 por email y 300 global cada 10 min; dedupe 24 h por email + documento (FIS-055, ADR-237) | relay de emails acotado por el tope por email y global |
-| `quote_public_get(token)` | token 32–80 chars | **texto plano**, igualdad | cliente con **documento y dirección**, ítems, totales, datos del emisor | no (SEC-34) | token sin hash (SEC-53); sin estado del negocio ni vencimiento del link (SEC-54) |
-| `quote_public_respond` | mismo token, `FOR UPDATE`, borrador o enviado, no vencido | texto plano | `{status}`; audita | no (SEC-34) | acepta borradores (SEC-55); token sin hash (SEC-53) |
+| `quote_public_get(token)` | token 32–80 chars, negocio activo o en prueba, feature `presupuestos`, link vigente (validez + 30 días; 180 días sin cambios si no vence) (SEC-54, ADR-258) | `sha256` en `quote_public_links` (SEC-53, ADR-260) | cliente con **documento y dirección**, ítems, totales, datos del emisor | no (SEC-34) | `quotes.public_token` en claro de links viejos hasta la contracción (ADR-260) |
+| `quote_public_respond` | mismo token, `FOR UPDATE`, mismos chequeos que la lectura, sólo enviado (SEC-55), no vencido | hash (SEC-53) | `{status}`; audita | no (SEC-34) | — |
 
 ## IP del cliente para límites (SEC-51 · ADR-216)
 
@@ -269,3 +269,27 @@ Las únicas funciones SECURITY DEFINER que `anon` puede ejecutar son las de `sup
 | Rutas de Next en Vercel | primer `x-forwarded-for` (`lib/api/ipRateLimit.ts`) | Vercel sobrescribe `x-forwarded-for` / `x-real-ip` y no reenvía las del cliente | copiar este helper a Supabase |
 
 Sin cabecera confiable no hay tope por IP: se limita por token o por negocio (decisión de SEC-34).
+
+## 15. Tablas service_role only (SEC-17 · ADR-269)
+
+El advisor de Supabase `rls_enabled_no_policy` marca las tablas de `public` con RLS activa y sin policies. En este proyecto eso es **a propósito**: las tablas de abajo sólo las tocan Edge Functions, crons y RPC `SECURITY DEFINER` (con `service_role` o el dueño de la función). Para `anon` y `authenticated` quedan cerradas dos veces: sin grants en el Data API (SEC-07) y sin policies que dejen pasar filas.
+
+**Decisión:** no se agregan policies "deny all" (`using (false)`) para callar el advisor; no suman protección y esconden la intención. Cada tabla lleva la marca `service_role only (RLS sin policy a propósito, SEC-17)` en su comentario (migración `20270208240000_sec17_tablas_service_role.sql`; si ya tenía comentario, la marca va al final) y figura en `supabase/security/service-role-tables.json` con grupo y motivo.
+
+**Controles:**
+
+- `tests/unit/sec17ServiceRoleTables.test.ts` (job `quality`): toda tabla con RLS y 0 policies en `grants.expected.json` está en la allowlist, sin grants para anon/authenticated, y la allowlist no tiene sobras.
+- `tests/integration/sec17-service-role-tables.test.ts` (job `rls`): lo mismo contra el catálogo de la base local (privilegios de tabla y de columna, y la marca en el comentario).
+- Una tabla nueva con RLS sin policy rompe CI hasta que se decide: entra a la allowlist (y a la migración que la crea, con `revoke all … from anon, authenticated` y el comentario con la marca) o lleva policies.
+
+| Grupo | Por qué | Tablas |
+|---|---|---|
+| Secretos | Credenciales de terceros y de la plataforma; nunca salen por el Data API (la metadata sin secretos va por RPC) | `arca_certificates`, `arca_platform`, `delivery_channel_secrets`, `email_providers`, `geo_providers`, `ml_tokens`, `mp_token_broker_keys`, `nubceo_credentials`, `payment_secrets`, `platform_secrets`, `shipping_secrets`, `system_email_smtp`, `tenant_email_smtp` |
+| Tokens y PIN | Hashes de tokens, PIN de supervisor, estados OAuth y tickets WSAA: sólo los compara el servidor | `account_override_tokens`, `account_supervisor_pins`, `api_access_tokens`, `arca_platform_tickets`, `arca_tickets`, `channel_tokens`, `ml_oauth_states`, `mp_oauth_states`, `quote_public_links`, `supervisor_auth_tokens`, `supervisor_notify_prefs`, `supervisor_one_time_pins`, `supervisor_pin_guard`, `supervisor_pin_methods`, `supervisor_pin_notices` |
+| Rate limits e idempotencia | Contadores e intentos para frenar abuso; si el cliente los pudiera tocar, el límite no sirve | `api_idempotency_keys`, `api_rate_windows`, `card_payment_attempts`, `catalog_order_attempts`, `ml_rate_buckets`, `public_rate_windows` |
+| Caches, configuración y consumo | Caches de integraciones y datos del addon de email; se leen por RPC que filtran por negocio | `arca_padron_cache`, `arca_padron_config`, `email_addon_settings`, `email_addon_tiers`, `email_addon_usage`, `geo_usage`, `geocode_cache` |
+| Integraciones | Eventos de webhooks y el simulador de delivery | `delivery_channel_sim_orders`, `mp_webhook_events` |
+| Auditoría | Cadena de hashes, anclas y tombstones: inmutables fuera del servidor | `audit_anchors`, `audit_chain_heads`, `audit_log_tombstones` |
+| Operación | Panel interno y procesos de la plataforma; el staff lee por RPC con `internal_scope()` | `ops_alert_settings`, `ops_collector_state`, `ops_incident_alerts`, `ops_job_runs`, `platform_mrr_daily`, `platform_mrr_snapshots`, `school_courses`, `tenant_backups` |
+
+Producción (2026-12-30, sólo lectura): 52 tablas en este estado, ninguna con grants para anon o authenticated; en el repo suman `ops_job_runs` (OPS-38) y `quote_public_links` (SEC-53), que llegan con la tanda.

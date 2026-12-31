@@ -3,7 +3,8 @@
 import * as Popover from "@radix-ui/react-popover";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { Keyboard, LayoutTemplate, Lock, MonitorSmartphone, Settings2, Undo2 } from "lucide-react";
+import { Eye, Keyboard, LayoutTemplate, Lock, MonitorSmartphone, Settings2, Undo2 } from "lucide-react";
+import { HINT_READ_ONLY } from "@/lib/permissions/roles";
 import { InfoHint } from "@/components/ui/InfoHint";
 import { choiceClass } from "@/components/ui/ChoiceCard";
 import { POS_PRESETS, PRESET_INFO, type PosPreset } from "@/lib/pos/layout";
@@ -26,6 +27,7 @@ const iconBtn =
 export function PosTopBar({
   hasShift,
   shiftPending = false,
+  readOnly = false,
   registerName,
   location,
   onOpenShift,
@@ -44,6 +46,9 @@ export function PosTopBar({
   hasShift: boolean;
   // El turno todavía no llegó: se muestra el último estado conocido, sin acción.
   shiftPending?: boolean;
+  // PRD-73: rol solo lectura. No abre ni cierra caja (open_cash_shift lo
+  // rechaza): en lugar del botón de estado va un indicador sin acción.
+  readOnly?: boolean;
   registerName: string | null;
   // Sucursal y caja del dispositivo ("Centro · Caja 1", F17 · H90). Con
   // ubicación el botón de estado sólo dice abierta o cerrada.
@@ -75,43 +80,54 @@ export function PosTopBar({
       </h1>
       <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:ml-auto sm:flex-none">
         {location}
-        {/* Estado de la caja: punto de estado + texto, relleno neutro. */}
-        <button
-          type="button"
-          onClick={shiftPending ? undefined : hasShift ? onCloseShift : onOpenShift}
-          aria-busy={shiftPending || undefined}
-          data-tour="pos-caja"
-          className="mr-auto flex h-11 min-w-0 items-center gap-2.5 rounded-lg bg-fg-4 pl-3 pr-3.5 text-[13px] transition-colors hover:bg-fg-6 sm:mr-0"
-          title={shiftPending ? "Cargando el estado de la caja" : hasShift ? "Cerrar caja (arqueo)" : "Abrir caja"}
-        >
+        {readOnly ? (
           <span
-            aria-hidden
-            className={cn(
-              "h-2 w-2 shrink-0 rounded-full",
-              shiftPending ? "animate-pulse bg-muted-foreground/40" : hasShift ? "bg-success" : "bg-muted-foreground/60",
-            )}
-          />
-          {/* Mientras llega el turno no se afirma "Cerrada": el cajero veía la
-              caja cerrada un instante aunque la tuviera abierta. */}
-          <span className="truncate font-medium text-foreground">
-            {shiftPending
-              ? (registerName ?? "Caja")
-              : location
-              ? hasShift
-                ? "Abierta"
-                : "Cerrada"
-              : hasShift
-                ? registerName
-                  ? `${registerName} abierta`
-                  : "Caja abierta"
-                : "Caja cerrada"}
+            role="status"
+            title={HINT_READ_ONLY}
+            className="mr-auto flex h-11 min-w-0 items-center gap-2 rounded-lg bg-fg-4 pl-3 pr-3.5 text-[13px] text-muted-foreground sm:mr-0"
+          >
+            <Eye size={16} aria-hidden className="shrink-0" />
+            <span className="truncate font-medium text-foreground">Solo lectura</span>
           </span>
-          {!shiftPending && (
-            <span className="hidden shrink-0 border-l border-border pl-2.5 text-xs font-medium text-muted-foreground sm:inline">
-              {hasShift ? "Cerrar" : "Abrir"}
+        ) : (
+          /* Estado de la caja: punto de estado + texto, relleno neutro. */
+          <button
+            type="button"
+            onClick={shiftPending ? undefined : hasShift ? onCloseShift : onOpenShift}
+            aria-busy={shiftPending || undefined}
+            data-tour="pos-caja"
+            className="mr-auto flex h-11 min-w-0 items-center gap-2.5 rounded-lg bg-fg-4 pl-3 pr-3.5 text-[13px] transition-colors hover:bg-fg-6 sm:mr-0"
+            title={shiftPending ? "Cargando el estado de la caja" : hasShift ? "Cerrar caja (arqueo)" : "Abrir caja"}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "h-2 w-2 shrink-0 rounded-full",
+                shiftPending ? "animate-pulse bg-muted-foreground/40" : hasShift ? "bg-success" : "bg-muted-foreground/60",
+              )}
+            />
+            {/* Mientras llega el turno no se afirma "Cerrada": el cajero veía la
+                caja cerrada un instante aunque la tuviera abierta. */}
+            <span className="truncate font-medium text-foreground">
+              {shiftPending
+                ? (registerName ?? "Caja")
+                : location
+                ? hasShift
+                  ? "Abierta"
+                  : "Cerrada"
+                : hasShift
+                  ? registerName
+                    ? `${registerName} abierta`
+                    : "Caja abierta"
+                  : "Caja cerrada"}
             </span>
-          )}
-        </button>
+            {!shiftPending && (
+              <span className="hidden shrink-0 border-l border-border pl-2.5 text-xs font-medium text-muted-foreground sm:inline">
+                {hasShift ? "Cerrar" : "Abrir"}
+              </span>
+            )}
+          </button>
+        )}
         {pausedSlot}
         {pendingSlot}
         {drawerSlot}

@@ -8,8 +8,9 @@ description: Receta de verificación end-to-end de NinjaSoft POS — levantar la
 ## Contexto clave
 
 - **La DB de `.env.local` ES la de producción** (proyecto `hrkditzrsavehnhngakb`). No hay staging: verificar = leer prod + escrituras quirúrgicas reversibles (baja lógica).
+- **No hay previews de Vercel.** `vercel.json` sólo despliega `main` (`"**": false, "main": true`): un preview pegaría contra prod. Siguen apagados hasta que exista staging (OPS-41, `docs/13-deployment.md` §1/§1.1). Verificar un PR = dev server local (abajo) o los jobs E2E de CI; no esperar un check de Vercel en el PR. No tocar `vercel.json`.
 - `SUPABASE_SERVICE_ROLE_KEY` está en `.env.local`. `SUPABASE_ACCESS_TOKEN` (Management API) suele estar en el ambiente.
-- Migraciones: el historial remoto NO coincide con `supabase/migrations/` (se aplican vía Management API `POST /v1/projects/{ref}/database/query`, con aprobación del dueño). **NUNCA `supabase db push`** (aplicaría 200+ archivos).
+- Migraciones: desde la reconciliación del historial (SEC-02 · ADR-183, 2026-11-17; las tarjetas OPS-05/06 `migrations-reconcile` quedaron como duplicadas de SEC-01/SEC-02 y la herramienta real es `scripts/migration-repair-plan.mjs`) `schema_migrations` de prod tiene una fila por archivo de `supabase/migrations/` con su versión. Flujo (`docs/13-deployment.md` §4.2, §4.2.1, §11): se aplican sólo en el deploy de la tanda, con OK del dueño, las pendientes que imprime `node --env-file=.env.local scripts/deploy-check.mjs --remote` (y lista `docs/releases/vX.Y.Z.md`), en orden de timestamp, con MCP `apply_migration` + renombrar su fila a la versión del archivo, o con `supabase db push --linked` (ya no aplica 400+ archivos). Después `deploy-check --remote` = 0 pendientes. Nunca `execute_sql` para DDL ni aplicar migraciones "para probar": eso es CI.
 - Edge Functions: `npx supabase functions deploy <fn> --project-ref hrkditzrsavehnhngakb` (webhooks con `--no-verify-jwt`). El link del CLI necesita `supabase/.temp/project-ref` con el ref.
 
 ## Sesión real de un usuario (sin password)
@@ -71,5 +72,5 @@ await ctx.addCookies(cookies.map(c => ({ ...c, domain: "localhost", path: "/" })
 
 ## CI
 
-- Jobs: `quality` (lint+typecheck+tests) y `rls` (suite de aislamiento contra Supabase local en CI; necesita `auto_expose_new_tables = true` en `config.toml` desde CLI 2.106). `rls` corre SOLO en CI (sin Docker local en esta máquina).
-- Merge de PRs: squash (`gh pr merge N --squash --delete-branch`) con `quality` + Vercel verdes.
+- Jobs de `ci.yml` (detalle en `docs/13-deployment.md` §6): `quality` (lint + typecheck + deploy-check + tests + build), `rls` (suite de aislamiento contra Supabase local en CI; necesita `auto_expose_new_tables = true` en `config.toml` desde CLI 2.106), `e2e-smoke` (Playwright modo público, build local), `e2e-changes` → `e2e-full` (suite con sesión QA contra Supabase local, sólo si el PR toca app/supabase/e2e). `restore-drill` (`restore-drill.yml`) corre en PRs que tocan migraciones. `rls` y los E2E con base corren SOLO en CI (sin Docker local en esta máquina).
+- Merge de PRs: squash (`gh pr merge N --squash --delete-branch`) con `quality` + `rls` + `e2e-smoke` verdes (no hay check de Vercel en los PR: previews apagados).

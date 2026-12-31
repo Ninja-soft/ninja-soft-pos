@@ -38,6 +38,7 @@ import {
 } from "../_shared/emailAttachments.ts";
 // @ts-ignore tipos de nodemailer no resuelven en Deno; el archivo está excluido del tsconfig.
 import nodemailer from "npm:nodemailer@6.9.16";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -249,7 +250,7 @@ async function sendWithProviders(
   );
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("dispatch-system-emails", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   try {
@@ -443,4 +444,4 @@ Deno.serve(async (req: Request) => {
   } catch (e) {
     return json({ error: "internal", detail: String(e) }, 500);
   }
-});
+}));

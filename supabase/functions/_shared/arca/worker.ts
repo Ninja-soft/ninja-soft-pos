@@ -98,6 +98,12 @@ export interface Snapshot {
   has_goods: boolean;
   return_total: number | string | null;
   credited_total: number | string | null;
+  /**
+   * FIS-070: totales de las devoluciones anteriores de la venta (orden
+   * created_at, id), para repartir la NC sobre lo que queda de la factura.
+   * En una NC de anulación, todas. undefined = base sin la clave (como []).
+   */
+  prior_credits?: (number | string)[] | null;
   assoc: { cbte_tipo: number; pto_vta: number; cbte_nro: number; cbte_fch: string | null; imp_total: number | string | null } | null;
   emitter: { cuit: string | null; iva_condition: string | null };
   last_fch: string | null;
@@ -133,7 +139,7 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
   const full = breakdownFromSale(letter, s.sale, s.tax_lines ?? []);
   let b = full;
   if (doc.origin === "return") {
-    b = scaleBreakdown(full, Number(s.return_total ?? doc.imp_total ?? 0));
+    b = scaleBreakdown(full, Number(s.return_total ?? doc.imp_total ?? 0), s.prior_credits ?? []);
   } else if (doc.origin === "financial_credit") {
     // PLT-53: la foto ya trae el importe de la NC como total y su desglose
     // prorrateado (financial_credit_notes.tax_lines); el escalado no cambia
@@ -142,7 +148,7 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
   } else if (doc.origin === "void") {
     const left = Math.round((Number(s.sale.total) - Number(s.credited_total ?? 0)) * 100) / 100;
     if (left <= 0) return { ok: false, code: "nada_para_acreditar" };
-    b = scaleBreakdown(full, left);
+    b = scaleBreakdown(full, left, s.prior_credits ?? []);
   }
   if (b.ImpTotal <= 0) return { ok: false, code: "nada_para_acreditar" };
   if (!breakdownCloses(b)) return { ok: false, code: "importes_no_cierran" };
@@ -274,8 +280,8 @@ export interface WorkerDeps {
   cuitFor(env: ArcaEnv, snap: Snapshot): string | null;
   /**
    * FIS-003: después de que arca_apply_result aprueba con CAE (también una
-   * recuperación). El Edge reenvía el comprobante con CAE (caeEmail.ts). Un
-   * error acá nunca afecta la factura.
+   * recuperación) y, desde FIS-071, después de emitir con CAEA. El Edge encola
+   * el reenvío del comprobante (caeEmail.ts). Un error acá nunca afecta la factura.
    */
   afterApproved?(id: string, snap: Snapshot): Promise<unknown>;
 }
@@ -321,6 +327,18 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   if (!planned.ok) return await result("requiere_accion", planned.code, planned.code, { keep_number: uncertain });
   const plan = planned.plan;
 
+  // FIS-003: reenvío del comprobante con CAE (la base decide si corresponde).
+  // FIS-071: también con CAEA; el Edge sólo encola (el envío va en el barrido).
+  const notifyApproved = async () => {
+    if (deps.afterApproved && doc.origin === "sale") {
+      try {
+        await deps.afterApproved(id, snap);
+      } catch {
+        // informativo: se ignora
+      }
+    }
+  };
+
   const approve = async (
     a: { nro: number; fch: string; cae: string; caeVto: string; cuit: string },
     extra: Record<string, unknown>,
@@ -347,14 +365,7 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
       qr_url: url,
       ...extra,
     });
-    // FIS-003: reenvío del comprobante con CAE (la base decide si corresponde).
-    if (deps.afterApproved && doc.origin === "sale") {
-      try {
-        await deps.afterApproved(id, snap);
-      } catch {
-        // informativo: se ignora
-      }
-    }
+    await notifyApproved();
     return { outcome };
   };
 
@@ -388,6 +399,8 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
         }),
       );
     }
+    // FIS-071: el comprobante de contingencia también reenvía (después del QR).
+    await notifyApproved();
     return true;
   };
 

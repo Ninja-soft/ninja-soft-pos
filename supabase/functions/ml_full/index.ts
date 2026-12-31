@@ -25,6 +25,7 @@ import { MlApiError } from "../_shared/mercadolibre/client.ts";
 import { checkInboundReception, syncFullAccount, syncFullCosts } from "../_shared/mercadolibre/full.ts";
 import { accountClient, adminClient, cors, json, mlConfig, rpcOf } from "../_shared/mercadolibre/runtime.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MANAGE = new Set(["sync", "costs"]);
@@ -107,7 +108,7 @@ async function runAccount(
   return out;
 }
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("ml-full-sync", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
   const admin = adminClient();
@@ -209,4 +210,4 @@ Deno.serve(async (req: Request) => {
     const { status, body } = errorBody(e);
     return json(body, status);
   }
-});
+}));

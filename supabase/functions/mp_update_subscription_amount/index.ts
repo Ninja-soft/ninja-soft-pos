@@ -32,6 +32,7 @@ import { staffMfaRejection } from "../_shared/internalMfa.ts";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
 import { platformMpToken, syncPreapprovalAmount } from "../_shared/mpSubscriptionSync.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
+import { withJobLog } from "../_shared/jobLog.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -45,7 +46,7 @@ const json = (b: unknown, s = 200) =>
     headers: { ...cors, "Content-Type": "application/json" },
   });
 
-Deno.serve(async (req: Request) => {
+Deno.serve(withJobLog("platform-mp-amount-sync", async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
@@ -152,4 +153,4 @@ Deno.serve(async (req: Request) => {
   // Sin débito automático (prueba sin autorizar, cuenta corriente, exento) o
   // monto 0: nada que sincronizar; el panel lo explica con `reason`.
   return json({ ok: false, reason: r.reason, amount: r.amount });
-});
+}));

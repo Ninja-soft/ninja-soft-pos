@@ -134,3 +134,19 @@ export const HINT_VOID_PAST_DAY_CAP = "Tu rol no anula ventas de días anteriore
 export function isReadOnlyRole(role: string | null | undefined): boolean {
   return normalizeRole(role) === "viewer";
 }
+
+/** Marcas de rol de un ítem del menú del panel (components/layout/AppShell.tsx). */
+export interface NavRoleFlags {
+  /** Sólo dueño o encargado (monitor de cajas, ADR-051). */
+  managersOnly?: boolean;
+  /** Oculto para el solo lectura: la pantalla es de acciones que la base le rechaza (PRD-73). */
+  hideForReadOnly?: boolean;
+}
+
+/** Si el ítem del menú se muestra para el rol. Rol desconocido (cargando) => sólo lo que no pide encargado. */
+export function navItemAllowed(item: NavRoleFlags, role: string | null | undefined): boolean {
+  const r = normalizeRole(role);
+  if (item.managersOnly && r !== "owner" && r !== "manager") return false;
+  if (item.hideForReadOnly && r === "viewer") return false;
+  return true;
+}

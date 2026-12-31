@@ -356,6 +356,138 @@ describe.skipIf(!enabled)("facturación ARCA · RLS, gating, cola y contingencia
     await ctx.admin.from("fiscal_documents").update({ status: "cancelado" } as never).in("id", [a, b]);
   });
 
+  it("FIS-071: barrido del reenvío con CAE (lease, backoff, tope, CAEA y guarda contra send_receipt_email)", async () => {
+    const past = () => new Date(Date.now() - 1000).toISOString();
+    const claim = () => rpc(ctx.admin, "arca_cae_email_claim", { p_limit: 5 });
+    const finish = (email: string, attempt: number, ok: boolean, error: string | null = null) =>
+      rpc(ctx.admin, "arca_cae_email_finish", { p_email: email, p_attempt: attempt, p_ok: ok, p_error: error, p_subject: ok ? "Asunto final" : null });
+    type Mail = { status: string; attempts: number; next_attempt_at: string | null; error_message: string | null; subject: string };
+    const mail = async (id: string) =>
+      (await ctx.admin.from("system_emails").select("status, attempts, next_attempt_at, error_message, subject").eq("id", id).single()).data as Mail;
+    const outcomes = async (doc: string) =>
+      (
+        ((await ctx.admin.from("fiscal_document_events" as never).select("outcome, created_at").eq("document_id", doc).eq("action", "email_cae").order("created_at"))
+          .data ?? []) as { outcome: string }[]
+      ).map((e) => e.outcome);
+    const queuedId = async (doc: string) =>
+      (
+        (
+          await ctx.admin
+            .from("fiscal_document_events" as never)
+            .select("error_msg")
+            .eq("document_id", doc)
+            .eq("action", "email_cae")
+            .eq("outcome", "encolado")
+            .maybeSingle()
+        ).data as { error_msg: string } | null
+      )?.error_msg ?? null;
+
+    // Sólo service_role.
+    expect((await rpc(ctx.owner.client, "arca_cae_email_claim", {})).error).not.toBeNull();
+    expect((await rpc(ctx.owner.client, "arca_cae_email_finish", { p_email: ctx.docId, p_attempt: 1, p_ok: true })).error).not.toBeNull();
+
+    await ctx.admin.from("fiscal_documents" as never).update({ environment: "produccion" } as never).eq("id", ctx.docId);
+    expect((await rpc(ctx.owner.client, "arca_settings_save", { p: { email_on_cae: true } })).error).toBeNull();
+    const m1 = (await queuedId(ctx.docId))!;
+    expect(m1).toBeTruthy();
+
+    // Gap 2: el 'pending' que dejó FIS-003 (la Edge nunca lo cerró) se toma con lease.
+    expect((await rpc(ctx.admin, "arca_any_due")).data).toBe(true);
+    const c1 = await claim();
+    expect(c1.error).toBeNull();
+    expect(c1.data).toEqual([
+      expect.objectContaining({ email_id: m1, attempt: 1, document_id: ctx.docId, emission_type: "CAE", to: "cliente@test.local", cae: "76412345678901" }),
+    ]);
+    expect((await claim()).data).toEqual([]);
+    // La Edge muere: vencido el lease se retoma (intento 2) y el cierre del intento viejo no pisa.
+    await ctx.admin.from("system_emails").update({ next_attempt_at: past() }).eq("id", m1);
+    expect((await claim()).data).toEqual([expect.objectContaining({ email_id: m1, attempt: 2 })]);
+    expect((await finish(m1, 1, true)).data).toMatchObject({ ok: false, reason: "lease_perdido" });
+
+    // Gap 1: falla → 'failed' con backoff; no se toma antes de tiempo; después sale.
+    expect((await finish(m1, 2, false, "smtp 421")).data).toMatchObject({ ok: true, status: "failed", final: false });
+    const f = await mail(m1);
+    expect(f).toMatchObject({ status: "failed", attempts: 2, error_message: "smtp 421" });
+    expect(new Date(String(f.next_attempt_at)).getTime()).toBeGreaterThan(Date.now() + 60_000);
+    expect((await claim()).data).toEqual([]);
+    await ctx.admin.from("system_emails").update({ next_attempt_at: past() }).eq("id", m1);
+    expect((await claim()).data).toEqual([expect.objectContaining({ email_id: m1, attempt: 3 })]);
+    expect((await finish(m1, 3, true)).data).toMatchObject({ ok: true, status: "sent", final: true });
+    expect(await mail(m1)).toMatchObject({ status: "sent", attempts: 3, next_attempt_at: null, subject: "Asunto final" });
+    expect((await finish(m1, 3, true)).data).toMatchObject({ ok: false, reason: "lease_perdido" });
+    expect((await claim()).data).toEqual([]);
+    expect(await outcomes(ctx.docId)).toEqual(["encolado", "fallido", "enviado"]);
+    const { data: aud } = await ctx.admin.from("audit_logs").select("action").eq("entity_id", ctx.saleId).like("action", "receipt_cae_email%");
+    expect(aud).toEqual([{ action: "receipt_cae_emailed" }]);
+
+    // Tope: un lease vencido que ya gastó los 5 intentos queda 'failed' definitivo.
+    await ctx.admin.from("system_emails").update({ status: "pending", attempts: 5, next_attempt_at: past() }).eq("id", m1);
+    expect((await claim()).data).toEqual([]);
+    expect(await mail(m1)).toMatchObject({ status: "failed", attempts: 5, next_attempt_at: null, error_message: "lease_vencido" });
+    expect((await claim()).data).toEqual([]);
+
+    // Gaps 3 y 4: comprobante CAEA aprobado mientras send_receipt_email mandaba el provisorio.
+    const r = await rpc(ctx.cashier.client, "create_sale", {
+      p_items: [{ product_id: ctx.productId, quantity: 1, unit_price: 121, discount: 0 }],
+      p_payments: [{ method: "cash", amount: 121 }],
+    });
+    expect(r.error).toBeNull();
+    const sale2 = (r.data as { sale_id: string }).sale_id;
+    const { data: d2 } = await ctx.admin.from("fiscal_documents").select("id").eq("sale_id", sale2).single();
+    const doc2 = (d2 as { id: string }).id;
+    await rpc(ctx.admin, "arca_claim", { p_tenant: ctx.tenant, p_ids: [doc2] });
+    await rpc(ctx.admin, "arca_mark_sending", { p_doc: doc2, p: { cbte_nro: 70, cbte_fch: "2026-10-13", concepto: 1, doc_tipo: 99, doc_nro: "0" } });
+    const ap = await rpc(ctx.admin, "arca_apply_result", {
+      p_doc: doc2,
+      p: { outcome: "aprobado", cbte_nro: 70, cbte_fch: "2026-10-13", cae: "31423456780070", cae_vto: "2026-10-31", qr_url: "https://www.afip.gob.ar/fe/qr/?p=e30=" },
+    });
+    expect(ap.data).toMatchObject({ status: "aprobado" });
+    await ctx.admin.from("fiscal_documents" as never).update({ environment: "produccion", emission_type: "CAEA" } as never).eq("id", doc2);
+    // Al aprobar, el provisorio todavía no estaba grabado: el encolado no lo ve.
+    expect((await rpc(ctx.admin, "arca_cae_email_enqueue", { p_doc: doc2 })).data).toMatchObject({ queued: false, reason: "sin_envio_previo" });
+    const { data: dd } = await ctx.admin.from("fiscal_documents").select("approved_at").eq("id", doc2).single();
+    const approvedAt = new Date(String((dd as { approved_at: string }).approved_at)).getTime();
+    // send_receipt_email grabó al terminar la hora en que EMPEZÓ (antes del CAE)
+    // y hay otro envío en curso al mismo cliente (su fila 'pending' de bitácora).
+    await ctx.admin
+      .from("sales")
+      .update({ receipt_email_to: "otro@test.local", receipt_emailed_at: new Date(approvedAt - 5000).toISOString() } as never)
+      .eq("id", sale2);
+    const { data: inflight } = await ctx.admin
+      .from("system_emails")
+      .insert({ tenant_id: ctx.tenant, recipient: "otro@test.local", subject: "Tu comprobante", kind: "receipt", status: "pending" })
+      .select("id")
+      .single();
+    const inflightId = (inflight as { id: string }).id;
+    // El barrido lo encola (misma idempotencia) pero espera al envío en curso.
+    expect((await rpc(ctx.admin, "arca_any_due")).data).toBe(true);
+    expect((await claim()).data).toEqual([]);
+    const m2 = (await queuedId(doc2))!;
+    expect(m2).toBeTruthy();
+    const w = await mail(m2);
+    expect(w).toMatchObject({ status: "pending", attempts: 0 });
+    expect(new Date(String(w.next_attempt_at)).getTime()).toBeGreaterThan(Date.now());
+    // El envío en curso era otro provisorio: termina sin tocar el sello → el reenvío CAEA sale.
+    await ctx.admin.from("system_emails").update({ status: "sent" }).eq("id", inflightId);
+    await ctx.admin.from("system_emails").update({ next_attempt_at: past() }).eq("id", m2);
+    expect((await claim()).data).toEqual([
+      expect.objectContaining({ email_id: m2, attempt: 1, document_id: doc2, emission_type: "CAEA", cae: "31423456780070", to: "otro@test.local" }),
+    ]);
+    expect((await finish(m2, 1, false, "timeout")).data).toMatchObject({ ok: true, status: "failed" });
+    // Mientras espera el reintento, el cajero le manda el comprobante YA con CAE:
+    // el reintento se omite (no le llegan dos).
+    await ctx.admin.from("sales").update({ receipt_emailed_at: new Date().toISOString() } as never).eq("id", sale2);
+    await ctx.admin.from("system_emails").update({ next_attempt_at: past() }).eq("id", m2);
+    expect((await claim()).data).toEqual([]);
+    expect(await mail(m2)).toMatchObject({ status: "failed", next_attempt_at: null, error_message: "omitido: enviado_con_cae" });
+    expect(await outcomes(doc2)).toEqual(["encolado", "fallido", "omitido"]);
+    expect((await claim()).data).toEqual([]);
+
+    await ctx.admin.from("fiscal_documents" as never).update({ environment: "homologacion" } as never).eq("id", ctx.docId);
+    await ctx.admin.from("fiscal_documents" as never).update({ status: "cancelado", environment: "homologacion" } as never).eq("id", doc2);
+    await rpc(ctx.owner.client, "arca_settings_save", { p: { email_on_cae: false } });
+  });
+
   it("producción bloqueada sin checklist; contingencia CAEA con punto de venta exclusivo", async () => {
     const prod = await rpc(ctx.owner.client, "arca_set_environment", { p_environment: "produccion", p_reason: "test" });
     expect(prod.error?.message).toMatch(/checklist_incomplete/);

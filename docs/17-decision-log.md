@@ -10490,6 +10490,42 @@ H21b pide un estado unificado por transacción de cobro. Hoy está repartido ent
 
 `tests/unit/txState.test.ts` (regla y forma de la migración: `security_invoker`, grants, sin `is_internal()`, sin datos de tarjeta, sin tablas ni índices) y `tests/integration/rls-payment-transactions.test.ts` (paridad SQL = TS sobre `tests/fixtures/txStateCases.ts`; estados con datos reales, incluidos vencido → aprobado tarde, reintegro total y parcial, conciliada, disputa abierta y perdida; aislamiento entre negocios, cajero sin filas, anon sin SELECT). `supabase/security/grants.expected.json` suma la vista y la función. Aceptación en prod tras aplicar: `select state, count(*) from payment_transactions_v group by 1` sin error.
 
+## ADR-292: Trazabilidad por transacción en el detalle de la venta, leída en el cliente con RLS (PAY-16)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** no · **Edge:** no
+- **Relacionadas:** ADR-290 (PAY-15, `payment_transactions_v`), ADR-070 (`webhook_events`), ADR-061 (datos del procesador), ADR-064 (disputas), ADR-067 (reintegros), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+El detalle de la venta tiene `SalePayments`, `ProcessorDataPanel` y los paneles de reintegro, pero no una línea de tiempo del cobro: qué avisos mandó el procesador, si alguno falló, cuándo se aprobó, se reintegró, se disputó o se concilió. PAY-15 dejó el estado central en `payment_transactions_v`.
+
+### Decisión
+
+1. **Componente** `components/sales/PaymentTimeline.tsx` (+ `TxStateBadge`) en la pestaña Cobros (`SalePayments`), dentro de la tarjeta de cada cobro y en lugar de la línea de tiempo simple cuando hay transacción. Los intents de la venta sin pago (rechazados, vencidos, anulados) van en un bloque aparte "Intentos de cobro sin pago". La pastilla del estado central reemplaza "Conciliado / Pendiente / Sin conciliar" en esas tarjetas.
+2. **Hook** `modules/sales/paymentTrace.ts` (`useSalePaymentTrace` / `fetchSalePaymentTrace`): lee la vista por `sale_id` y `tenant_id`, los ids externos del intent (`mp_payment_id`, `mp_order_id`, `preference_id`), `webhook_events` por `payload_ref` (negocio activo, desde un día antes del primer cobro: usa `webhook_events_tenant_created_idx`), `audit_logs` con `entity_type = 'mp_payment_intents'` por `entity_id`, `mp_refunds` y `payment_disputes` de la venta o del intent. Sondeo cada 30 s sólo mientras la pestaña está en vivo.
+3. **Regla pura** `lib/payments/txTimeline.ts` (`buildTxTimeline`): eventos ordenados por hora con una **lista blanca** de campos (`key`, `kind`, `at`, `label`, `detail`, `tone`). Los textos son nuestros (mapeo de acción de auditoría, estado del webhook, reintegro y disputa); el único texto libre es el `error` del webhook, que pasa por `safeText` (una línea, 80 caracteres, enmascara tiras de 6 o más dígitos). La aprobación / rechazo / anulación usa `updated_at` del intent (aproximación: es la última escritura del intent).
+4. **Sin migración ni RPC:** todas las fuentes ya tienen RLS por negocio y son de dueño / encargado (`payment_transactions_v`, `webhook_events`, `payment_disputes`) o de quien tiene `audit.view`. Una RPC SECURITY DEFINER duplicaría esa RLS a mano (la misma razón por la que ADR-290 eligió `security_invoker`).
+5. **Permisos (decisión por defecto de la tarjeta):** sólo lectura, dueño y encargado. El hook sólo corre con `canSeeFees` (mismo criterio que la conciliación) y, si igual corriera para un cajero, la vista le devuelve 0 filas: el hook vuelve vacío sin consultar el resto y la tarjeta muestra lo de siempre. Un error de permiso también vuelve vacío. No es una feature de plan: es lectura de datos que el negocio ya ve por separado.
+6. **Datos sensibles:** cada select pide columnas nombradas; nunca payload, `before_data` / `after_data`, `card_voucher`, `error_detail` ni secretos. La línea de tiempo no muestra ids externos ni datos de tarjeta (marca y últimos 4 ya están en la cabecera de la tarjeta).
+
+### Alternativas descartadas
+
+- **RPC `sale_payment_trace(sale_id)` SECURITY DEFINER:** una sola ida al servidor, pero reimplementa la RLS de 6 tablas y suma superficie de grants.
+- **Mostrar el `error` del webhook tal cual:** lo escriben las Edges con un código corto, pero un proveedor podría devolver datos en el mensaje; se enmascara igual.
+
+### Riesgos y deuda
+
+- `webhook_events` se borra a los 30 días (ADR-070): en ventas viejas la línea de tiempo no tiene avisos del procesador.
+- Los webhooks sin `tenant_id` (no se pudo resolver el negocio) o con `payload_ref` que no es un id del intent (Clover manda ids de comercio) no aparecen.
+- Un encargado sin `audit.view` no ve los eventos de auditoría (envío / cancelación); el resto sí.
+- Los reintegros hechos sólo desde Cobros QR en la tabla de cada medio (`talo_refunds`, `ualabis_refunds`, …) sin pata en `mp_refunds` no tienen evento propio; se reflejan en el importe reintegrado y en el estado.
+
+### Verificación
+
+`tests/unit/txTimeline.test.ts` (orden y etiquetas de la secuencia completa de un QR, intent vencido, cobro sin intent, lista blanca de campos, `safeText`, `txRefs`) y `tests/components/PaymentTimeline.test.tsx` (datos simulados con PAN, token y `after_data` en las filas: no llegan al DOM; selects sin `*`; cajero con 0 filas no consulta nada más; error de permiso e id inválido devuelven vacío).
+
 ---
 
 ## ADR-289: "Para quién" en el asistente de promociones y chip "Beneficio VIP" en el POS (PRD-05 · H55)

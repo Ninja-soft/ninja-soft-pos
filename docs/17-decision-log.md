@@ -10220,3 +10220,32 @@ Redeploy de las Edges: `talo`, `talo_webhook`, `ualabis`, `ualabis_webhook`, `vi
 ### Verificación
 
 `tests/unit/intentTransitions.test.ts` cubre la from-list de cada proveedor, que cada Edge use la regla y la migración (lista, ventanas, exclusiones, SECURITY DEFINER, grants). Además, `tests/unit/getnetWebhook.test.ts` y `tests/unit/naveWebhook.test.ts` (vencido + aprobación → approved una sola vez; vencido + rechazo / baja → sigue expired) y `tests/integration/rls-intents-expire.test.ts` (los proveedores nuevos se vencen, Talo a los 4 días, un vencido de Getnet aprueba una sola vez). También `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+## ADR-284: Margen por promoción en `promotion_performance` (PRD-03 · H56)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210120000_prd03_margen_promocion.sql` · **Edge:** no · **Base:** ADR-074 (motor de promociones), ADR-088 (reparto por línea), ADR-174 (costo en la venta)
+
+### Contexto
+
+El reporte de rendimiento de promociones (`promotion_performance`, última versión en `20261102100200_promociones_motor.sql`) daba uso, descuento y facturación, sin margen. Con `sale_items.unit_cost` (ADR-174) y `sale_items.promo_discount` (ADR-088) ya se puede saber cuánto dejó cada promo. Los regalos (`sale_promotions.kind = 'gift'`) sí figuraban en las filas, aunque el modal decía que no.
+
+### Decisión
+
+1. Se recrea `promotion_performance` con la misma firma (grants iguales: `authenticated`, sin `anon`; SECURITY DEFINER con `search_path = public, pg_temp`). Pasa a plpgsql para validar antes de leer.
+2. **Gating server-side:** exige `tenant_has_feature_for(tenant, 'promociones')` (OPTIONAL); sin la feature, `feature_not_in_plan: promociones`. Antes no tenía ningún gate.
+3. **Costo sólo con `reports.costs`** (`has_capability`, como el resto de los reportes con costo). Sin el permiso `cost`, `margin`, `margin_pct`, `cost_coverage` y `approx` vuelven null y `costs_visible = false`; uso, descuento y facturación siguen igual.
+4. **Líneas alcanzadas:** las de la venta con `promo_discount > 0`. Si la venta no tiene ninguna (promo vieja de `sales.promo_id`), todas sus líneas. `sale_promotions.detail.lines` es un arreglo por índice de `p_items` y `sale_items` no guarda ese índice, así que con varias promos de descuento apiladas en una venta cada línea se reparte entre ellas según su parte del descuento de la venta (aproximación; exacto con una sola promo, el caso común).
+5. **Margen** = neto de las líneas con costo (`net_amount`, sin IVA y con su parte de los descuentos; si falta, `subtotal − promo_discount`) − Σ cantidad × `unit_cost`. Las líneas sin costo no entran (no inflan el margen) y bajan `cost_coverage` (% de líneas con costo). `margin_pct = margin / neto con costo`.
+6. **Regalos:** `gifts_value` (valor de lista de lo regalado) separado; el costo de lo regalado (renglón de ese producto en la venta) cuenta como costo y margen negativo de la promo de regalo.
+7. **Costo aproximado:** una línea con `cost_source = 'backfill'` marca `approx` y el modal avisa, igual que Reportes › Gestión (ADR-174).
+8. El cálculo tiene espejo puro en `lib/promotions/margin.ts` (`promoMargin`), que usa el test de integración para el valor esperado.
+
+### Riesgos
+
+- Las devoluciones no se descuentan (igual que antes en este reporte): una venta con promo devuelta sigue sumando su margen.
+- Con promos apiladas el reparto por línea es proporcional al descuento, no el reparto exacto del motor.
+- Un negocio que bajó de plan y conserva ventas con promo ya no ve el reporte (recibe `feature_not_in_plan`).
+
+### Rollback
+
+Recrear `promotion_performance` desde `20261102100200_promociones_motor.sql` (misma firma y grants) y volver `PromotionPerfModal` a las columnas anteriores (los campos nuevos son opcionales en `PromotionPerfReport`).

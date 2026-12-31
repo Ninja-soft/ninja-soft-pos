@@ -10853,3 +10853,35 @@ H30 deja abiertas las señas de venta: "reservar stock sin descontar hasta cobra
 ### Rollback
 
 `drop function stock_reservation_create_with_deposit(...)`, `reservation_deposit_create(...)`, `reservation_deposit_refund(...)`, `reservation_deposit_forfeit(...)` y los helpers; la tabla puede quedar (sólo lectura). Las señas ya cobradas quedan en la caja como ingresos; las `held` se devuelven por un movimiento manual de caja.
+
+---
+
+## ADR-302: create_sale aplica la seña de venta de una reserva con el pago `sena`, exacto, y la anulación la devuelve a `held` (PRD-13 · H30)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212180000_prd13_sena_create_sale.sql` · **Edge:** no · **Base:** ADR-299 (seña de venta), ADR-088 (pago `sena` de turnos), ADR-096 (create_sale entrega la reserva), ADR-187 (SEC-43), ADR-192 (PRD-62, última copia de create_sale)
+
+### Contexto
+
+PRD-12 deja las señas de venta (`reservation_deposits`) cobradas y `held`, pero `create_sale` sólo acepta el pago `sena` con un turno (`deposit_needs_appointment`): al cobrar el saldo de una reserva señada el cajero tendría que restar la seña a mano. La card pide recrear `create_sale` con bloques marcados, misma firma.
+
+### Decisión
+
+1. **Se recrea `create_sale`** (no hay otra forma: la guardia `deposit_needs_appointment` está dentro de la función y corre antes que cualquier trigger; un medio nuevo, p. ej. `sena_reserva`, obligaba a tocar el CHECK de `payments.method`, la tesorería, los textos de medios y los reportes). Copia EXACTA de `20270129100000_prd62_coupon_base` (última definición del repo, espejo de producción) con 5 bloques `-- PRD-13`; misma firma de 15 argumentos, SECURITY DEFINER, search_path y grants. `tests/unit/senasVenta.test.ts` compara las dos definiciones y sólo admite los bloques marcados.
+2. **El pago `sena` vale con el extra `{kind:'reservation', id}`**. Con la reserva bloqueada (después de sus validaciones de ADR-096) se bloquean sus señas `held` (`FOR UPDATE`) y lo disponible es `Σ(amount − applied − refunded − forfeited)`. El control es el mismo de los turnos: el pago `sena` tiene que ser **exactamente** `least(disponible, total)`; de menos, de más o sin pago `sena` → `deposit_mismatch:{expected, received}`. Turno con seña y reserva con seña en la misma venta → `deposit_appointment_and_reservation`.
+3. **Se aplican en la misma transacción**, después de grabar la venta y sus pagos: de la seña más vieja a la más nueva, `applied_amount`, `sale_id` y estado por `_reservation_deposit_status`; auditoría `reservation_deposit_applied`. Si la seña supera el total (descuento posterior), lo que sobra queda `held` para devolverla.
+4. **Aplicar no se gatea por plan**: la seña ya cobrada se respeta aunque el plan haya bajado (mismo criterio que devolverla, ADR-299). El gating de `senas_venta` sigue en cobrar la seña.
+5. **Stock**: sin cambios. La reserva queda `entregada` con la venta y su propia cantidad no cuenta como reservada (ADR-096): un solo descuento.
+6. **Idempotencia**: el reintento con la misma clave (SEC-43) vuelve con la venta grabada antes de bloquear las señas; la venta offline sincronizada con esa clave también. Una seña aplicada ya no es `held`.
+7. **Caja y fiscal**: la seña entró a la caja al cobrarla (`income` / `deposit_in`, ADR-299). En la venta va como medio `sena` (no efectivo): el arqueo no la cuenta dos veces, igual que la seña de turnos. El comprobante es por el total de la venta (la seña es un anticipo del mismo bien), igual que con los turnos. La tesorería ya imputa el medio `sena` de la venta contra Señas; el asiento del cobro de la seña de venta queda como lo dejó ADR-299 (a revisar si hace falta espejarlo con el de turnos).
+8. **Puntos (PRD-06)**: la seña no es venta y no acumula; la venta acumula una vez sobre su total (base = total − saldo a favor). Sin cambios en el trigger.
+9. **Anulación**: trigger `reservation_deposits_on_sale_void` (AFTER UPDATE OF status en `sales`, al pasar a `voided`; `void_sale` no se recrea): las señas aplicadas a esa venta vuelven a `held` (`applied_amount = 0`, `sale_id = null`, auditoría `reservation_deposit_unapplied`) y la reserva entregada pasa a `cancelada` (el stock ya volvió con la anulación; reabrirla volvería a comprometer stock que quizás ya se vendió). El dueño o el encargado devuelven la seña o la dan por perdida con las RPC de ADR-299. La devolución (parcial o total) no toca la seña: el reintegro sale por el medio que se elija en la devolución.
+
+### Riesgos
+
+- `stock_reservation_deliver` (entregar la reserva con una venta ya hecha, por número) no aplica la seña: queda `held` para devolverla. El POS (PRD-14) cobra por `create_sale` con el extra.
+- La copia parte del repo (PRD-62), no de un `pg_get_functiondef` leído en esta tanda: si producción tuviera otra versión, el deploy la pisa. El test de copia fiel lo acota a lo que está en el repo.
+- La reserva anulada queda `cancelada` con el `sale_id` de la venta anulada (para el historial).
+
+### Rollback
+
+Volver a aplicar la definición de `create_sale` de `20270129100000_prd62_coupon_base.sql` (misma firma) y `drop trigger reservation_deposits_on_sale_void on sales; drop function _reservation_deposits_on_sale_void();`. Las señas ya aplicadas quedan aplicadas (sus ventas existen).

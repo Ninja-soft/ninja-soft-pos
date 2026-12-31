@@ -191,17 +191,19 @@ describe("migraciones 20261219100000 y 20261219100100", () => {
     expect(sql).toContain(`grant execute on function public.create_sale(${SIG}) to authenticated;`);
   });
 
-  it("es la última definición de create_sale (salvo las copias de SEC-43 y PRD-62)", () => {
+  it("es la última definición de create_sale (salvo las copias de SEC-43, PRD-62 y PRD-13)", () => {
     // SEC-43 (ADR-187) la recrea copiándola con un parámetro opcional más y
     // bloques marcados (tests/unit/saleIdempotency.test.ts lo compara); PRD-62
-    // (ADR-192) copia la de SEC-43 con bloques marcados (tests/unit/couponBase.test.ts).
+    // (ADR-192) copia la de SEC-43 con bloques marcados (tests/unit/couponBase.test.ts);
+    // PRD-13 (ADR-302) copia la de PRD-62 con bloques marcados (tests/unit/senasVenta.test.ts).
     const later = readdirSync(DIR)
       .filter(
         (f) =>
           f.endsWith(".sql") &&
           f > "20261219100100_precio_libre_editor_precios.sql" &&
           f !== "20270123100000_sec43_create_sale_idempotency.sql" &&
-          f !== "20270129100000_prd62_coupon_base.sql",
+          f !== "20270129100000_prd62_coupon_base.sql" &&
+          f !== "20270212180000_prd13_sena_create_sale.sql",
       )
       .map((f) => readFileSync(join(DIR, f), "utf8"));
     for (const s of later) expect(s).not.toMatch(/function (public\.)?create_sale\(/);

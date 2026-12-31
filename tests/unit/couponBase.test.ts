@@ -77,8 +77,11 @@ describe(`migración ${FILE}`, () => {
     expect(MIG).toContain(`grant execute on function public.create_sale(${SIG}) to authenticated, service_role;`);
   });
 
-  it("es la última definición de create_sale", () => {
-    const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > FILE);
+  it("es la última definición de create_sale (salvo la copia de PRD-13)", () => {
+    // PRD-13 (ADR-302) copia esta definición con bloques marcados (tests/unit/senasVenta.test.ts).
+    const later = readdirSync(DIR).filter(
+      (f) => f.endsWith(".sql") && f > FILE && f !== "20270212180000_prd13_sena_create_sale.sql",
+    );
     for (const f of later) {
       expect(readFileSync(join(DIR, f), "utf8"), f).not.toMatch(/function (public\.)?create_sale\(/);
     }

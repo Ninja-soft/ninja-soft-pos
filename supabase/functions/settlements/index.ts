@@ -17,7 +17,18 @@
 //          Mercado Pago y sin la conciliación (o con la automática apagada)
 //          igual pasan por el barrido de contracargos, reclamos y devoluciones
 //          (ADR-064, feature BASE alertas_contracargos): pagos actualizados en
-//          los últimos 3 días.
+//          los últimos 3 días. Además (PAY-19, ADR-295), cada negocio con
+//          Ualá Bis conectado, la feature `ualabis`, la conciliación y la
+//          automática de Ualá prendida: órdenes creadas en los últimos 7 días
+//          y cruce de los últimos 40.
+//
+// Ualá Bis (PAY-19, ADR-295): { action: "sync", provider: "ualabis", from, to }
+// trae las órdenes del período con GET /orders (paginado por last_search_key)
+// con la credencial de cada alcance (payment_secrets 'ualabis', ADR-057; switch
+// Sandbox del medio = stage). Sólo APPROVED y REFUNDED pasan a líneas
+// (_shared/ualabisSettlements.ts, line_key = uuid de la orden). Un 401/403 deja
+// la conexión marcada en settlement_sync_state (last_error
+// 'ualabis_unauthorized') y sale, sin reintentar.
 //
 // Contracargos, reclamos y devoluciones (ADR-064): de cada pago traído se
 // arman las disputas (_shared/paymentDisputes.ts), se completan los
@@ -53,6 +64,8 @@ import {
 import { type DisputeSyncResult, disputesEnabled, scanRecentPayments, syncDisputes } from "../_shared/disputesSync.ts";
 import { verifyCronSecret } from "../_shared/cronAuth.ts";
 import { withJobLog } from "../_shared/jobLog.ts";
+import { clientFor, loadCredsScoped, loadEnv } from "../_shared/ualabis_server.ts";
+import { collectUalaSettlementLines } from "../_shared/ualabisSettlements.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -263,6 +276,88 @@ async function syncMercadoPago(
       );
     }
     out.push({ scope, fetched, saved, truncated, ...(error ? { error } : {}), ...(disputes ? { disputes } : {}) });
+  }
+  return out;
+}
+
+// ── Ualá Bis: traer órdenes (PAY-19) ────────────────────────────────────────
+
+async function providerScopes(admin: Admin, tenantId: string, provider: string): Promise<(string | null)[]> {
+  const { data, error } = await admin
+    .from("payment_secrets")
+    .select("store_id")
+    .eq("tenant_id", tenantId)
+    .eq("provider_key", provider);
+  if (error) return [null];
+  const set = new Set<string | null>(((data ?? []) as { store_id: string | null }[]).map((r) => r.store_id ?? null));
+  return set.size > 0 ? [...set] : [null];
+}
+
+async function setSyncState(
+  admin: Admin,
+  tenantId: string,
+  provider: string,
+  scope: string | null,
+  fields: Record<string, unknown>,
+) {
+  const now = new Date().toISOString();
+  await admin.from("settlement_sync_state").upsert(
+    { tenant_id: tenantId, provider_key: provider, scope_store_id: scope, last_sync_at: now, updated_at: now, ...fields },
+    { onConflict: "tenant_id,provider_key,scope_store_id" },
+  );
+}
+
+async function syncUalaBis(admin: Admin, tenantId: string, from: Date, to: Date, actor: string | null): Promise<SyncOutcome[]> {
+  const out: SyncOutcome[] = [];
+  const env = await loadEnv(admin, tenantId);
+  for (const scope of await providerScopes(admin, tenantId, "ualabis")) {
+    const loaded = await loadCredsScoped(admin, tenantId, { scopeStoreId: scope });
+    if (!loaded) {
+      out.push({ scope, fetched: 0, saved: 0, truncated: false, error: "not_connected" });
+      await setSyncState(admin, tenantId, "ualabis", scope, { last_status: "error", last_error: "not_connected" });
+      continue;
+    }
+    const res = await collectUalaSettlementLines(clientFor(loaded.creds, env), from, to);
+    if (res.unauthorized) {
+      // Credencial rechazada: se marca la conexión y se sale (sin reintento).
+      out.push({ scope, fetched: 0, saved: 0, truncated: false, error: "ualabis_unauthorized" });
+      await setSyncState(admin, tenantId, "ualabis", scope, {
+        last_from: from.toISOString(),
+        last_to: to.toISOString(),
+        last_status: "error",
+        last_error: "ualabis_unauthorized",
+        last_count: 0,
+      });
+      continue;
+    }
+    let importId: string | null = null;
+    if (res.lines.length > 0) {
+      const { data: imp } = await admin
+        .from("settlement_imports")
+        .insert({
+          tenant_id: tenantId,
+          provider_key: "ualabis",
+          source: "api",
+          scope_store_id: scope,
+          period_from: from.toISOString().slice(0, 10),
+          period_to: to.toISOString().slice(0, 10),
+          row_count: res.lines.length,
+          meta: { fetched: res.fetched, pages: res.pages, truncated: res.truncated, env },
+          created_by: actor,
+        })
+        .select("id")
+        .single();
+      importId = (imp as { id?: string } | null)?.id ?? null;
+    }
+    const saved = await saveLines(admin, tenantId, scope, importId, res.lines);
+    await setSyncState(admin, tenantId, "ualabis", scope, {
+      last_from: from.toISOString(),
+      last_to: to.toISOString(),
+      last_status: res.error ? "partial" : res.truncated ? "truncated" : "ok",
+      last_error: res.error ?? null,
+      last_count: saved,
+    });
+    out.push({ scope, fetched: res.fetched, saved, truncated: res.truncated, ...(res.error ? { error: res.error } : {}) });
   }
   return out;
 }
@@ -564,9 +659,11 @@ async function runCron(admin: Admin) {
       console.error(JSON.stringify({ fn: "settlements", tenant: tenantId, error: String(e).slice(0, 200) }));
     }
   }
+  const uala = await runUalaCron(admin, t0, now);
   const out = {
     tenants: tenants.length,
     synced,
+    ualabis: uala,
     disputes_only: disputesOnly,
     skipped,
     failed,
@@ -574,6 +671,51 @@ async function runCron(admin: Admin) {
   };
   console.log(JSON.stringify({ fn: "settlements", mode: "cron", ...out }));
   return out;
+}
+
+/**
+ * PAY-19: negocios con Ualá Bis conectado, la feature `ualabis`, la
+ * conciliación y la automática de Ualá prendida. Comparte el presupuesto de la
+ * corrida con Mercado Pago.
+ */
+async function runUalaCron(admin: Admin, t0: number, now: Date) {
+  const { data: rows } = await admin.from("payment_secrets").select("tenant_id").eq("provider_key", "ualabis");
+  const tenants = [...new Set(((rows ?? []) as { tenant_id: string }[]).map((r) => r.tenant_id))];
+  const { data: states } = await admin
+    .from("settlement_sync_state")
+    .select("tenant_id, auto_sync")
+    .eq("provider_key", "ualabis")
+    .is("scope_store_id", null);
+  const off = new Set(((states ?? []) as { tenant_id: string; auto_sync: boolean }[]).filter((s) => !s.auto_sync).map((s) => s.tenant_id));
+  let synced = 0;
+  let skipped = 0;
+  let failed = 0;
+  for (const tenantId of tenants) {
+    if (performance.now() - t0 > 130_000) break; // presupuesto de la corrida
+    if (off.has(tenantId)) {
+      skipped++;
+      continue;
+    }
+    const [{ data: conc }, { data: uala }] = await Promise.all([
+      admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "conciliacion_procesadores" }),
+      admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "ualabis" }),
+    ]);
+    if (conc !== true || uala !== true) {
+      skipped++;
+      continue;
+    }
+    try {
+      const scopes = await syncUalaBis(admin, tenantId, new Date(now.getTime() - 7 * DAY_MS), now, null);
+      if (scopes.some((s) => s.error !== "not_connected" && s.error !== "ualabis_unauthorized")) {
+        await runMatch(admin, tenantId, "ualabis", new Date(now.getTime() - 40 * DAY_MS), now, null);
+      }
+      synced++;
+    } catch (e) {
+      failed++;
+      console.error(JSON.stringify({ fn: "settlements", provider: "ualabis", tenant: tenantId, error: String(e).slice(0, 200) }));
+    }
+  }
+  return { tenants: tenants.length, synced, skipped, failed };
 }
 
 // ── Handler ──────────────────────────────────────────────────────────────────
@@ -633,16 +775,26 @@ Deno.serve(withJobLog("settlements-sync", async (req: Request) => {
 
   try {
     if (action === "sync") {
-      if (provider !== "mercadopago") return json({ error: "provider_without_api" }, 400);
-      const scopes = await syncMercadoPago(
-        admin,
-        tenantId,
-        [{ range: "date_created", from: range.from, to: range.to }],
-        user.id,
-        await disputesEnabled(admin, tenantId),
-      );
+      if (provider !== "mercadopago" && provider !== "ualabis") return json({ error: "provider_without_api" }, 400);
+      if (provider === "ualabis") {
+        const { data: hasUala } = await admin.rpc("tenant_has_feature_for", { p_tenant: tenantId, p_key: "ualabis" });
+        if (hasUala !== true) return json({ error: "feature_not_in_plan" }, 403);
+      }
+      const scopes =
+        provider === "ualabis"
+          ? await syncUalaBis(admin, tenantId, range.from, range.to, user.id)
+          : await syncMercadoPago(
+              admin,
+              tenantId,
+              [{ range: "date_created", from: range.from, to: range.to }],
+              user.id,
+              await disputesEnabled(admin, tenantId),
+            );
       if (scopes.every((s) => s.error === "not_connected")) {
         return json({ error: "not_connected", scopes }, 400);
+      }
+      if (scopes.every((s) => s.error === "ualabis_unauthorized")) {
+        return json({ error: "ualabis_unauthorized", scopes }, 400);
       }
       const match = await runMatch(admin, tenantId, provider, range.from, range.to, user.id);
       await admin.from("audit_logs").insert({

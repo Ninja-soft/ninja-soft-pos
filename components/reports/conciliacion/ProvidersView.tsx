@@ -129,7 +129,7 @@ export function ProvidersView(p: ProvidersViewProps) {
         <section aria-label="Sumá más procesadores" className="rounded-lg border border-border bg-card p-4">
           <h3 className="text-sm font-semibold">{withData.length ? "Sumá otros procesadores" : "Procesadores disponibles"}</h3>
           <p className="text-xs text-muted-foreground">
-            Mercado Pago entra solo. El resto, con el archivo de liquidación que bajás del portal de cada uno.
+            Mercado Pago y Ualá Bis entran solos. El resto, con el archivo de liquidación que bajás del portal de cada uno.
           </p>
           <ul className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {without.map((c) => (

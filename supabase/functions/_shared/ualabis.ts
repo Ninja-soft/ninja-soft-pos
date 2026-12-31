@@ -270,6 +270,92 @@ export function refundStateFromOrder(order: unknown, hintStatus: string | null):
   return null;
 }
 
+// ── Listado de órdenes (PAY-19, conciliación) ────────────────────────────────
+//
+// VERIFICADO (developers.ualabis.com.ar/v2/orders/find, docs/44-uala-bis.md §2):
+//   GET {checkout}/orders?limit&fromDate&toDate&status&last_search_key, con
+//   Bearer. fromDate / toDate = fecha de CREACIÓN en formato YYYY-MM-DD. La
+//   respuesta es { orders: [...], last_search_key, has_more_items }; sin
+//   órdenes, { orders: [] }. Cada orden trae la misma forma que GET
+//   /orders/{uuid} (commissions y taxes sólo con valor en APPROVED). El error
+//   de validación dice "The limit must be less than 50": pedimos 49.
+// INFERIDO: si falta has_more_items, hay otra página cuando vino
+// last_search_key y la página vino llena.
+
+export const UALABIS_FIND_LIMIT = 49;
+
+/** Fecha calendario de Argentina (UTC-3, sin horario de verano) de un instante. */
+export function argDate(d: Date): string {
+  return new Date(d.getTime() - 3 * 3_600_000).toISOString().slice(0, 10);
+}
+
+export type FindOrdersParams = { fromDate: string; toDate: string; limit?: number; lastSearchKey?: string | null };
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SEARCH_KEY_RE = /^[A-Za-z0-9._~:=+/-]{1,512}$/;
+
+/** Query string de GET /orders (sin filtro de estado: REFUNDED no es filtrable). */
+export function buildFindOrdersQuery(p: FindOrdersParams): string {
+  if (!DATE_RE.test(p.fromDate) || !DATE_RE.test(p.toDate)) throw new Error("invalid_date");
+  const limit = Math.min(UALABIS_FIND_LIMIT, Math.max(1, Math.trunc(p.limit ?? UALABIS_FIND_LIMIT)));
+  const q = new URLSearchParams({ limit: String(limit), fromDate: p.fromDate, toDate: p.toDate });
+  if (p.lastSearchKey) {
+    if (!SEARCH_KEY_RE.test(p.lastSearchKey)) throw new Error("invalid_search_key");
+    q.set("last_search_key", p.lastSearchKey);
+  }
+  return q.toString();
+}
+
+export type OrdersPage = { orders: unknown[]; lastSearchKey: string | null; hasMore: boolean };
+
+export function parseFindOrdersResponse(json: unknown, limit = UALABIS_FIND_LIMIT): OrdersPage | null {
+  if (!isObj(json)) return null;
+  if (json.orders !== undefined && !Array.isArray(json.orders)) return null;
+  const orders = Array.isArray(json.orders) ? json.orders : [];
+  const lastSearchKey = str(json.last_search_key);
+  const hasMore =
+    typeof json.has_more_items === "boolean"
+      ? json.has_more_items && lastSearchKey != null
+      : lastSearchKey != null && orders.length >= limit;
+  return { orders, lastSearchKey, hasMore };
+}
+
+export type ListOrdersResult = {
+  orders: unknown[];
+  pages: number;
+  truncated: boolean;
+  error?: { httpStatus: number; detail: string };
+};
+
+/**
+ * Todas las órdenes creadas entre dos fechas, página por página con
+ * last_search_key. Corta si la clave se repite (nunca da vueltas en loop), al
+ * llegar al tope de órdenes, o ante el primer error (un 401 no se reintenta
+ * acá: el cliente ya renovó el token una vez).
+ */
+export async function listOrders(
+  client: { findOrders(p: FindOrdersParams): Promise<ApiResult<OrdersPage>> },
+  p: { fromDate: string; toDate: string; maxOrders?: number },
+): Promise<ListOrdersResult> {
+  const max = p.maxOrders ?? 3000;
+  const orders: unknown[] = [];
+  const seenKeys = new Set<string>();
+  let key: string | null = null;
+  let pages = 0;
+  while (orders.length < max) {
+    const r = await client.findOrders({ fromDate: p.fromDate, toDate: p.toDate, lastSearchKey: key });
+    if (!r.ok) return { orders, pages, truncated: false, error: { httpStatus: r.httpStatus, detail: r.detail } };
+    pages++;
+    orders.push(...r.value.orders);
+    if (!r.value.hasMore || !r.value.lastSearchKey || seenKeys.has(r.value.lastSearchKey)) {
+      return { orders, pages, truncated: false };
+    }
+    seenKeys.add(r.value.lastSearchKey);
+    key = r.value.lastSearchKey;
+  }
+  return { orders, pages, truncated: true };
+}
+
 // ── Llamadas HTTP (fetch inyectable para tests) ──────────────────────────────
 
 export type ApiResult<T> = { ok: true; value: T } | { ok: false; httpStatus: number; detail: string };
@@ -393,6 +479,20 @@ export function ualabisClient(p: { creds: UalaCreds; env: UalaEnv; fetchImpl?: F
     async getOrder(uuid: string): Promise<ApiResult<unknown>> {
       if (!isOrderUuid(uuid)) return { ok: false, httpStatus: 400, detail: "invalid_order" };
       return authed(`${base}/orders/${uuid}`, { method: "GET" });
+    },
+    /** PAY-19: una página de GET /orders (listado por fecha de creación). */
+    async findOrders(params: FindOrdersParams): Promise<ApiResult<OrdersPage>> {
+      let q: string;
+      try {
+        q = buildFindOrdersQuery(params);
+      } catch (e) {
+        return { ok: false, httpStatus: 400, detail: e instanceof Error ? e.message : "invalid_query" };
+      }
+      const r = await authed(`${base}/orders?${q}`, { method: "GET" });
+      if (!r.ok) return r;
+      const page = parseFindOrdersResponse(r.value, params.limit ?? UALABIS_FIND_LIMIT);
+      if (!page) return { ok: false, httpStatus: 502, detail: "invalid_orders_page" };
+      return { ok: true, value: page };
     },
     async refund(
       uuid: string,

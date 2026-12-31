@@ -149,6 +149,14 @@ export const HUMAN_ERRORS: Record<string, { title: string; action: string }> = {
     title: "No queda importe para la nota de crédito",
     action: "Las devoluciones ya acreditaron el total de la factura.",
   },
+  nota_debito_sin_factura: {
+    title: "La nota de débito no tiene la factura asociada",
+    action: "Hacé la nota de débito desde el detalle de una venta con factura aprobada.",
+  },
+  nota_debito_sin_importe: {
+    title: "La nota de débito no tiene importe",
+    action: "Volvé a hacerla con un importe mayor a cero.",
+  },
   csr_faltante: {
     title: "Primero generá el pedido de certificado (CSR) en NinjaSoft",
     action: "En el paso Certificado tocá Generar pedido, copialo y subilo a ARCA.",

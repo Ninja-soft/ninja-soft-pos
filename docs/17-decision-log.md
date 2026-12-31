@@ -10396,3 +10396,44 @@ Redeploy, sin cambio de `verify_jwt`: `mobbex_create_qr`, `payway`, `getnet`, `n
 ### Verificación
 
 `tests/unit/pay12QrTiming.test.ts` revisa con el AST cada Edge (más `modo_create_qr` y `pagos360` como referencia): `edgeTimer` y `Server-Timing` en el helper `json`, auth y body en la misma ronda, gating en la ronda de la credencial y después de la membresía, proveedor después del chequeo de gating, id generado e insert sin bloquear al proveedor, y las claves de la respuesta de create. `tests/unit/tokenCache.test.ts` prueba la clave sin secreto, el vencimiento y la renovación, el descarte tras un 401 y que Nave no reusa el token con otro secreto. `tests/unit/edgeMembership.test.ts` suma las Edges nuevas a "membresía antes de la credencial". `deno check` de las 6 Edges y de las que importan los `_shared` tocados. Queda pendiente el curl en prod que pide la tarjeta (`Server-Timing` en un create sin credenciales), después del redeploy.
+
+---
+
+## ADR-288: Nota de débito del negocio: ND A, B o C asociada a la factura (FIS-012)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270211100000_fis012_nota_debito.sql` · **Edge:** sí (`arca_wsfe`; `platform_invoicing` comparte `_shared/arca/worker.ts`) · **Base:** ADR-072, ADR-254 (PLT-53), FIS-070
+
+### Contexto
+
+`docs/33` §9 y H107 marcaban las notas de débito como faltantes. La cola fiscal manejaba `origin` venta, devolución, anulación y NC financiera; `arca_cbte_tipo(letra, 'nd')` ya devolvía 2, 7, 12 (y 52, 20) y `detalleFor` ya armaba `CbtesAsoc` desde `fiscal_documents.assoc_document_id`. Faltaba poder cobrar un recargo o un interés sobre una factura emitida.
+
+### Decisión
+
+1. **`fiscal_documents.origin = 'debit'`** con `debit_reason` (3 a 500) y `debit_key` (idempotencia). Check: una ND siempre tiene venta, factura asociada, motivo y clave. El índice de idempotencia fiscal de PLT-53 se recrea como `fiscal_documents_idem_v3_uq` (misma clave) sin las ND, porque una factura puede tener varias; las ND se cuidan con `fiscal_documents_debit_key_uq (tenant_id, debit_key)`.
+2. **RPC `arca_enqueue_debit_note(p_sale_id, p_amount, p_reason, p_idempotency_key default null)`**, `SECURITY DEFINER`, `search_path = public, pg_temp`, `grant execute to authenticated`. Guard antes que los datos: negocio activo, `arca_can_manage()` (dueño o encargado; cajero y solo lectura → `forbidden` 42501), `tenant_has_feature_for(tenant, 'facturacion_afip')`, personal operativo y cuenta activa. Después: venta completada del negocio y de una sucursal del usuario (`user_can_access_store`), ARCA activo, motivo e importe (> 0, 2 decimales) y **factura de la venta aprobada** (`invoice_not_approved`; la E no: `invoice_letter_not_supported`). La ND copia de la factura la **letra (nunca se recalcula)**, punto de venta, ambiente, concepto y receptor, con `cbte_tipo = arca_cbte_tipo(letra, 'nd')`, queda `pendiente` y asociada; `arca_claim` ya la toma sólo con la factura aprobada. Audita `arca_debit_note_enqueued` con el motivo. Misma clave → la misma ND sin escribir.
+3. **Importes en el worker** (`debitBreakdown` en `_shared/arca/comprobante.ts`): el importe de la ND se reparte con la proporción de la factura asociada (cada alícuota con base e IVA juntos, exento, no gravado, tributos y neto suelto) por resto mayor en centavos con `allocate` (BigInt), así la suma da exacto. A diferencia de `scaleBreakdown`, no tiene tope (la ND puede superar la factura). La base de cada tributo se escala con el mismo factor. La fecha es la de la ND (`created_at`), acotada por `pickCbteDate` a la ventana de ARCA y a la factura asociada. El Libro IVA (`ventaBreakdown`) usa el mismo cálculo y la ND suma (no está en `NC_TIPOS`).
+4. **Coherencia**: una venta con ND vigente no se anula (`sale_has_debit_notes`, trigger nuevo; la NC de anulación no la cubriría). `arca_document_retry` mantiene el tipo ND al reprocesar (antes recalculaba NC para todo lo que no era venta). `trg_ml_fiscal_status` no sube la ND a Mercado Libre (`ml_fiscal_uploads.kind` sólo admite factura y NC). La serie de CAEA (`tiposForEmitter`) suma 2, 7 y 12.
+5. **UI**: botón "Nota de débito" en la sección Factura electrónica del detalle de la venta (dueño o encargado, plan con facturación, factura aprobada). Modal con Recargo / Interés, importe con IVA incluido y motivo; clave de idempotencia por apertura; después de encolar pide emitir ya (si falla, queda para el cron).
+6. **Plan**: no es una feature nueva; es parte de `facturacion_afip` (OPTIONAL), gateada en la RPC (`tenant_has_feature_for`) y en `arca_claim`. Se suma al copy de `featureInfo`.
+
+### Alternativas descartadas
+
+- **Tabla propia de notas de débito** (como `financial_credit_notes`): la ND no mueve cuenta corriente ni stock; alcanza con el comprobante y la auditoría.
+- **Desglose congelado en la base** (como `_fcn_tax_lines`): duplicaría el reparto en SQL; el worker y el Libro IVA ya parten de `sale_tax_lines` con el mismo código.
+- **ND sobre factura en camino**: si la factura terminara rechazada, la ND quedaría colgada en la cola. Se exige la factura aprobada.
+
+### Deuda y riesgos
+
+- La ND no genera cargo en la cuenta corriente ni asiento contable, y no entra en `report_iva_ventas` (que se arma por ventas). El Libro IVA Digital sí la toma.
+- La subida manual a Mercado Libre (`ml_invoice_upload_set`) todavía la trataría como NC; la UI de ML no la ofrece.
+- La alerta `comprobantes_sin_cae` la titula "Nota de crédito".
+- La ND sale con el punto de venta de la factura; si la factura salió por CAEA, la ND va por ese PV (como las NC). A validar en homologación (FIS-018).
+- Que ARCA acepte la ND con percepciones prorrateadas en `Tributos` queda a confirmar en homologación.
+
+### Verificación
+
+`tests/unit/fis012NotaDebito.test.ts` (tipo por letra, reparto con una y varias alícuotas, C, tributos, montos grandes, más que la factura, plan y `CbtesAsoc` del worker, de punta a punta con ARCA falso, Libro IVA, helpers de UI), `tests/unit/fis012Migration.test.ts` (copias vivas + lo marcado, gating antes que los datos, grants), `tests/components/DebitNoteModal.test.tsx`, `tests/integration/rls-fis012-nota-debito.test.ts` (job `rls`: cajero rechazado, ND B tipo 7 pendiente y asociada, foto, claim, idempotencia, reproceso, anulación bloqueada, otro negocio y sin plan), `pnpm lint`, `pnpm typecheck`, `pnpm test`. Nunca se llama a ARCA.
+
+### Rollback
+
+Redeploy de `arca_wsfe` y `platform_invoicing` sin el cambio; migración nueva que vuelva el check de `origin` (sin ND en la base), recree `fiscal_documents_idem_v2_uq`, borre `fiscal_documents_idem_v3_uq` / `fiscal_documents_debit_key_uq`, las columnas `debit_*`, el trigger `sales_block_void_with_debit_notes`, `arca_enqueue_debit_note` (y su entrada de `grants.expected.json`) y restaure `arca_document_retry` y `trg_ml_fiscal_status` desde sus definiciones anteriores.

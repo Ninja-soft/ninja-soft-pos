@@ -1,0 +1,65 @@
+-- Pagos con tarjeta 30 días · dueño · policy previa a OPS-63 (como owner)
+select p.id, p.method, p.amount, p.created_at, row_to_json(ps.*) as sales
+  from payments p
+ inner join lateral (
+   select s.number, s.status, s.store_id
+     from sales s
+    where s.id = p.sale_id and s.status <> 'voided'
+ ) ps on true
+ where p.method = any (array['debit', 'credit'])
+   and p.created_at >= '2026-12-01T00:00:00Z'
+   and p.created_at < '2027-01-01T00:00:00Z'
+ order by p.created_at, p.id
+ limit 1000 offset 0
+
+Limit  (cost=52.48..42250.63 rows=1000 width=67) (actual time=68.236..72.674 rows=1000 loops=1)
+  Buffers: shared hit=8474
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.219..0.219 rows=1 loops=1)
+          Buffers: shared hit=29
+  InitPlan 12
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.915..0.915 rows=1 loops=1)
+          Buffers: shared hit=210
+  InitPlan 13
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.062..0.062 rows=1 loops=1)
+  InitPlan 14
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.677..0.678 rows=1 loops=1)
+          Buffers: shared hit=17
+  InitPlan 15
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.569..0.569 rows=1 loops=1)
+          Buffers: shared hit=3
+  ->  Incremental Sort  (cost=51.18..927060.12 rows=21968 width=67) (actual time=68.235..72.605 rows=1000 loops=1)
+        Sort Key: p.created_at, p.id
+        Presorted Key: p.created_at
+        Full-sort Groups: 30  Sort Method: quicksort  Average Memory: 33kB  Peak Memory: 33kB
+        Buffers: shared hit=8474
+        ->  Nested Loop  (cost=0.84..926196.33 rows=21968 width=67) (actual time=67.894..72.291 rows=1003 loops=1)
+              Buffers: shared hit=8465
+              ->  Index Scan Backward using payments_tenant_created_idx on payments p  (cost=0.42..903205.20 rows=23364 width=51) (actual time=66.543..67.968 rows=1003 loops=1)
+                    Index Cond: ((tenant_id = (InitPlan 12).col1) AND (created_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (created_at < '2027-01-01 00:00:00+00'::timestamp with time zone))
+                    Filter: ((method = ANY ('{debit,credit}'::text[])) AND ((InitPlan 1).col1 OR (ANY (sale_id = (hashed SubPlan 11).col1))))
+                    Rows Removed by Filter: 2005
+                    Buffers: shared hit=4433
+                    SubPlan 11
+                      ->  Seq Scan on sales s_1  (cost=1.04..6454.04 rows=97414 width=16) (actual time=4.323..36.208 rows=100000 loops=1)
+                            Filter: ((tenant_id = (InitPlan 10).col1) AND ((InitPlan 8).col1 OR (store_id = ANY ((InitPlan 9).col1))) AND (store_id = ANY ((InitPlan 7).col1)))
+                            Buffers: shared hit=3137
+                            InitPlan 7
+                              ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.726..0.726 rows=1 loops=1)
+                                    Buffers: shared hit=17
+                            InitPlan 8
+                              ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.058..0.059 rows=1 loops=1)
+                            InitPlan 9
+                              ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=2.993..2.994 rows=1 loops=1)
+                                    Buffers: shared hit=414
+                            InitPlan 10
+                              ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.527..0.527 rows=1 loops=1)
+                                    Buffers: shared hit=3
+              ->  Index Scan using sales_pkey on sales s  (cost=0.42..0.98 rows=1 width=49) (actual time=0.003..0.003 rows=1 loops=1003)
+                    Index Cond: (id = p.sale_id)
+                    Filter: ((status <> 'voided'::text) AND (tenant_id = (InitPlan 15).col1) AND ((InitPlan 13).col1 OR (store_id = ANY ((InitPlan 14).col1))))
+                    Buffers: shared hit=4032
+Planning:
+  Buffers: shared hit=674
+Planning Time: 1.563 ms
+Execution Time: 73.296 ms

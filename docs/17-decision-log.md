@@ -10000,3 +10000,35 @@ OPS-44 (H4) midió `product_search('coca', 50)` en 177 ms con 20k artículos: re
 
 `drop function public.product_search_ids(text, int, boolean);` y re-aplicar `product_search` de `20270207220000_plt49_busqueda_sin_acentos.sql` (sección 5) con `create or replace`. Sacar la entrada de `supabase/security/grants.expected.json`.
 
+
+## ADR-277: `payments_branch_scope` filtra por `payments.store_id`, denormalizada desde la venta por trigger (OPS-63)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209150000_ops63_payments_store_id.sql` · **Edge:** no · **Base:** ADR-080 (RLS por sucursal de cobros), ADR-052 (`internal_scope()`), OPS-44 (H2)
+
+### Contexto
+
+`payments_branch_scope` (ADR-080) resolvía la sucursal del cobro con un `exists` sobre `sales`. El planner lo arma como un *hashed SubPlan*: en cada consulta de pagos lee todas las ventas visibles del negocio, sin importar el rango que se pida. En CI, con 100k ventas, el listado de pagos con tarjeta de 30 días tardaba 44 ms con el cajero y 73 ms con el dueño. El costo crece lineal con el historial.
+
+### Decisión
+
+1. `payments.store_id uuid` es una FK nullable a `stores` y se backfillea desde `sales` (misma venta, mismo negocio).
+2. El trigger `payments_store_id_sync` (BEFORE INSERT / UPDATE OF `sale_id`, `tenant_id`, `store_id`) es SECURITY DEFINER y siempre toma la sucursal de la venta, sólo si la venta es del mismo negocio que el cobro. Si no lo es, queda null. Nadie la fija a mano, ni por REST. Es DEFINER para leer la venta sin la RLS del que escribe: la policy evaluaba la venta con la RLS del lector, no con la del que escribió el cobro.
+3. `sales_store_id_propagate` (AFTER UPDATE OF `store_id`, `tenant_id` en `sales`) propaga los cambios a los cobros. Hoy ninguna RPC cambia la sucursal de una venta, pero `authenticated` tiene UPDATE sobre `sales` con la policy FOR ALL.
+4. La policy pasa a `(select public.internal_scope()) or store_id = any ((select public.user_allowed_store_ids())::uuid[])`. Por qué es equivalente:
+   - `payments.sale_id` y `sales.store_id` son NOT NULL;
+   - dentro del `exists`, la RLS de `sales` exigía `tenant_id = current_tenant_id()`, y eso se cumple porque el trigger exige que la venta sea del negocio del cobro y `payments_tenant_isolation` exige que el cobro sea del negocio activo;
+   - además exigía `sales_branch_scope`, que es la misma lista de sucursales.
+5. Índice `payments_store_created_idx (store_id, created_at desc)` en lugar del `(tenant_id, store_id, created_at)` de la tarjeta, porque cubre la FK (SEC-19).
+
+### Resultado (CI, 100k ventas, 300k cobros)
+
+El listado baja de 43,6 a 15,1 ms con el cajero y de 73,3 a 11,1 ms con el dueño, medido en la misma corrida. Ya no hay seq scan de `sales`. Detalle en §8 de [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md).
+
+### Riesgos
+
+- Un INSERT que apague los triggers (`disable trigger user`, como `seed-perf.sql`) deja `store_id` en null, y el cobro sólo se ve en el panel interno. El seed de perf lo carga explícito.
+- Suma un lookup por PK a `sales` en cada insert de cobro (despreciable frente a `create_sale`).
+
+### Rollback
+
+Recrear `payments_branch_scope` con la definición de `20261105100000_rls_sucursal_cobros_traslados.sql`. Después, `drop trigger payments_store_id_sync on payments; drop trigger sales_store_id_propagate on sales;`, borrar las dos funciones (y sacarlas de `supabase/security/grants.expected.json`), el índice y la columna.

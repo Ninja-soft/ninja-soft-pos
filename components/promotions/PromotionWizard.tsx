@@ -16,6 +16,11 @@ import { useBrands, useCategories, useProducts, useProductsByIds } from "@/modul
 import { useBranches } from "@/modules/branches/hooks";
 import { usePriceLists } from "@/modules/prices/hooks";
 import { usePromotionMutations } from "@/modules/promotions/hooks";
+import { useCustomerGroups } from "@/modules/customers/hooks";
+import { firstPlanWithFeature, useFeature, useGlobalPlansForUpgrade } from "@/modules/saas/gating";
+import { featureInfo } from "@/lib/saas/featureInfo";
+import { promoSaveError } from "@/lib/promotions/errors";
+import { UpgradeModal } from "@/components/saas/UpgradeModal";
 import type { Promotion, PromotionInput, PromoScope } from "@/modules/promotions/api";
 import { CARD_BRANDS } from "@/lib/pos/cardBrands";
 import { bankBySlug, searchBanks } from "@/lib/payments/banks";
@@ -33,16 +38,18 @@ import {
   type PromoNames,
 } from "@/lib/promotions/describe";
 import { PromoTicketPreview } from "./PromoTicketPreview";
+import { PromoAudienceBlock, audienceProblem, type AudienceGroup } from "./PromoAudienceBlock";
 
 // Asistente de promociones (F9, ADR-074): 1) tipo con ejemplo, 2) qué
 // descuenta y sobre qué, 3) cuándo y cómo se cobra, 4) reglas y ticket. La
-// vista previa usa el mismo motor que el POS y create_sale.
+// vista previa usa el mismo motor que el POS y create_sale. El paso 3 suma
+// "Para quién" (PRD-05, ADR-289): grupos de clientes o segmentos.
 
 type Step = 1 | 2 | 3 | 4;
 const STEP_TITLE: Record<Step, string> = {
   1: "Elegí el tipo de promoción",
   2: "Qué descuenta y en qué productos",
-  3: "Cuándo vale y cómo se cobra",
+  3: "Cuándo vale, para quién y cómo se cobra",
   4: "Reglas y texto del ticket",
 };
 
@@ -62,6 +69,8 @@ function toDraft(p: Promotion): Promotion {
     scope_ids: p.scope_ids && p.scope_ids.length > 0 ? p.scope_ids : one ? [one] : null,
     bundle_items: p.bundle_items ?? null,
     stackable: Boolean(p.stackable),
+    // Lista vacía en el borrador = "Grupos sin elegir" (ver audienceOf).
+    customer_group_ids: p.customer_group_ids && p.customer_group_ids.length > 0 ? p.customer_group_ids : null,
   };
 }
 
@@ -96,6 +105,10 @@ function toInput(d: Promotion): PromotionInput {
     ticket_label: d.ticket_label,
     gift_product_id: d.gift_product_id,
     gift_qty: d.gift_qty,
+    customer_group_ids: d.customer_group_ids ?? null,
+    customer_segments: d.customer_segments ?? null,
+    frequent_min_purchases: d.frequent_min_purchases ?? null,
+    frequent_days: d.frequent_days ?? null,
   };
 }
 
@@ -118,7 +131,7 @@ export function draftProblem(d: Promotion, kind: PromoKind): string | null {
     return "Elegí el medio de pago, la tarjeta o el banco";
   if (d.time_from != null && d.time_to != null && d.time_to <= d.time_from) return "El horario de fin tiene que ser después del de inicio";
   if (d.valid_from && d.valid_to && d.valid_to < d.valid_from) return "La fecha de fin es anterior a la de inicio";
-  return null;
+  return audienceProblem(d);
 }
 
 export function PromotionWizard({ open, promo, onClose }: { open: boolean; promo: Promotion | null; onClose: () => void }) {
@@ -148,6 +161,19 @@ export function PromotionWizard({ open, promo, onClose }: { open: boolean; promo
   const { data: brands } = useBrands();
   const { data: branches } = useBranches();
   const { data: lists } = usePriceLists();
+  const { data: customerGroups } = useCustomerGroups();
+  // PRD-05: "Para quién" exige `promociones_segmentos` (el servidor también).
+  const segmentsLocked = useFeature("promociones_segmentos") === false;
+  const { data: upgradePlans } = useGlobalPlansForUpgrade();
+  const segmentsPlan =
+    firstPlanWithFeature(upgradePlans ?? [], "promociones_segmentos")?.name ??
+    featureInfo("promociones_segmentos")?.minPlan ??
+    "Pro";
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const groupOpts: AudienceGroup[] = useMemo(
+    () => (customerGroups ?? []).map((g) => ({ id: g.id, name: g.name })),
+    [customerGroups],
+  );
   const pickedIds = useMemo(
     () => [
       ...(d.scope === "product" ? (d.scope_ids ?? []) : []),
@@ -168,8 +194,9 @@ export function PromotionWizard({ open, promo, onClose }: { open: boolean; promo
       stores: Object.fromEntries(activeStores.map((s) => [s.id, s.name])),
       lists: Object.fromEntries((lists ?? []).map((l) => [l.id, l.name])),
       banks: Object.fromEntries((d.banks ?? []).map((s) => [s, bankBySlug(s)?.shortName ?? s])),
+      groups: Object.fromEntries(groupOpts.map((g) => [g.id, g.name])),
     }),
-    [categories, brands, sampleProducts, pickedProducts, activeStores, lists, d.banks],
+    [categories, brands, sampleProducts, pickedProducts, activeStores, lists, d.banks, groupOpts],
   );
   const catalog: PreviewProduct[] = useMemo(() => {
     const seen = new Set<string>();
@@ -183,7 +210,10 @@ export function PromotionWizard({ open, promo, onClose }: { open: boolean; promo
     return out;
   }, [pickedProducts, sampleProducts]);
 
-  const preview = useMemo(() => ticketPreview({ ...d, name: d.name || "Promoción" }, catalog), [d, catalog]);
+  const preview = useMemo(
+    () => ticketPreview({ ...d, name: d.name || "Promoción" }, catalog, names),
+    [d, catalog, names],
+  );
   const summary = useMemo(() => [actionPhrase(d, names), ...conditionPhrases(d, names)], [d, names]);
   const problem = draftProblem(d, kind);
 
@@ -206,14 +236,8 @@ export function PromotionWizard({ open, promo, onClose }: { open: boolean; promo
       toast({ title: promo ? "Promoción guardada" : "Promoción creada", variant: "success" });
       onClose();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "";
-      toast({
-        title: msg.includes("row-level security") ? "No tenés permiso para guardar esta promoción" : "No se pudo guardar",
-        description: msg.includes("row-level security")
-          ? "Hace falta el plan con promociones y acceso a todas las sucursales elegidas."
-          : msg || undefined,
-        variant: "error",
-      });
+      const msg = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? "");
+      toast({ ...promoSaveError(msg, segmentsPlan), variant: "error" });
     }
   }
 
@@ -289,6 +313,16 @@ export function PromotionWizard({ open, promo, onClose }: { open: boolean; promo
                   kind={kind}
                   stores={activeStores.map((s) => ({ id: s.id, name: s.name }))}
                   lists={(lists ?? []).map((l) => ({ id: l.id, name: l.name }))}
+                  audience={
+                    <PromoAudienceBlock
+                      d={d}
+                      set={set}
+                      groups={groupOpts}
+                      locked={segmentsLocked}
+                      planName={segmentsPlan}
+                      onUpgrade={() => setUpgradeOpen(true)}
+                    />
+                  }
                 />
               )}
               {step === 4 && <RulesStep d={d} set={set} placeholder={actionPhrase(d, names)} />}
@@ -300,6 +334,14 @@ export function PromotionWizard({ open, promo, onClose }: { open: boolean; promo
           </div>
         )}
       </div>
+      {upgradeOpen && (
+        <UpgradeModal
+          open
+          onOpenChange={(o) => !o && setUpgradeOpen(false)}
+          featureKey="promociones_segmentos"
+          featureLabel="Promociones por segmento de cliente"
+        />
+      )}
     </Modal>
   );
 }
@@ -664,12 +706,15 @@ function ConditionsStep({
   kind,
   stores,
   lists,
+  audience,
 }: {
   d: Promotion;
   set: (p: Partial<Promotion>) => void;
   kind: PromoKind;
   stores: { id: string; name: string }[];
   lists: { id: string; name: string }[];
+  /** Bloque "Para quién" (PRD-05). */
+  audience: ReactNode;
 }) {
   const [bankQ, setBankQ] = useState("");
   const range: DateRange | undefined = d.valid_from || d.valid_to ? { from: fromISO(d.valid_from), to: fromISO(d.valid_to) } : undefined;
@@ -801,6 +846,7 @@ function ConditionsStep({
         onChange={(e) => set({ min_amount: num(e.target.value) })}
         hint="Sobre los productos del carrito. 0 = sin mínimo."
       />
+      {audience}
       {kind !== "payment" && (
         <details className="rounded-md border border-border px-3 py-2">
           <summary className="cursor-pointer text-sm font-medium">Sólo con un medio de pago, tarjeta o banco</summary>

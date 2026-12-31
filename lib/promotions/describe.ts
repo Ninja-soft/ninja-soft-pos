@@ -3,8 +3,11 @@
 // ticket") y el listado (estado y vigencia).
 
 import {
+  FREQUENT_DEFAULT_DAYS,
+  FREQUENT_DEFAULT_MIN,
   evaluatePromotions,
   type PromoActionType,
+  type PromoCustomerSegment,
   type PromoCartLine,
   type PromoContext,
   type Promotion,
@@ -95,6 +98,10 @@ export function emptyPromotion(kind: PromoKind = "percent"): Promotion {
     ticket_label: null,
     gift_product_id: null,
     gift_qty: null,
+    customer_group_ids: null,
+    customer_segments: null,
+    frequent_min_purchases: null,
+    frequent_days: null,
   };
   switch (kind) {
     case "percent":
@@ -137,6 +144,8 @@ export interface PromoNames {
   stores?: Record<string, string>;
   lists?: Record<string, string>;
   banks?: Record<string, string>;
+  /** Grupos de clientes (customer_groups), para "Para quién" (PRD-05). */
+  groups?: Record<string, string>;
 }
 
 function joinNames(ids: string[], map: Record<string, string> | undefined, fallback: string): string {
@@ -189,7 +198,11 @@ export function actionPhrase(p: Promotion, names: PromoNames = {}): string {
 }
 
 /** Condiciones (cuándo, cómo se paga, dónde), en frases cortas. */
-export function conditionPhrases(p: Promotion, names: PromoNames = {}): string[] {
+export function conditionPhrases(
+  p: Promotion,
+  names: PromoNames = {},
+  opts: { audience?: boolean } = {},
+): string[] {
   const out: string[] = [];
   const days = p.days_of_week ?? [];
   if (days.length > 0 && days.length < 7) out.push(days.map((d) => DAYS[d]).join(", "));
@@ -202,10 +215,104 @@ export function conditionPhrases(p: Promotion, names: PromoNames = {}): string[]
   if ((p.min_amount ?? 0) > 0) out.push(`desde ${money(p.min_amount)}`);
   if (p.store_ids && p.store_ids.length > 0) out.push(`sólo en ${joinNames(p.store_ids, names.stores, `${p.store_ids.length} sucursales`)}`);
   if (p.price_list_ids && p.price_list_ids.length > 0) out.push(`con la lista ${joinNames(p.price_list_ids, names.lists, "elegida")}`);
+  // "Para quién" (PRD-05). El listado lo muestra en pastillas: `audience: false`.
+  const aud = opts.audience === false ? null : audiencePhrase(p, names);
+  if (aud) out.push(aud);
   if (p.max_discount != null) out.push(`tope ${money(p.max_discount)} por ticket`);
   if (p.max_uses_per_customer != null) out.push(`${p.max_uses_per_customer} ${p.max_uses_per_customer === 1 ? "vez" : "veces"} por cliente`);
   if (p.max_uses_total != null) out.push(`hasta ${p.max_uses_total} usos`);
   return out;
+}
+
+// ── "Para quién" (PRD-05, ADR-289; motor en ADR-286) ─────────────────────────
+
+/**
+ * Opción del bloque "Para quién" del asistente. Una sola por promo; la base
+ * admite combinar grupo y segmentos (ADR-286): si una promo llega así (p. ej.
+ * cargada por API), `audienceOf` devuelve `mixed` y el asistente no la toca
+ * mientras no se elija otra opción.
+ */
+export type PromoAudience = "all" | "groups" | "new" | "frequent" | "birthday" | "registered" | "mixed";
+
+export const AUDIENCE_OPTIONS: { value: Exclude<PromoAudience, "mixed">; label: string; how: string }[] = [
+  { value: "all", label: "Todos", how: "Vale para cualquier venta, con o sin cliente." },
+  { value: "groups", label: "Grupos", how: "Sólo para clientes de los grupos que elijas (por ejemplo VIP)." },
+  { value: "new", label: "Nuevos", how: "Clientes sin compras anteriores." },
+  { value: "frequent", label: "Frecuentes", how: "Clientes con N compras en los últimos D días." },
+  { value: "birthday", label: "Cumpleañeros", how: "Clientes que cumplen años este mes." },
+  { value: "registered", label: "Con cliente", how: "Cualquier venta con un cliente elegido." },
+];
+
+const SEGMENT_LABEL: Record<PromoCustomerSegment, string> = {
+  new: "Nuevos",
+  frequent: "Frecuentes",
+  birthday: "Cumpleañeros",
+  registered: "Con cliente",
+};
+
+const groupsOf = (p: Pick<Promotion, "customer_group_ids">) => (p.customer_group_ids ?? []).filter(Boolean);
+const segmentsOf = (p: Pick<Promotion, "customer_segments">) => (p.customer_segments ?? []).filter(Boolean);
+
+/** Qué opción de "Para quién" representa la promo. */
+// En el borrador, `customer_group_ids: []` (lista vacía, no null) significa
+// "eligió Grupos pero todavía ningún grupo": así el asistente puede pedirlo
+// antes de guardar. Lo que se guarda nunca lleva la lista vacía (promotionRow).
+export function audienceOf(p: Pick<Promotion, "customer_group_ids" | "customer_segments">): PromoAudience {
+  const g = groupsOf(p);
+  const s = segmentsOf(p);
+  if (s.length === 0 && (g.length > 0 || Array.isArray(p.customer_group_ids))) return "groups";
+  if (g.length === 0 && s.length === 0) return "all";
+  if (g.length === 0 && s.length === 1) return s[0]!;
+  return "mixed";
+}
+
+/** Campos de segmento para una opción (los demás quedan en null). */
+export function audiencePatch(
+  a: Exclude<PromoAudience, "mixed">,
+  groupIds: string[] | null = null,
+): Pick<Promotion, "customer_group_ids" | "customer_segments" | "frequent_min_purchases" | "frequent_days"> {
+  const base = { customer_group_ids: null, customer_segments: null, frequent_min_purchases: null, frequent_days: null };
+  if (a === "all") return base;
+  if (a === "groups") return { ...base, customer_group_ids: groupIds ?? [] };
+  if (a === "frequent")
+    return { ...base, customer_segments: ["frequent"], frequent_min_purchases: FREQUENT_DEFAULT_MIN, frequent_days: FREQUENT_DEFAULT_DAYS };
+  return { ...base, customer_segments: [a] };
+}
+
+/** ¿La promo vale sólo para algunos clientes? */
+export function hasAudience(p: Pick<Promotion, "customer_group_ids" | "customer_segments">): boolean {
+  return audienceOf(p) !== "all";
+}
+
+function segmentText(s: PromoCustomerSegment, p: Promotion): string {
+  if (s === "new") return "clientes nuevos";
+  if (s === "birthday") return "cumpleañeros del mes";
+  if (s === "registered") return "ventas con cliente";
+  const n = p.frequent_min_purchases ?? FREQUENT_DEFAULT_MIN;
+  return `clientes con ${n} ${n === 1 ? "compra" : "compras"} en ${p.frequent_days ?? FREQUENT_DEFAULT_DAYS} días`;
+}
+
+/** "sólo para VIP", "sólo para clientes nuevos"… null = vale para todos. */
+export function audiencePhrase(p: Promotion, names: PromoNames = {}): string | null {
+  const g = groupsOf(p);
+  const s = segmentsOf(p);
+  if (g.length === 0 && s.length === 0) return null;
+  const parts: string[] = [];
+  if (g.length === 1) parts.push(`el grupo ${joinNames(g, names.groups, "elegido")}`);
+  else if (g.length > 1) parts.push(`los grupos ${joinNames(g, names.groups, `elegidos (${g.length})`)}`);
+  if (s.length > 0) parts.push(s.map((x) => segmentText(x, p)).join(" o "));
+  return `sólo para ${parts.join(" y ")}`;
+}
+
+/** Pastillas del listado: nombre de cada grupo y de cada segmento. */
+export function audienceBadges(p: Promotion, names: PromoNames = {}): string[] {
+  const g = groupsOf(p).map((id) => names.groups?.[id] ?? "Grupo");
+  const s = segmentsOf(p).map((x) =>
+    x === "frequent"
+      ? `Frecuentes ${p.frequent_min_purchases ?? FREQUENT_DEFAULT_MIN}/${p.frequent_days ?? FREQUENT_DEFAULT_DAYS} días`
+      : SEGMENT_LABEL[x] ?? x,
+  );
+  return [...g, ...s];
 }
 
 export type PromoStatusKey = "active" | "scheduled" | "expired" | "paused" | "waiting";
@@ -253,10 +360,12 @@ export interface TicketPreview {
   promos: { label: string; amount: number }[];
   gift: string | null;
   total: number;
+  /** "Sólo para …" si la promo tiene segmento de cliente (PRD-05). */
+  audience: string | null;
 }
 
 /** Carrito de ejemplo que dispara la promo, y el ticket que resulta. */
-export function ticketPreview(p: Promotion, catalog: PreviewProduct[]): TicketPreview {
+export function ticketPreview(p: Promotion, catalog: PreviewProduct[], names: PromoNames = {}): TicketPreview {
   const byId = new Map(catalog.map((x) => [x.id, x]));
   const ids = scopeIds(p);
   const pick = (): PreviewProduct => {
@@ -314,7 +423,8 @@ export function ticketPreview(p: Promotion, catalog: PreviewProduct[]): TicketPr
     quantity: c.qty,
     lineTotal: Math.round(c.prod.price * c.qty * 100) / 100,
   }));
-  // Sin condiciones de cuándo ni cómo se paga: se muestra el efecto.
+  // Sin condiciones de cuándo ni cómo se paga ni para quién: se muestra el
+  // efecto (el segmento va aparte, en `audience`).
   const draft: Promotion = {
     ...p,
     id: p.id || "draft",
@@ -332,6 +442,8 @@ export function ticketPreview(p: Promotion, catalog: PreviewProduct[]): TicketPr
     price_list_ids: null,
     max_uses_total: null,
     max_uses_per_customer: null,
+    customer_group_ids: null,
+    customer_segments: null,
   };
   const ev = evaluatePromotions(lines, [draft], { weekday: 0, minutes: 0, date: "2000-01-01" });
   const subtotal = lines.reduce((a, l) => a + l.lineTotal, 0);
@@ -342,5 +454,9 @@ export function ticketPreview(p: Promotion, catalog: PreviewProduct[]): TicketPr
     promos: ev.applied.map((a) => ({ label: a.label, amount: a.discount })),
     gift: ev.gifts[0] ? `${ev.gifts[0].giftQty} ${giftProd?.name ?? "producto de regalo"}` : null,
     total: Math.round((subtotal - ev.discount) * 100) / 100,
+    audience: (() => {
+      const a = audiencePhrase(p, names);
+      return a ? a.charAt(0).toUpperCase() + a.slice(1) : null;
+    })(),
   };
 }

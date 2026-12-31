@@ -187,11 +187,13 @@ describe.skipIf(!enabled)("PRD-12 · seña de venta: reservar stock con seña", 
     ctx.tenant = rows.find((x) => x.slug === `p12-${STAMP}`)!.id;
     ctx.tenantB = rows.find((x) => x.slug === `p12b-${STAMP}`)!.id;
 
-    // A arranca sólo con reservas; B tiene todo (así el rechazo cruzado es por
+    // A arranca sin senas_venta; B tiene todo (así el rechazo cruzado es por
     // negocio y no por plan).
     const { error: addonErr } = await admin.from("subscription_addons").insert(
       [
         { tenant_id: ctx.tenant, addon_key: "reservas_stock" },
+        // Dos cajas abiertas (cajero y dueño) en la misma sucursal.
+        { tenant_id: ctx.tenant, addon_key: "multi_caja" },
         { tenant_id: ctx.tenantB, addon_key: "reservas_stock" },
         { tenant_id: ctx.tenantB, addon_key: "senas_venta" },
       ].map((r) => ({ ...r, status: "active", source: "granted" })) as never,

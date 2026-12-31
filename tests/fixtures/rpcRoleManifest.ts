@@ -61,6 +61,9 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "account_accrue_interest(p_as_of date)": { min: "manager" },
   "account_add_collection_item(p_customer_id uuid, p_type text, p_body text, p_promise_date date, p_promise_amount numeric, p_due_at timestamp with time zone, p_assignee uuid, p_channel text)": { min: "cashier" },
   "account_adjust(p_customer_id uuid, p_kind text, p_amount numeric, p_reason text, p_due_date date)": { min: "manager" },
+  // PAY-23 (ADR-297): links de pago de Mercado Pago de la cuenta corriente.
+  "account_link_cancel(p_intent uuid)": { min: "manager" },
+  "account_link_retry(p_intent uuid)": { min: "manager" },
   // PLT-53: capacidad sales.credit_note (cajero sin ella por defecto; el manager sí).
   "financial_credit_note_create(p_customer uuid, p_sale uuid, p_amount numeric, p_pct numeric, p_reason text, p_idempotency_key text, p_store uuid)": { min: "manager", cashier: "datos", note: "Cajero: con IDs de relleno contesta customer_not_found antes del guard de rol (OPS-27b)." },
   "account_authorize_override(p_customer_id uuid, p_supervisor_id uuid, p_pin text, p_amount numeric, p_reason text)": { min: "manager", viewer: "datos", cashier: "datos", note: "Con IDs de relleno contesta supervisor_not_found antes del guard de rol; falta probarla con una entidad real. Cajero: con IDs de relleno contesta supervisor_not_found antes del guard de rol (OPS-27b)." },

@@ -286,8 +286,10 @@ describe.skipIf(!rlsEnabled)("PAY-17 · RLS de payment_provider_alerts", () => {
     ctx.cashier = await makeUser(`cajero-a-${STAMP}@test.local`, ctx.tenantA, "cashier");
     ctx.ownerB = await makeUser(`owner-b-${STAMP}@test.local`, ctx.tenantB, "owner");
     const { error: aErr } = await ctx.admin.from("payment_provider_alerts" as never).insert([
-      { tenant_id: ctx.tenantA, provider: "getnet", reason: "webhook_errors", webhook_errors: 5 },
-      { tenant_id: ctx.tenantB, provider: "payway", reason: "gateway_failures", gateway_failures: 3 },
+      // Mismas columnas en las dos filas: en un insert múltiple PostgREST manda
+      // null en las que faltan (no el default).
+      { tenant_id: ctx.tenantA, provider: "getnet", reason: "webhook_errors", webhook_errors: 5, gateway_failures: 0 },
+      { tenant_id: ctx.tenantB, provider: "payway", reason: "gateway_failures", webhook_errors: 0, gateway_failures: 3 },
     ] as never);
     if (aErr) throw aErr;
   });

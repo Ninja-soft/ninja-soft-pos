@@ -125,18 +125,38 @@ export function catalogTitleCondition(q) {
     : { prefix: false, column: "i.titulo", op: "ilike" };
 }
 
-// Consulta interna de product_search (20270207220000_plt49) para una palabra.
-function productSearchInner(q, limit = 50) {
+// Consulta interna de product_search: el paso 2 de product_search_ids
+// (20270209140000_ops65, SECURITY DEFINER, sin RLS), candidatos por el GIN
+// trigram en un CTE materializado, con las palabras ya resueltas y sin marcas
+// ni códigos alternativos. Sin texto, la consulta de siempre. Antes de OPS-65
+// (ADR-276) corría como `authenticated` y el LIKE, que no es LEAKPROOF, no
+// podía usar el GIN por delante de la RLS de products. El paso 1 (recorrido
+// por nombre de hasta 500 filas) sólo se ve en el tiempo de la RPC.
+export function productSearchInner(q, limit = 50) {
   const filter = q
-    ? ` and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like ${lit(likePattern(q))})`
-    : "";
-  return `select p.* from public.products p
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .map((w) => ` and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like ${lit(likePattern(w))})`)
+    .join("");
+  const where = `from public.products p
  where p.tenant_id = ${lit(TENANT)}
    and p.deleted_at is null
-   and p.usage <> 'purchase'${filter}
+   and p.usage <> 'purchase'`;
+  if (!filter) return `select p.id ${where}
  order by p.name, p.id
  limit ${limit}`;
+  return `with cand as materialized (
+select p.id, p.name ${where}${filter}
+)
+select c.id from cand c
+ order by c.name, c.id
+ limit ${limit}`;
 }
+
+/** Búsquedas de product_search que se miden (OPS-65 suma frecuente, sin resultados y dos palabras). */
+export const PRODUCT_SEARCH_QUERIES = ["", "co", "coca", "perf", "zzzz", "gaseosa coca"];
+/** Las que salen por el paso 2 (trigram): de esas se explica la consulta interna. */
+export const PRODUCT_SEARCH_INNER = ["", "coca", "zzzz", "gaseosa coca"];
 
 // Pagos con tarjeta del período (modules/reports/cardReconciliation.ts):
 // payments + sales!inner con la forma que arma PostgREST (inner join lateral
@@ -203,7 +223,8 @@ export function topProductsInner({ since = "now() - interval '60 days'", initPla
 /**
  * Casos: id (nombre del archivo), título, quién corre (cajero/dueño) y SQL.
  * "definer": como postgres (dueño de las funciones SECURITY DEFINER, sin RLS),
- * para la consulta interna de catalog_search tal como corre dentro de la RPC.
+ * para la consulta interna de catalog_search y de product_search_ids tal como
+ * corre dentro de la RPC.
  * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string }[]}
  */
 export const CASES = [
@@ -214,12 +235,11 @@ export const CASES = [
       { id: `catalog_search_${slug}_inner`, title: `catalog_search('${q}') · consulta interna`, as: "definer", sql: catalogSearchInner(q) },
     ];
   }),
-  ...["", "co", "coca"].flatMap((q) => {
-    const slug = q || "vacio";
-    return [
-      { id: `product_search_${slug}`, title: `product_search('${q}', 50) · RPC`, as: "cashier", sql: `select * from product_search(${lit(q)}, 50, true)` },
-      { id: `product_search_${slug}_inner`, title: `product_search('${q}', 50) · consulta interna`, as: "cashier", sql: productSearchInner(q) },
-    ];
+  ...PRODUCT_SEARCH_QUERIES.flatMap((q) => {
+    const slug = q.replace(/\s+/g, "_") || "vacio";
+    const rpc = { id: `product_search_${slug}`, title: `product_search('${q}', 50) · RPC`, as: "cashier", sql: `select * from product_search(${lit(q)}, 50, true)` };
+    if (!PRODUCT_SEARCH_INNER.includes(q)) return [rpc];
+    return [rpc, { id: `product_search_${slug}_inner`, title: `product_search('${q}', 50) · consulta interna`, as: "definer", sql: productSearchInner(q) }];
   }),
   { id: "payments_list_cashier", title: "Pagos con tarjeta 30 días · cajero (1 sucursal)", as: "cashier", sql: PAYMENTS_LIST },
   { id: "payments_list_owner", title: "Pagos con tarjeta 30 días · dueño (3 sucursales)", as: "owner", sql: PAYMENTS_LIST },

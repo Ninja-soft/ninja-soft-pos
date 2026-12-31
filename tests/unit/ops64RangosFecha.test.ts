@@ -59,7 +59,7 @@ describe("OPS-64 · rangos de fecha en funciones INVOKER bajo RLS", () => {
       .filter(([, d]) => TABLES.test(d.body) && DATE_RANGE.test(d.body))
       .map(([name, d]) => `${name} (${d.file})`);
     // Si aparece otra: medirla con un caso de scripts/explain-hot.mjs (como
-    // cajero y como dueño) antes de sumarla acá (docs/perf/…, §6).
+    // cajero y como dueño) antes de sumarla acá (docs/perf/…, §7).
     expect(hits).toEqual([`top_products (${MIG})`]);
   });
 

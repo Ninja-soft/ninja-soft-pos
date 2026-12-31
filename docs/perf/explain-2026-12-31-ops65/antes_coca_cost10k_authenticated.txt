@@ -1,0 +1,31 @@
+-- OPS-65, experimento (run 52892131972): antes, como authenticated, con 'alter function product_search_text(...) cost 10000' en la misma transacción. Sigue sin entrar el GIN.
+-- x coca cost10k (como cashier)
+select p.* from public.products p
+ where p.tenant_id = '10ad0000-0000-4000-8000-000000000001'
+   and p.deleted_at is null
+   and p.usage <> 'purchase' and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like '%coca%')
+ order by p.name, p.id
+ limit 50
+
+Limit  (cost=3149.75..159621.23 rows=50 width=946) (actual time=148.028..148.235 rows=50 loops=1)
+  Buffers: shared hit=14572
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.725..0.726 rows=1 loops=1)
+          Buffers: shared hit=223
+  ->  Incremental Sort  (cost=3149.49..503858.23 rows=160 width=946) (actual time=148.027..148.230 rows=50 loops=1)
+        Sort Key: p.name, p.id
+        Presorted Key: p.name
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 41kB  Peak Memory: 41kB
+        Buffers: shared hit=14572
+        ->  Result  (cost=0.41..503851.03 rows=160 width=946) (actual time=147.602..148.149 rows=51 loops=1)
+              One-Time Filter: ((InitPlan 1).col1 = '10ad0000-0000-4000-8000-000000000001'::uuid)
+              Buffers: shared hit=14566
+              ->  Index Scan using products_tenant_name_idx on products p  (cost=0.41..503851.03 rows=160 width=946) (actual time=146.874..147.409 rows=51 loops=1)
+                    Index Cond: (tenant_id = '10ad0000-0000-4000-8000-000000000001'::uuid)
+                    Filter: ((deleted_at IS NULL) AND (usage <> 'purchase'::text) AND (product_search_text(name, sku, barcode, plu, tags) ~~ '%coca%'::text))
+                    Rows Removed by Filter: 14030
+                    Buffers: shared hit=14343
+Planning:
+  Buffers: shared hit=541
+Planning Time: 0.759 ms
+Execution Time: 148.583 ms

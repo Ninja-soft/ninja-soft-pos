@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Changed
+
+- **Pagos · QR más rápido en Mobbex, Payway, Getnet, Nave, GO Cuotas y Directo (PAY-12 · ADR-287).** Estas Edges de cobro ahora siguen el patrón de MP, Pagos360 y MODO. Auth y body van en paralelo. Gating, credencial y ambiente se leen en una sola ronda, después de la membresía. El intent se inserta en paralelo con el pedido al proveedor, que sigue sin salir si el gating falla. Todas las respuestas traen `Server-Timing` y tiempos por etapa en el log. El token OAuth de Getnet queda cacheado por instancia; ante un 401 se renueva y reintenta una vez. Nave suma la huella del secreto a la clave de su caché. No cambian las respuestas, los errores ni el auth. Hay que redeployar `mobbex_create_qr`, `payway`, `getnet`, `nave`, `gocuotas` y `directo`, y también `nave_point`, `nave_webhook`, `clover_point` y `payment_provider_data` por los `_shared` tocados. Sin migración. Tests en `tests/unit/pay12QrTiming.test.ts` y `tests/unit/tokenCache.test.ts`.
+
 ---
 
 ## [0.2.16] - 2026-12-31

@@ -14,6 +14,7 @@ import {
   type GetnetEnv,
   logGetnetError,
   resolveGetnetAuth,
+  resolveGetnetAuthCached,
   type ResolvedAuth,
   type SellerInfo,
 } from "./getnet.ts";
@@ -95,10 +96,17 @@ export async function getnetAuth(
   fn: string,
   /** fetch de los pedidos de token (getnet_webhook pasa uno con tope, PAY-29). */
   fetchImpl: (input: string, init?: RequestInit) => Promise<Response> = fetch,
+  /**
+   * PAY-12 (ADR-287): `sandbox` ya leído en la ronda de prechecks (evita otra
+   * consulta) y `cached` = usar la caché de token de la instancia.
+   */
+  opts: { sandbox?: boolean; cached?: boolean } = {},
 ): Promise<AuthOk | AuthFail> {
   const sec = row.secrets ?? {};
-  const sandbox = await loadGetnetSandbox(admin, tenantId);
-  const r = await resolveGetnetAuth(sec, sandbox, fetchImpl);
+  const sandbox = opts.sandbox ?? (await loadGetnetSandbox(admin, tenantId));
+  const r = opts.cached
+    ? await resolveGetnetAuthCached(sec, sandbox, { fetchImpl })
+    : await resolveGetnetAuth(sec, sandbox, fetchImpl);
   if (!r.ok) {
     for (const d of r.attempts) logGetnetError(fn, d, { tenant_id: tenantId, mismatch: r.mismatch });
     return { ok: false, detail: describeDetectFailure(r), attempts: r.attempts, env: r.env };

@@ -44,7 +44,8 @@ async function rest(path: string, init: { method?: string; body?: unknown } = {}
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`REST ${init.method ?? "GET"} ${path}: ${res.status}`);
+  // El cuerpo del error de PostgREST (código y mensaje) no trae secretos.
+  if (!res.ok) throw new Error(`REST ${init.method ?? "GET"} ${path}: ${res.status} ${text.slice(0, 300)}`);
   return text ? JSON.parse(text) : null;
 }
 
@@ -70,7 +71,9 @@ test.describe("Promociones por segmento de cliente (PRD-05)", () => {
   test.beforeAll(async ({ browser }) => {
     const [g] = (await rest("customer_groups", { method: "POST", body: { name: GROUP } })) as { id: string }[];
     groupId = g!.id;
-    await rest("customers", { method: "POST", body: [{ name: VIP_CUSTOMER, group_id: groupId }, { name: OTHER_CUSTOMER }] });
+    // Un POST por cliente: en un alta en lote PostgREST exige las mismas claves.
+    await rest("customers", { method: "POST", body: { name: VIP_CUSTOMER, group_id: groupId } });
+    await rest("customers", { method: "POST", body: { name: OTHER_CUSTOMER } });
     const page = await browser.newPage({ storageState: AUTH_STATE_PATH });
     await createSimpleProduct(page, PRODUCT, 1000);
     await page.close();

@@ -17,6 +17,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ### Security
 
+- **RLS · alcance por sucursal con `internal_scope()` (SEC-69 · ADR-273).** `sales_branch_scope`, `cash_shifts_branch_scope`, `cash_movements_branch_scope` y `czc_branch_scope` (policies RESTRICTIVE) usaban `is_internal()`: el staff interno se salteaba el recorte por sucursal sin el header del panel interno (sin fuga entre negocios). Pasan a `(select internal_scope())` con la misma lógica. El guard `rls_internal_scope_leaks()` ahora también revisa las policies RESTRICTIVE (antes sólo las PERMISSIVE, por eso no las marcaba). Tests `tests/unit/sec69Migration.test.ts` y `tests/integration/rls-sec69-branch-scope.test.ts`. Migración `20270209110000_sec69_branch_scope_internal_scope.sql`.
 - **Presupuestos · fuera el token en claro (SEC-53b · ADR-271).** Contracción de SEC-53: se borra `quotes.public_token` (los tokens anteriores ya estaban como hash en `quote_public_links`; la migración re-ejecuta ese backfill antes del drop) y la función `quote_public_links_backfill()`. `quote_share` / `quote_email_prepare` emiten siempre un link nuevo (`_quote_link_issue` sin `p_legacy`) y `quote_share` audita cada uno; `quote_delete` revoca los links vigentes del presupuesto. El link ya enviado de un presupuesto viejo sigue abriendo; re-compartirlo da uno nuevo. `Quote` pierde `public_token`. Tests `tests/unit/sec53bMigration.test.ts` y `tests/integration/rls-presupuestos.test.ts`. Migración `20270209100000_sec53b_presupuesto_token_contract.sql`.
 
 ---

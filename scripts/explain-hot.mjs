@@ -155,6 +155,8 @@ select c.id from cand c
 
 /** Búsquedas de product_search que se miden (OPS-65 suma frecuente, sin resultados y dos palabras). */
 export const PRODUCT_SEARCH_QUERIES = ["", "co", "coca", "perf", "zzzz", "gaseosa coca"];
+/** Las que salen por el paso 2 (trigram): de esas se explica la consulta interna. */
+export const PRODUCT_SEARCH_INNER = ["", "coca", "zzzz", "gaseosa coca"];
 
 // Pagos con tarjeta del período (modules/reports/cardReconciliation.ts):
 // payments + sales!inner con la forma que arma PostgREST (inner join lateral
@@ -211,10 +213,9 @@ export const CASES = [
   }),
   ...PRODUCT_SEARCH_QUERIES.flatMap((q) => {
     const slug = q.replace(/\s+/g, "_") || "vacio";
-    return [
-      { id: `product_search_${slug}`, title: `product_search('${q}', 50) · RPC`, as: "cashier", sql: `select * from product_search(${lit(q)}, 50, true)` },
-      { id: `product_search_${slug}_inner`, title: `product_search('${q}', 50) · consulta interna`, as: "definer", sql: productSearchInner(q) },
-    ];
+    const rpc = { id: `product_search_${slug}`, title: `product_search('${q}', 50) · RPC`, as: "cashier", sql: `select * from product_search(${lit(q)}, 50, true)` };
+    if (!PRODUCT_SEARCH_INNER.includes(q)) return [rpc];
+    return [rpc, { id: `product_search_${slug}_inner`, title: `product_search('${q}', 50) · consulta interna`, as: "definer", sql: productSearchInner(q) }];
   }),
   { id: "payments_list_cashier", title: "Pagos con tarjeta 30 días · cajero (1 sucursal)", as: "cashier", sql: PAYMENTS_LIST },
   { id: "payments_list_owner", title: "Pagos con tarjeta 30 días · dueño (3 sucursales)", as: "owner", sql: PAYMENTS_LIST },

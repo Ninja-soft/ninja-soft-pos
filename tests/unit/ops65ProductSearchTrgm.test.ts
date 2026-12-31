@@ -161,6 +161,9 @@ describe("OPS-65 · product_search con el GIN trigram", () => {
     expect(productSearchInner("gaseosa coca")).toContain("like '%gaseosa%'");
     expect(productSearchInner("gaseosa coca")).toContain("like '%coca%'");
     expect(productSearchInner("")).not.toContain("like");
+    // "co" y "perf" salen por el paso 1: su consulta interna no es la del trigram.
+    expect(CASES.some((c) => c.id === "product_search_perf_inner")).toBe(false);
+    expect(CASES.find((c) => c.id === "product_search_perf")?.as).toBe("cashier");
     expect(CASES.find((c) => c.id === "product_search_gaseosa_coca")?.sql).toBe(
       "select * from product_search('gaseosa coca', 50, true)",
     );

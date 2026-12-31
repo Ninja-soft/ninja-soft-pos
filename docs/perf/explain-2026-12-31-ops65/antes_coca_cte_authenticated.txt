@@ -1,0 +1,35 @@
+-- OPS-65, experimento (run 52892131972): antes, como authenticated, con un CTE materializado. Seq scan: el LIKE no es LEAKPROOF y no puede ir al índice por delante de la RLS.
+-- x coca cte (como cashier)
+with cand as materialized (
+select p.* from public.products p
+ where p.tenant_id = '10ad0000-0000-4000-8000-000000000001'
+   and p.deleted_at is null
+   and p.usage <> 'purchase' and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like '%coca%')
+)
+select c.* from cand c
+ order by c.name, c.id
+ limit 50
+
+Limit  (cost=6058.80..6058.93 rows=50 width=1370) (actual time=204.863..204.871 rows=50 loops=1)
+  Buffers: shared hit=981
+  CTE cand
+    ->  Result  (cost=0.26..6050.29 rows=160 width=946) (actual time=2.855..201.990 rows=2000 loops=1)
+          One-Time Filter: ((InitPlan 1).col1 = '10ad0000-0000-4000-8000-000000000001'::uuid)
+          Buffers: shared hit=975
+          InitPlan 1
+            ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.801..0.801 rows=1 loops=1)
+                  Buffers: shared hit=230
+          ->  Seq Scan on products p  (cost=0.26..6050.29 rows=160 width=946) (actual time=2.052..200.745 rows=2000 loops=1)
+                Filter: ((deleted_at IS NULL) AND (usage <> 'purchase'::text) AND (tenant_id = '10ad0000-0000-4000-8000-000000000001'::uuid) AND (product_search_text(name, sku, barcode, plu, tags) ~~ '%coca%'::text))
+                Rows Removed by Filter: 18030
+                Buffers: shared hit=745
+  ->  Sort  (cost=8.52..8.92 rows=160 width=1370) (actual time=204.861..204.865 rows=50 loops=1)
+        Sort Key: c.name, c.id
+        Sort Method: top-N heapsort  Memory: 65kB
+        Buffers: shared hit=981
+        ->  CTE Scan on cand c  (cost=0.00..3.20 rows=160 width=1370) (actual time=2.859..204.253 rows=2000 loops=1)
+              Buffers: shared hit=975
+Planning:
+  Buffers: shared hit=570
+Planning Time: 0.918 ms
+Execution Time: 205.385 ms

@@ -4762,6 +4762,13 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_monitor_stats(p_store_id uuid, p_pto_vta integer)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,

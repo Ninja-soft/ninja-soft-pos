@@ -267,6 +267,49 @@ export interface PlatformEnvInfo {
   updated_at: string | null;
 }
 
+/** FIS-009 (ADR-243): último chequeo de numeración de una serie. */
+export interface SeriesCheck {
+  id: string;
+  environment: ArcaEnv;
+  pto_vta: number;
+  cbte_tipo: number;
+  local_last: number | null;
+  arca_last: number | null;
+  status: "ok" | "drift_ahead" | "drift_behind" | "error";
+  message: string | null;
+  drift_since: string | null;
+  checked_at: string;
+}
+
+/** FIS-010 (ADR-283): métricas de 24 h de arca_monitor_stats. */
+export interface MonitorSeriesStats {
+  environment: ArcaEnv;
+  pto_vta: number;
+  cbte_tipo: number;
+  approved: number;
+  rejected: number;
+  attempts: number;
+  p95_ms: number | null;
+}
+export interface MonitorStats {
+  since: string;
+  approved: number;
+  rejected: number;
+  retried: number;
+  dead_letter: number;
+  attempts: number;
+  p95_ms: number | null;
+  by_series: MonitorSeriesStats[];
+}
+
+/** FIS-010: filtro del monitor por sucursal y punto de venta (null = todos). */
+export interface MonitorScope {
+  storeId: string | null;
+  ptoVta: number | null;
+}
+
+export type SeriesCheckOutcome = SeriesCheck["status"] | "busy";
+
 export type DocFilter = "pendientes" | "errores" | "aprobados" | "contingencia" | "todos";
 
 const DOC_COLS =
@@ -294,14 +337,39 @@ export const arcaApi = {
   enqueueSale: (saleId: string) => rpc<{ ok: boolean; id: string }>("arca_enqueue_sale_manual", { p_sale_id: saleId }),
   deleteCertificate: (id: string) => rpc<{ ok: boolean }>("arca_certificate_delete", { p_id: id }),
 
-  documents: async (filter: DocFilter, limit = 50): Promise<FiscalDocument[]> => {
+  documents: async (filter: DocFilter, limit = 50, scope?: MonitorScope): Promise<FiscalDocument[]> => {
     let q = loose().from<FiscalDocument[]>("fiscal_documents").select(DOC_COLS);
+    if (scope?.storeId) q = q.eq("store_id", scope.storeId);
+    if (scope?.ptoVta != null) q = q.eq("pto_vta", scope.ptoVta);
     if (filter === "pendientes") q = q.in("status", ["pendiente", "enviando"]);
     if (filter === "errores") q = q.in("status", ["rechazado", "requiere_accion"]);
     if (filter === "aprobados") q = q.eq("status", "aprobado");
     if (filter === "contingencia") q = q.eq("emission_type", "CAEA");
     return check(await q.order("created_at", { ascending: false }).limit(limit)) ?? [];
   },
+  /** FIS-010: comprobantes sin reintentos (dead-letter), los más viejos primero, hasta 50. */
+  deadLetter: async (scope?: MonitorScope, limit = 50): Promise<FiscalDocument[]> => {
+    let q = loose()
+      .from<FiscalDocument[]>("fiscal_documents")
+      .select(DOC_COLS)
+      .eq("status", "requiere_accion")
+      .not("dead_letter_at", "is", null);
+    if (scope?.storeId) q = q.eq("store_id", scope.storeId);
+    if (scope?.ptoVta != null) q = q.eq("pto_vta", scope.ptoVta);
+    return check(await q.order("dead_letter_at", { ascending: true }).limit(limit)) ?? [];
+  },
+  /** FIS-009/010: estado de la numeración por serie (RLS: dueño o encargado). */
+  seriesChecks: async (): Promise<SeriesCheck[]> =>
+    check(
+      await loose()
+        .from<SeriesCheck[]>("arca_series_checks")
+        .select("id, environment, pto_vta, cbte_tipo, local_last, arca_last, status, message, drift_since, checked_at")
+        .order("environment", { ascending: false })
+        .order("pto_vta")
+        .order("cbte_tipo"),
+    ) ?? [],
+  monitorStats: (scope?: MonitorScope) =>
+    rpc<MonitorStats>("arca_monitor_stats", { p_store_id: scope?.storeId ?? null, p_pto_vta: scope?.ptoVta ?? null }),
   saleDocuments: async (saleId: string): Promise<FiscalDocument[]> =>
     check(
       await loose()
@@ -361,6 +429,14 @@ export const arcaApi = {
     edge<{ ok: boolean; processed: { id: string; outcome: string }[] }>({ action: "emitir", document_id: documentId ?? null }),
   reintentar: (documentId: string) => edge<{ ok: boolean; outcome: string }>({ action: "reintentar", document_id: documentId }),
   testConexion: (environment: ArcaEnv) => edge<TestResult>({ action: "test_conexion", environment }),
+  /** FIS-010: "Chequear ahora" una serie (FECompUltimoAutorizado + arca_series_check_record). */
+  chequearSerie: (environment: ArcaEnv, ptoVta: number, cbteTipo: number) =>
+    edge<{ ok: boolean; status?: SeriesCheckOutcome; arca_last?: number | null; message?: string | null; error?: string }>({
+      action: "chequear_serie",
+      environment,
+      pto_vta: ptoVta,
+      cbte_tipo: cbteTipo,
+    }),
   puntosDeVenta: (environment: ArcaEnv) =>
     edge<{ ok: boolean; items?: unknown[]; pos?: { nro: number; emisionTipo: string }[]; error?: string; message?: string }>({
       action: "param",

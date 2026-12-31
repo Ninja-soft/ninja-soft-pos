@@ -162,6 +162,9 @@ describe.skipIf(!enabled)("FIS-010 · arca_monitor_stats", () => {
       outcome,
       attempt: 1,
       duration_ms: duration,
+      // Un insert en lote de PostgREST manda null en las claves que faltan:
+      // todas las filas llevan las mismas columnas.
+      created_at: new Date().toISOString(),
       ...extra,
     });
     const old = new Date(Date.now() - 30 * 3600_000).toISOString();

@@ -578,6 +578,12 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     impact: "Sin grupos no se puede segmentar la base de clientes ni aplicar reglas por grupo.",
     minPlan: "Pro",
   },
+  fidelizacion: {
+    desc: "Fidelización con puntos: cada venta con cliente suma puntos según el monto (por ejemplo 1 punto cada $100), la anulación y las devoluciones los descuentan solas, los puntos pueden vencer y se canjean por saldo a favor. Niveles por puntos acumulados.",
+    impact: "Desactivado, las ventas no suman puntos y no se puede configurar el programa ni ajustar puntos. Los puntos ya ganados se conservan y las anulaciones y devoluciones los siguen descontando.",
+    minPlan: "Pro",
+    requires: ["clientes"],
+  },
   clientes_360: {
     desc: "Ficha del cliente 360: en una página propia, todo lo del cliente: datos y datos fiscales, indicadores (total comprado, cantidad de compras, frecuencia, ticket promedio, última compra, sucursal de alta y compras por sucursal), segmentos automáticos (nuevo, frecuente, VIP, en riesgo, inactivo, con deuda), línea de tiempo unificada con filtros (ventas, devoluciones, cobranzas y movimientos de cuenta corriente, vales, cobros en espera, reintegros por Mercado Pago, contracargos y notas internas), productos y medios de pago preferidos, gráficos de compras por mes y exportación a Excel.",
     impact: "Desactivado, queda el historial básico del cliente (vale, compras y devoluciones) en la lista de clientes.",

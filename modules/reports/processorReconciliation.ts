@@ -277,7 +277,7 @@ export function usePaymentsForLink(dayISO: string | null, amount: number | null)
 const ERRORS: [string, string][] = [
   ["feature_not_in_plan", "Tu plan no incluye la conciliación de procesadores."],
   ["forbidden", "Sólo el dueño o el encargado pueden conciliar."],
-  ["not_connected", "Mercado Pago no está conectado. Conectalo para traer tus cobros."],
+  ["not_connected", "El medio no está conectado. Conectalo en Medios de pago para traer tus cobros."],
   ["payment_already_linked", "Ese cobro ya está vinculado a otra línea."],
   ["line_not_amount_diff", "Sólo se acepta la diferencia de una línea vinculada con diferencia de monto."],
   ["reason_required", "Escribí el motivo (al menos 3 letras)."],
@@ -286,6 +286,8 @@ const ERRORS: [string, string][] = [
   ["invalid_range", "Elegí un período de hasta 93 días."],
   ["mp_search_401", "Mercado Pago rechazó la credencial. Volvé a conectar la cuenta."],
   ["mp_search_403", "La cuenta de Mercado Pago no tiene permiso para leer los cobros."],
+  ["ualabis_unauthorized", "Ualá Bis rechazó la credencial. Volvé a cargarla en Medios de pago."],
+  ["ualabis_orders_", "Ualá Bis no respondió el listado de cobros. Probá de nuevo más tarde."],
   ["no_open_shift", "Abrí tu caja para registrar la venta."],
   ["shift_required", "Abrí tu caja para registrar la venta."],
 ];

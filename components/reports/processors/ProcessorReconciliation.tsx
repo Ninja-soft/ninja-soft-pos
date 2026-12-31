@@ -320,7 +320,7 @@ export function ProcessorReconciliation({
       const r = await sync.mutateAsync({ provider, fromISO, toISO });
       const fetched = (r.scopes ?? []).reduce((a, s) => a + s.saved, 0);
       toast({
-        title: `Listo: ${fetched} ${fetched === 1 ? "cobro" : "cobros"} de Mercado Pago`,
+        title: `Listo: ${fetched} ${fetched === 1 ? "cobro" : "cobros"} de ${providerLabel(provider)}`,
         description:
           r.reconciled > 0
             ? `${r.reconciled} ${r.reconciled === 1 ? "cobro quedó conciliado" : "cobros quedaron conciliados"}.`
@@ -704,7 +704,7 @@ export function ProcessorReconciliation({
               title={`No hay cobros de ${providerLabel(provider)} en este período`}
               description={
                 providerDef.api
-                  ? "Tocá \"Actualizar ahora\" para traerlos de Mercado Pago, o elegí otro período."
+                  ? `Tocá "Actualizar ahora" para traerlos de ${providerLabel(provider)}, o elegí otro período.`
                   : "Importá el archivo de la liquidación para empezar."
               }
             />

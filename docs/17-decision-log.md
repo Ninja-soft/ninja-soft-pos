@@ -10176,6 +10176,9 @@ Un lote de cierre de 20.000 ofertas con ~2,5 % viejas baja de 145,6 a 32,7 ms. A
 
 Recrear los índices con su definición original (está en la migración que los creó; lista en `tests/unit/ops67IndicesRedundantes.test.ts`). Para el cierre, recrear `catalog_sync_close_store_batch` desde `20261115200000_catalogo_sin_ean.sql`.
 
+
+---
+
 ## ADR-282: Las Edges de cobro aceptan `expired` como origen de una aprobación verificada y el barrido de intents suma esos proveedores (PAY-26)
 
 **Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210100000_pay26_expire_sweep_providers.sql` · **Edge:** sí (ver Deploy) · **Base:** PAY-01 (`20270119100200_intents_expire_sweep.sql`), ADR-188, ADR-225
@@ -10220,6 +10223,74 @@ Redeploy de las Edges: `talo`, `talo_webhook`, `ualabis`, `ualabis_webhook`, `vi
 ### Verificación
 
 `tests/unit/intentTransitions.test.ts` cubre la from-list de cada proveedor, que cada Edge use la regla y la migración (lista, ventanas, exclusiones, SECURITY DEFINER, grants). Además, `tests/unit/getnetWebhook.test.ts` y `tests/unit/naveWebhook.test.ts` (vencido + aprobación → approved una sola vez; vencido + rechazo / baja → sigue expired) y `tests/integration/rls-intents-expire.test.ts` (los proveedores nuevos se vencen, Talo a los 4 días, un vencido de Getnet aprueba una sola vez). También `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+---
+
+## ADR-283: Monitor fiscal con numeración por serie, métricas de 24 h (`arca_monitor_stats`) y reproceso en lote (FIS-010)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210110000_fis010_arca_monitor_stats.sql` · **Edge:** sí (`arca_wsfe`, acción `chequear_serie`) · **Base:** ADR-072, ADR-243 (FIS-009)
+
+### Contexto
+
+`components/arca/ArcaMonitor.tsx` mostraba cola, errores, última conexión, dead-letter (sólo el número) y CAEA. Faltaba ver por serie y sucursal la tasa de aprobación y la demora de las últimas 24 h, los desfasajes de numeración que FIS-009 ya graba en `arca_series_checks`, y reprocesar varios comprobantes sin reintentos de una vez.
+
+### Decisión
+
+1. **RPC de lectura `arca_monitor_stats(p_store_id uuid default null, p_pto_vta integer default null)`** (migración nueva): `SECURITY DEFINER`, `STABLE`, `set search_path = public, pg_temp`. Toma el negocio de `current_tenant_id()` (sin parámetro de negocio) y exige `arca_can_manage()` o `internal_scope()`, el mismo criterio que la RLS de `fiscal_document_events`. Además recorta por sucursal con `user_allowed_store_ids()` (como `sales_branch_scope`): comprobantes de sucursales visibles o sin sucursal. Cuenta los eventos de las últimas 24 h con documento y outcome de intento (`aprobado`, `rechazado`, `reintentar`, `requiere_accion`, `dead_letter`), sin los del reenvío por email; devuelve aprobados, rechazados, reintentos, dead-letter, intentos, `p95_ms` (`percentile_cont(0.95)` de `duration_ms`) y el mismo detalle por serie (ambiente, PV, tipo). Grants: `revoke all from public, anon, authenticated` + `grant execute to authenticated`; entrada nueva en `grants.expected.json`.
+2. **"Chequear ahora"** por serie: acción nueva `chequear_serie` de la Edge `arca_wsfe` (dueño o encargado, `arca_edge_guard`). Reusa lo de FIS-009: `askUltimo` (FECompUltimoAutorizado) y `arca_series_check_record` (sigue siendo sólo service_role), así que clasifica, avisa y abre/resuelve el incidente igual que el cron. Sólo para series que ya están en `arca_series_checks` (no crea series nuevas desde el navegador) y no aplica en homologación con delegación. Audita `arca_series_check_manual`. Sólo informa: nunca toca la numeración.
+3. **Semáforo** (`lib/arca/monitor.ts`, puro): verde = coincide y se chequeó en 24 h; ámbar = error al consultar o chequeo de más de 24 h; rojo = `drift_ahead` o `drift_behind`. Cada fila trae el texto en palabras y un `Badge`, no sólo el color.
+4. **Filtro por sucursal y PV** (`Select` del sistema): se aplica a las métricas (RPC), a la numeración, a la lista de comprobantes y al panel de sin reintentos. Los PV salen de sucursales, cajas y series.
+5. **Reproceso en lote** de dead-letter (`status = requiere_accion` y `dead_letter_at` no nulo) con selección múltiple: de a uno por `arca_document_retry` (valida rol, feature y estado, y audita cada uno), hasta **50 por vez** (decisión por defecto de la tarjeta), y después una sola llamada a `emitir` para procesar la cola (si falla, queda para el cron).
+
+### Alternativas descartadas
+
+- **Grabar el chequeo manual con una RPC `authenticated`**: abriría `arca_series_check_record` (que escribe avisos e incidentes) al navegador; el valor de ARCA tiene que venir de la Edge.
+- **RPC de reproceso en lote en SQL**: duplicaría `arca_document_retry`; 50 llamadas secuenciales alcanzan y cada una queda auditada.
+- **Métricas leídas por RLS desde el navegador**: traería cada evento al cliente y no respetaría el alcance por sucursal (la RLS de eventos es por negocio).
+
+### Riesgos
+
+- Hasta desplegar `arca_wsfe`, "Chequear ahora" responde `invalid_action` y el monitor lo muestra como error (el resto funciona con sólo la migración).
+- `arca_monitor_stats` recorre los eventos de 24 h del negocio por `fiscal_document_events_tenant_idx`; con volúmenes muy grandes habría que agregarlos por hora.
+
+### Verificación
+
+`tests/unit/arcaMonitor.test.ts` (semáforo, formatos, lote con tope y forma de la migración/grants), `tests/components/ArcaMonitor.test.tsx`, `tests/integration/fis010-arca-monitor-stats.test.ts` (job `rls`: conteos, p95, filtros, alcance por negocio y rol), `pnpm lint`, `pnpm typecheck`, `pnpm test`. Deploy: migración + `arca_wsfe` con el OK de deploy.
+
+### Rollback
+
+`drop function public.arca_monitor_stats(uuid, integer);` (y su entrada de `grants.expected.json`); redeploy de `arca_wsfe` sin la acción `chequear_serie`. El monitor deja de mostrar métricas y el chequeo manual; nada más depende de esto.
+
+---
+
+## ADR-284: Margen por promoción en `promotion_performance` (PRD-03 · H56)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270210120000_prd03_margen_promocion.sql` · **Edge:** no · **Base:** ADR-074 (motor de promociones), ADR-088 (reparto por línea), ADR-174 (costo en la venta)
+
+### Contexto
+
+El reporte de rendimiento de promociones (`promotion_performance`, última versión en `20261102100200_promociones_motor.sql`) daba uso, descuento y facturación, sin margen. Con `sale_items.unit_cost` (ADR-174) y `sale_items.promo_discount` (ADR-088) ya se puede saber cuánto dejó cada promo. Los regalos (`sale_promotions.kind = 'gift'`) sí figuraban en las filas, aunque el modal decía que no.
+
+### Decisión
+
+1. Se recrea `promotion_performance` con la misma firma (grants iguales: `authenticated`, sin `anon`; SECURITY DEFINER con `search_path = public, pg_temp`). Pasa a plpgsql para validar antes de leer.
+2. **Gating server-side:** exige `tenant_has_feature_for(tenant, 'promociones')` (OPTIONAL); sin la feature, `feature_not_in_plan: promociones`. Antes no tenía ningún gate.
+3. **Costo sólo con `reports.costs`** (`has_capability`, como el resto de los reportes con costo). Sin el permiso `cost`, `margin`, `margin_pct`, `cost_coverage` y `approx` vuelven null y `costs_visible = false`; uso, descuento y facturación siguen igual.
+4. **Líneas alcanzadas:** las de la venta con `promo_discount > 0`. Si la venta no tiene ninguna (promo vieja de `sales.promo_id`), todas sus líneas. `sale_promotions.detail.lines` es un arreglo por índice de `p_items` y `sale_items` no guarda ese índice, así que con varias promos de descuento apiladas en una venta cada línea se reparte entre ellas según su parte del descuento de la venta (aproximación; exacto con una sola promo, el caso común).
+5. **Margen** = neto de las líneas con costo (`net_amount`, sin IVA y con su parte de los descuentos; si falta, `subtotal − promo_discount`) − Σ cantidad × `unit_cost`. Las líneas sin costo no entran (no inflan el margen) y bajan `cost_coverage` (% de líneas con costo). `margin_pct = margin / neto con costo`.
+6. **Regalos:** `gifts_value` (valor de lista de lo regalado) separado; el costo de lo regalado (renglón de ese producto en la venta) cuenta como costo y margen negativo de la promo de regalo.
+7. **Costo aproximado:** una línea con `cost_source = 'backfill'` marca `approx` y el modal avisa, igual que Reportes › Gestión (ADR-174).
+8. El cálculo tiene espejo puro en `lib/promotions/margin.ts` (`promoMargin`), que usa el test de integración para el valor esperado.
+
+### Riesgos
+
+- Las devoluciones no se descuentan (igual que antes en este reporte): una venta con promo devuelta sigue sumando su margen.
+- Con promos apiladas el reparto por línea es proporcional al descuento, no el reparto exacto del motor.
+- Un negocio que bajó de plan y conserva ventas con promo ya no ve el reporte (recibe `feature_not_in_plan`).
+
+### Rollback
+
+Recrear `promotion_performance` desde `20261102100200_promociones_motor.sql` (misma firma y grants) y volver `PromotionPerfModal` a las columnas anteriores (los campos nuevos son opcionales en `PromotionPerfReport`).
 
 ---
 

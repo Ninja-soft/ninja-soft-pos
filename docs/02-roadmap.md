@@ -907,9 +907,9 @@ Objetivo: igualar o superar a los POS líderes (Square, Lightspeed, Toast, Fudo,
 - [~] **H56 — Gobierno, simulación y reporte de promociones.** — *Hechos el simulador, el **reporte de performance** y su **export XLSX** (ver sub-ítems). Falta sólo **tope/aprobación**.*
   - [x] **Simulador**: previsualizar el efecto de una promo sobre ventas históricas antes de activarla. — *Hecho (local). Botón **"Simular impacto"** por promo en Configuración → "Promociones" (`PromotionSimModal`): elegís un rango y corre la promo (con el motor PURO, aun en borrador/inactiva) contra las ventas del período → muestra **tickets analizados / tickets con la promo / descuento total estimado / % sobre lo vendido**. Read-only, no modifica nada. Backend: RPC `promotion_sim_data(p_from, p_to, p_limit)` (SECURITY DEFINER, filtro explícito por tenant; arma por venta el contexto AR + líneas con categoría; cap 5000; migración `20260609230000_promotion_sim_data`, aplicada en remoto). Función pura `simulatePromotion` en `lib/promotions/engine.ts` + test. **Follow-up:** desglose por día/producto y guardar simulaciones.*
   - [~] **Tope de impacto** y aprobación (rol manager/owner), todo auditado. — *ADR-074: tope de descuento por ticket y topes de usos (totales y por cliente) validados en `create_sale` con lock por promo; alta, edición, pausa y baja auditadas (`promotion_created` / `_updated` / `_activated` / `_deactivated` / `_deleted`) y escritura sólo de dueño o encargado con la feature. Falta la aprobación previa (maker-checker, F14/H63).*
-  - [x] **Reporte de performance** por promoción (uso, descuento otorgado, margen, incremental). — *Hecho. Botón **"Rendimiento"** en Configuración → "Promociones" (`PromotionPerfModal`): por período, por promo de descuento → ventas que la usaron + descuento otorgado + facturación + % sobre lo vendido + totales. RPC `promotion_performance(p_from, p_to)` (SECURITY DEFINER, tenant-scoped; migración `20260609300000_promotion_performance`, aplicada en remoto). **Follow-up:** margen (necesita costo por ítem de la venta) e incremental; las promos de **regalo** todavía no se trackean acá (no setean `promo_id`).*
+  - [x] **Reporte de performance** por promoción (uso, descuento otorgado, margen, incremental). — *Hecho. Botón **"Rendimiento"** en Configuración → "Promociones" (`PromotionPerfModal`): por período, por promo de descuento → ventas que la usaron + descuento otorgado + facturación + % sobre lo vendido + totales. RPC `promotion_performance(p_from, p_to)` (SECURITY DEFINER, tenant-scoped; migración `20260609300000_promotion_performance`, aplicada en remoto). **Margen hecho (PRD-03, ADR-284):** costo, margen, % de margen y cobertura de costo por promo con `sale_items.unit_cost` (sólo con `reports.costs`), y las promos de **regalo** con lo regalado y su costo (migración `20270210120000_prd03_margen_promocion`). **Follow-up:** incremental.*
   - [x] Export en **XLSX** (ver TX) y al catálogo/canales. — *Export XLSX del reporte de rendimiento (reusa `lib/utils/xlsx`). Export al catálogo/canales → fuera de alcance (no hay integración de canales aún).*
-  - [~] *Criterio:* el dueño ve cuánto descuento otorgó cada promo y su impacto en margen. — *Ve cuánto descuento otorgó cada promo (uso + descuento + facturación + % sobre vendido) y lo exporta. El **margen** por promo es follow-up (requiere costo por ítem).*
+  - [x] *Criterio:* el dueño ve cuánto descuento otorgó cada promo y su impacto en margen. — *Ve uso, descuento, facturación, % sobre vendido y el **margen** por promo con su cobertura de costo (PRD-03, ADR-284), y lo exporta.*
 
 ### F14 — Motor comercial enterprise
 
@@ -1910,7 +1910,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
-| **F9** | 12/20 | 7 | 1 | 60% | 78% |
+| **F9** | 13/20 | 6 | 1 | 65% | 80% |
 | **F10** | 32/48 | 13 | 3 | 67% | 80% |
 | **F11** | 79/93 | 12 | 2 | 85% | 91% |
 | **F12** | 45/58 | 7 | 6 | 78% | 84% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 742/1351 | 322 | 287 | 55% | 67% |
+| **Total** | 743/1351 | 321 | 287 | 55% | 67% |
 <!-- roadmap-progress:end -->
 
 ---

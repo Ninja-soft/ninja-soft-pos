@@ -108,7 +108,7 @@ test.describe("Gift cards en el POS (PRD-09)", () => {
     await productTab(page, "Más");
     await form.getByRole("switch", { name: "Gift card" }).click();
     await expect(form.getByRole("switch", { name: "Gift card" })).toHaveAttribute("aria-checked", "true");
-    await expect(form.getByText("Gift card: ojo con la doble facturación")).toBeVisible();
+    await expect(form.getByText("Gift card: ojo con la doble facturación", { exact: true })).toBeVisible();
     await form.getByRole("button", { name: "Crear producto" }).click();
     await expect(page.getByText("Producto creado").first()).toBeVisible();
     await closeDialogs(page);
@@ -122,10 +122,10 @@ test.describe("Gift cards en el POS (PRD-09)", () => {
     await page.getByRole("button", { name: "Gift card", exact: true }).click();
     const modal = dialog(page, "Gift card");
     await expect(modal).toBeVisible();
-    await expect(modal.getByText("Doble facturación")).toBeVisible();
+    await expect(modal.getByText("Doble facturación", { exact: true })).toBeVisible();
     // Puede haber otras gift cards del tenant: se elige la de la corrida.
     const choice = modal.getByRole("radio", { name: new RegExp(escapeRe(GIFT)) });
-    if (await appears(choice, 1_500)) await choice.click();
+    if (await appears(choice, 1_500)) await choice.first().click();
     await modal.getByLabel("Para (opcional)").fill("Juli");
     await modal.getByLabel("Mensaje (opcional)").fill("Feliz cumple");
     await modal.getByRole("button", { name: /^Agregar/ }).click();

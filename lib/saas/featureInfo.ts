@@ -450,6 +450,12 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     minPlan: "Pro",
     requires: ["stock"],
   },
+  senas_venta: {
+    desc: "Señas de venta: al reservar productos para un cliente cobrá una seña (efectivo, transferencia, tarjeta o QR, entra a tu caja) y la reserva se extiende. El stock queda apartado sin descontarse hasta que cobrás el saldo. Si el cliente no vuelve, el dueño o el encargado devuelven la seña o la dan por perdida, siempre con motivo.",
+    impact: "Desactivada, las reservas de stock no llevan seña: no se cobra nada al apartar (el servidor lo rechaza).",
+    minPlan: "Pro",
+    requires: ["reservas_stock"],
+  },
   alertas_margen: {
     desc: "Alertas de margen: productos que se venden bajo costo, bajo el precio mínimo o con margen menor al mínimo del negocio, con el precio sugerido para volver al mínimo y aviso en la campana cuando un costo nuevo deja un producto debajo.",
     impact: "Desactivado, no hay lista de márgenes bajos ni aviso cuando sube un costo (el servidor lo rechaza).",

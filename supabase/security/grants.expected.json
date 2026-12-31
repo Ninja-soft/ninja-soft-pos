@@ -2475,6 +2475,20 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reservation_deposit_json(p_dep reservation_deposits, p_expires timestamp with time zone, p_replayed boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reservation_deposit_status(p_amount numeric, p_applied numeric, p_refunded numeric, p_forfeited numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_resolve_unit_price(p_tenant uuid, p_product uuid, p_variant uuid, p_qty numeric, p_customer uuid, p_store uuid, p_list_id uuid, p_at timestamp with time zone, p_term text, p_pos_list uuid)"
     },
@@ -11751,6 +11765,27 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "reservation_deposit_create(p_reservation_id uuid, p_amount numeric, p_method text, p_client_request_id uuid, p_reference text, p_cash_shift_id uuid, p_expires_at timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reservation_deposit_forfeit(p_deposit_id uuid, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reservation_deposit_refund(p_deposit_id uuid, p_reason text, p_cash_shift_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "resolve_sale_shift(p_cash_shift_id uuid, p_strict boolean, OUT o_shift_id uuid, OUT o_store_id uuid)"
     },
     {
@@ -12893,6 +12928,13 @@
       "config": "search_path=public, extensions, pg_temp",
       "secdef": true,
       "sig": "stock_reservation_create(p_store_id uuid, p_items jsonb, p_customer_name text, p_customer_id uuid, p_customer_phone text, p_customer_doc text, p_channel text, p_expires_at timestamp with time zone, p_notes text, p_origin_store_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "stock_reservation_create_with_deposit(p_store_id uuid, p_items jsonb, p_customer_name text, p_amount numeric, p_method text, p_client_request_id uuid, p_customer_id uuid, p_customer_phone text, p_customer_doc text, p_expires_at timestamp with time zone, p_notes text, p_reference text, p_cash_shift_id uuid)"
     },
     {
       "anon": false,
@@ -18417,6 +18459,15 @@
       "columns": {},
       "kind": "r",
       "name": "remitos",
+      "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "reservation_deposits",
       "policies": 2,
       "rls": true
     },

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { arcaApi, type DocFilter } from "./api";
+import { arcaApi, type DocFilter, type MonitorScope } from "./api";
+import { BATCH_RETRY_MAX, retryBatch } from "@/lib/arca/monitor";
 import type { ArcaEnv } from "@/lib/arca/labels";
 import {
   CAE_REPRINT_EVENT,
@@ -35,10 +36,10 @@ export function useArcaStatus(enabled = true) {
   });
 }
 
-export function useFiscalDocuments(filter: DocFilter, enabled = true) {
+export function useFiscalDocuments(filter: DocFilter, enabled = true, scope?: MonitorScope) {
   return useQuery({
-    queryKey: [...KEY, "docs", filter],
-    queryFn: () => arcaApi.documents(filter),
+    queryKey: [...KEY, "docs", filter, scope?.storeId ?? null, scope?.ptoVta ?? null],
+    queryFn: () => arcaApi.documents(filter, 50, scope),
     enabled,
     refetchInterval: 30_000,
   });
@@ -148,6 +149,32 @@ export function useProvisionalMarks(): Record<string, ProvisionalPrintMark> {
   return marks;
 }
 
+/** FIS-010: comprobantes sin reintentos para el reproceso en lote. */
+export function useDeadLetterDocuments(scope: MonitorScope, enabled = true) {
+  return useQuery({
+    queryKey: [...KEY, "dead-letter", scope.storeId, scope.ptoVta],
+    queryFn: () => arcaApi.deadLetter(scope, BATCH_RETRY_MAX),
+    enabled,
+    refetchInterval: 60_000,
+  });
+}
+
+/** FIS-009/010: numeración por serie. */
+export function useSeriesChecks(enabled = true) {
+  return useQuery({ queryKey: [...KEY, "series"], queryFn: arcaApi.seriesChecks, enabled, staleTime: 30_000 });
+}
+
+/** FIS-010: métricas de 24 h (arca_monitor_stats). */
+export function useMonitorStats(scope: MonitorScope, enabled = true) {
+  return useQuery({
+    queryKey: [...KEY, "stats", scope.storeId, scope.ptoVta],
+    queryFn: () => arcaApi.monitorStats(scope),
+    enabled,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+}
+
 export function useFiscalEvents(enabled = true) {
   return useQuery({ queryKey: [...KEY, "events"], queryFn: () => arcaApi.events(), enabled, refetchInterval: 60_000 });
 }
@@ -204,6 +231,23 @@ export function useArcaMutations() {
       onSuccess: done,
     }),
     caeaTareas: useMutation({ mutationFn: arcaApi.caeaTareas, onSuccess: done }),
+    chequearSerie: useMutation({
+      mutationFn: (v: { env: ArcaEnv; ptoVta: number; cbteTipo: number }) => arcaApi.chequearSerie(v.env, v.ptoVta, v.cbteTipo),
+      onSuccess: done,
+    }),
+    /**
+     * FIS-010: reproceso en lote de dead-letter (hasta 50). Cada uno pasa por
+     * arca_document_retry (valida rol, feature y estado, y audita); después se
+     * procesa la cola una vez (si falla, queda para el cron).
+     */
+    retryBatch: useMutation({
+      mutationFn: async (ids: string[]) => {
+        const r = await retryBatch(ids, arcaApi.retryDocument);
+        if (r.queued > 0) await arcaApi.emitir().catch(() => undefined);
+        return r;
+      },
+      onSuccess: done,
+    }),
   };
 }
 

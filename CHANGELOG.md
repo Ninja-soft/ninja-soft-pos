@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.14] - 2026-12-31
+
 ### Added
 
 - **Perf · EXPLAIN de las RPC calientes con volumen (OPS-44).** `scripts/explain-hot.mjs` aplica `supabase/seed-load.sql` + `supabase/seed-perf.sql` (200k `catalog_items`, 400k `catalog_offers`, 20k `products`, 100k `sales`, 300k `payments`, 100k `cash_movements`; sólo base local, mismo guardarraíl que `seed-demo.mjs`) y corre `explain (analyze, buffers)` como `authenticated` con claims de cajero o dueño sobre `catalog_search('' | 'co' | 'coca')`, `product_search`, el listado de pagos con `payments_branch_scope`, las ventas del día y el Z. Job `explain-hot` en `perf.yml` (artefacto con los planes). `seed-demo.mjs` expone `runSql`. Informe con la auditoría de catálogo de prod en sólo lectura y tarjetas de seguimiento en `docs/perf/explain-rpc-calientes-2026-12-30.md`, planes en `docs/perf/explain-2026-12-30/`. Sin migraciones. Tests `tests/unit/explainHot.test.ts`.

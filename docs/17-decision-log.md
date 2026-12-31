@@ -10679,6 +10679,49 @@ Revertir el PR y redeployar `settlements`. Las líneas de Ualá Bis ya importada
 
 ---
 
+## ADR-296: Gift cards como producto que emite un vale al venderse (PRD-08 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212120000_prd08_gift_cards.sql` · **Edge:** no · **Base:** H29 / returns overhaul (vales `store_credit_vouchers`), ADR-151 (precio libre), SEC-43 (idempotencia de `create_sale`), OPS-27b (guard de rol)
+
+### Contexto
+
+No había gift cards. Ya existían los vales con código (`store_credit_vouchers`, canje en el POS con `redeem_store_credit_voucher` que acredita saldo a favor en el ledger `store_credit_movements`) y el saldo a favor como medio de pago validado en `create_sale` (`store_credit`). La tarjeta pide no recrear `create_sale` (PRD-06, fidelización, se construye en paralelo y también engancha triggers en `sales` y `sale_return_items`, con otros nombres).
+
+Al revisar el canje apareció un bug: `redeem_store_credit_voucher` es SECURITY INVOKER y `store_credit_vouchers` no tiene policy de UPDATE, así que el `update ... set status = 'redeemed'` no tocaba ninguna fila y el mismo vale se podía canjear otra vez, acreditando saldo de nuevo (en producción hoy no hay vales: 0 filas).
+
+### Decisión
+
+1. **Una gift card es un producto** `products.is_gift_card` (precio fijo o libre de ADR-151). El trigger `products_gift_card` exige la feature al marcarlo, rechaza kit o variantes (`gift_card_invalid_product`) y fuerza `track_stock = false`.
+2. **Emisión al vender** con un trigger AFTER INSERT en `sale_items` (`sale_items_gift_card_issue`, SECURITY DEFINER), sin tocar `create_sale`: un `store_credit_vouchers` por unidad con `origin = 'gift_card'`, sin cliente, `sale_id`, `sale_item_id`, `unit_index`, monto = `unit_price` (valor nominal; un descuento manual sobre la línea no baja el valor de la tarjeta) y vencimiento `pos_settings.gift_card_validity_days` (365 por defecto, null = sin vencimiento; PRD-09 lo hace editable). Cantidad entera de 1 a 100 (`gift_card_invalid_quantity`) y precio > 0 (`gift_card_invalid_amount`). Corre en la transacción de la venta: si falla, no hay venta.
+3. **Idempotencia:** índice único `(sale_item_id, unit_index)` + `on conflict do nothing`; el reintento de `create_sale` con la misma clave (SEC-43) devuelve la venta grabada y no inserta líneas, así que no emite otra.
+4. **Código:** `gen_gift_card_code()` con `gen_random_bytes(16)`: `GC-XXXX-XXXX-XXXX-XXXX`, 16 símbolos de un alfabeto de 32 sin ambigüedad (sin I, O, 0, 1), 80 bits sin sesgo. El vale de devolución sigue con `gen_voucher_code()`.
+5. **El código nunca va en claro a `audit_logs`:** se guardan `code_hash` (sha256 hex) y `code_last4`, y eso es lo que audita la emisión (`gift_card_issued`), el canje (`gift_card_redeemed`) y la anulación (`gift_card_voided`). El motivo del ledger del canje dice `Canje gift card ···XXXX`. La fila del vale sí guarda el código (hay que buscarlo al canjear y reimprimirlo), protegida por la RLS del negocio y la capacidad `customers.view`.
+6. **Canje = flujo de vales existente:** `redeem_store_credit_voucher(código, cliente)` pasa el monto entero a saldo a favor del cliente que la usa (ledger `store_credit_movements`) y la venta siguiente lo consume con `store_credit` (parcial incluido). Se recrea como **SECURITY DEFINER** (copia de OPS-27b + bloques `PRD-08`): mismo guard de viewer antes de buscar, miembro activo y no repartidor, el cliente tiene que ser del negocio (`customer_not_found`), el UPDATE se verifica (`status = 'active'`; 0 filas → `voucher_already_redeemed`) y para gift cards no audita el código. Arregla también el doble canje de los vales de devolución. Firma y grants iguales. **El canje no se gatea:** una gift card vendida se honra aunque el negocio baje de plan.
+7. **Anulación** (`sales_gift_card_void`, AFTER UPDATE OF status a `voided`, cubre `void_sale` y cualquier otro camino): bloquea las gift cards de la venta; si alguna está `redeemed`, rechaza con `gift_card_used` (la venta sigue `completed`); si no, pasa las activas a `void` (`voided_at`, `void_reason = 'sale_voided'`), auditadas una por una. **Devolución** (`sale_return_items_gift_card`, AFTER INSERT): anula una gift card activa por unidad devuelta (las de número más alto primero, `void_reason = 'sale_returned'`); si no quedan suficientes sin usar, `gift_card_used`.
+8. **Escritura sólo por los triggers:** `store_credit_vouchers_gift_guard` (INVOKER) rechaza con `forbidden` cualquier alta o cambio de una gift card desde el Data API (`authenticated` / `anon`). Columna `origin` (CHECK `return`, `gift_card`, `manual`; default `return` para lo existente).
+9. **Feature `gift_cards`** OPTIONAL (`is_basic=false`, grupo ventas), marcada en los mismos planes globales que `promociones` (hoy Pro, Business y Enterprise; Start no), como pide la tarjeta ("desde Pro"). **Lucas: revisar los planes.** Gating real en `products_gift_card` y en la emisión (`feature_not_in_plan: gift_cards`). Copy en `lib/saas/featureInfo.ts`; la comparación de planes la toma de la matriz.
+
+### Fiscal (pregunta abierta, a confirmar por Lucas/contador · PRD-10)
+
+La decisión por defecto de la tarjeta es "el renglón de la gift card se emite como ticket no fiscal (anticipo) y se factura al canjear". **Este PR no cambia el comportamiento fiscal:** la línea de la gift card sigue el flujo de cualquier producto (alícuota del producto, intención fiscal y letra de la venta, cola de ARCA). Riesgo mientras tanto: si la venta de la gift card se factura y la compra con el saldo también, el mismo importe se factura dos veces. Mitigaciones posibles sin código: vender la gift card en una venta no fiscal (`sales.non_fiscal`) o con la alícuota "no gravado". Excluir el renglón de la factura (o facturarlo al vender y no al canjear) queda para cuando el contador decida (PRD-10); PRD-09 debería avisarlo en el POS.
+
+### Riesgos
+
+- PRD-06 (puntos) acumula en el AFTER INSERT de `sales`: sin una regla, la venta de una gift card y la compra con su saldo suman puntos dos veces. A coordinar con PRD-06/07.
+- Una venta offline con una gift card se emite al sincronizar; si al sincronizar el negocio ya no tiene la feature, la venta falla con `feature_not_in_plan: gift_cards`.
+- El monto de la gift card es el precio unitario: un descuento manual o una promo sobre la línea no lo bajan (el negocio regala la diferencia).
+- Deuda previa, fuera de alcance: `store_credit_vouchers` y `store_credit_movements` aceptan INSERT directo del negocio por el Data API (vales `return` y movimientos de saldo); y `return_sale_v2` acredita el saldo al emitir un vale con cliente, así que canjear ese vale lo vuelve a acreditar. Ninguna de las dos aplica a las gift cards (el guard y el canje sin cliente previo las cubren).
+
+### Rollback
+
+Borrar los triggers `products_gift_card`, `store_credit_vouchers_gift_guard`, `sale_items_gift_card_issue`, `sales_gift_card_void`, `sale_return_items_gift_card` y sus funciones y `gen_gift_card_code`. `redeem_store_credit_voucher` no conviene volverla a INVOKER (reabre el doble canje). Las columnas pueden quedar (sin efecto con `is_gift_card = false`).
+
+### Verificación
+
+`tests/unit/prd08GiftCardsMigration.test.ts` (código con `gen_random_bytes`, ninguna auditoría con el código, índice e `on conflict` de idempotencia, gating, `gift_card_used`, redeem DEFINER con guard, sin grants a triggers, no recrea `create_sale`) y `tests/integration/rls-gift-cards.test.ts` (sin la feature no se marca ni se vende; vender $5.000 emite un código GC- canjeable por $5.000 sin cliente y la venta siguiente lo usa con `store_credit`; doble canje rechazado y un solo movimiento; reintento SEC-43 sin segunda emisión; 2 unidades → 2 códigos; anular → `void`; anular con una usada → `gift_card_used`; devolución por unidad; otro negocio no la ve ni la canjea; el cajero no crea ni modifica gift cards por el Data API ni canjea a un cliente ajeno). `tests/unit/ops27bMigration.test.ts` registra que PRD-08 reemplaza su copia de `redeem_store_credit_voucher`. `supabase/security/grants.expected.json` suma las funciones nuevas y marca el canje como DEFINER.
+
+---
+
 ## ADR-297: Cobro de la deuda de cuenta corriente por link de pago de Mercado Pago, imputado por el servidor al aprobarse (PAY-23)
 
 - **Fecha:** 2026-12-31

@@ -172,6 +172,11 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     minPlan: "Pro",
     requires: ["promociones"],
   },
+  gift_cards: {
+    desc: "Gift cards: vendé tarjetas de regalo como un producto (monto fijo o libre). Cada unidad vendida emite un código único, sin cliente, que se canjea como un vale y queda como saldo a favor de quien la usa. Anular o devolver la venta anula las gift cards que no se usaron.",
+    impact: "Desactivado, no se pueden marcar productos como gift card ni venderlas. Las gift cards ya vendidas se siguen canjeando.",
+    minPlan: "Pro",
+  },
   aprobaciones_comerciales: {
     desc: "Aprobación de cambios comerciales: lo que un encargado cambia en promociones de alto impacto (por porcentaje o por monto) y en recargos o planes de cuotas queda pendiente hasta que el dueño lo aprueba, con vencimiento, aviso y todo el circuito auditado.",
     impact: "Desactivado, los cambios de los encargados se aplican directo, sin aprobación del dueño.",

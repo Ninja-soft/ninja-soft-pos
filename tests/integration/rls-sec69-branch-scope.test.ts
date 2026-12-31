@@ -138,6 +138,7 @@ describe.skipIf(!enabled)("SEC-69 · alcance por sucursal con internal_scope()",
     ctx.saleA = sl.find((s) => Number(s.number) === 1)!.id;
     ctx.saleB = sl.find((s) => Number(s.number) === 2)!.id;
 
+    ctx.ownerId = await makeUser(`owner-${STAMP}@test.local`, { current_tenant_id: ctx.tenant }, ctx.tenant, "owner");
     const reg = await must(
       ctx.admin.from("cash_registers").insert({ tenant_id: ctx.tenant, store_id: ctx.storeB, name: "Caja N1" }).select("id").single(),
     );
@@ -149,13 +150,13 @@ describe.skipIf(!enabled)("SEC-69 · alcance por sucursal con internal_scope()",
           store_id: ctx.storeB,
           cash_register_id: (reg as unknown as { id: string }).id,
           opening_amount: 0,
+          opened_by: ctx.ownerId,
         })
         .select("id")
         .single(),
     );
     ctx.shiftB = (shift as unknown as { id: string }).id;
 
-    ctx.ownerId = await makeUser(`owner-${STAMP}@test.local`, { current_tenant_id: ctx.tenant }, ctx.tenant, "owner");
     ctx.cashierEmail = `caj-${STAMP}@test.local`;
     ctx.cashierId = await makeUser(ctx.cashierEmail, { current_tenant_id: ctx.tenant }, ctx.tenant, "cashier");
     const assign = await rpc(ctx.admin, "staff_assign_on_invite", {

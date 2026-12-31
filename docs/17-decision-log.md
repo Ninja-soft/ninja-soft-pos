@@ -9937,3 +9937,29 @@ Las policies RESTRICTIVE de lectura por sucursal `sales_branch_scope`, `cash_shi
 ### Rollback
 
 Re-aplicar las cuatro policies de `20261013110000_personal_por_sucursal.sql` (sección C) y `rls_internal_scope_leaks()` de `20261220100000_aislamiento_cuentas.sql`; después correr `perf_initplan_wrap` como en `20261108500000` si se quiere el initplan.
+
+---
+
+## ADR-275: Los rangos de fecha bajo RLS se miden antes de reescribirse; `top_products` resuelve el negocio una vez (OPS-64)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada · **Migración:** `20270209130000_ops64_rangos_fecha.sql` · **Edge:** no · **Base:** ADR-083 (H118), OPS-44 (H3)
+
+### Contexto
+
+OPS-44 (H3, [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md)) vio que un listado de pagos con `created_at >= current_date - 30` bajo las policies de sucursal hacía estimar 1 fila al planner y elegir nested loops: 58 s con el cajero y 346 s con el dueño en `seed-perf`. Quedó la tarjeta de auditar las funciones SECURITY INVOKER que filtren ventas, pagos o caja con rangos de fecha así.
+
+### Decisión
+
+1. **Auditoría sobre la última definición de cada función** de `supabase/migrations`. La única INVOKER que filtra `sales`, `payments`, `cash_movements`, `cash_shifts` o `sale_items` con una expresión de fecha es `top_products` (venta rápida, `s.created_at > now() - interval '60 days'`). `close_cash_shift` y los triggers INVOKER usan `now()` sólo para escribir o por id. Las SECURITY DEFINER corren como `postgres` (BYPASSRLS) y quedan fuera.
+2. **Medir antes de reescribir.** Con `seed-perf` (+200k `sale_items`) la RPC tardaba 702 ms (cajero) y 773 ms (dueño). Con el límite como literal `timestamptz` la consulta tardaba lo mismo: `now() - interval` es `timestamptz` contra `timestamptz` y el planner lo estima bien. No se pasa a parámetros ni a plpgsql: no cambia el plan.
+3. **El costo real era `current_tenant_id()` por fila.** El cuerpo de la función lo llamaba sin subselect y se evaluaba en cada fila de `products` (20k llamadas con el `exists` de membresía). Pasa a `(select current_tenant_id())`, el mismo patrón que ya usan las policies (H118): un InitPlan por consulta. Mismo valor (la función es STABLE), misma firma, lenguaje, seguridad, rango y permisos. Resultado: 140 ms (cajero) y 223 ms (dueño).
+4. **Guard.** `tests/unit/ops64RangosFecha.test.ts` repite la auditoría y falla si aparece otra función INVOKER con un rango de fecha sobre esas tablas. La regla: medirla con un caso de `scripts/explain-hot.mjs` como cajero y como dueño, y si se reescribe, calcular el límite antes (variable plpgsql o parámetro `timestamptz`), sin cambiar la semántica.
+
+### Riesgos
+
+- El guard es estático (regex sobre el SQL): no ve consultas armadas con `EXECUTE format(...)` ni rangos que lleguen como `date` por parámetro. Para eso sigue `explain-hot`.
+- Lo que queda de `top_products` es lineal con las ventas de 60 días (seq scan de `sales` y `sale_items`). Con negocios de mucho volumen conviene un resumen por día o un índice `(tenant_id, created_at)` que incluya `status`; hoy no hace falta (prod tiene pocas ventas).
+
+### Rollback
+
+Re-aplicar `top_products` de `20260531090000_top_products.sql` con `create or replace`.

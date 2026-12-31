@@ -115,7 +115,7 @@ Ningún hallazgo pide un índice nuevo que sea seguro y chico. Los índices de l
 
    **Hecho en OPS-62 (ADR-274, PR #781):** opción (a), prefijo con btree `text_pattern_ops`. Ver §5.
 2. **PERF · `payments_branch_scope` sin recorrer todas las ventas (P2, H2).** Denormalizar `payments.store_id`: se llena por trigger desde la venta, se backfillea y queda con un índice `(tenant_id, store_id, created_at)`. La policy pasa a `store_id = any((select user_allowed_store_ids()))`, como `sales_branch_scope`. Va con migración, backfill y test RLS por sucursal. Hacerlo antes de que un negocio pase de ~500k ventas.
-3. **PERF · auditar RPC SECURITY INVOKER con rangos de fecha bajo RLS (P2, H3).** Buscar en las funciones vigentes las que filtran `payments` o `sales` con `current_date`, `now() - interval` o casts de `date` sin parametrizar, y pasarlas a parámetros `timestamptz` o calcular el rango antes en una variable. Sumar un caso a `explain-hot.mjs` por cada una que aparezca.
+3. **PERF · auditar RPC SECURITY INVOKER con rangos de fecha bajo RLS (P2, H3).** Buscar en las funciones vigentes las que filtran `payments` o `sales` con `current_date`, `now() - interval` o casts de `date` sin parametrizar, y pasarlas a parámetros `timestamptz` o calcular el rango antes en una variable. Sumar un caso a `explain-hot.mjs` por cada una que aparezca. **Hecho en OPS-64 (§6).**
 4. **PERF · `product_search` con catálogos grandes (P3, H4).** Probar que el GIN trigram de `product_search_text` gane cuando el término tiene 3 o más caracteres: subir el `COST` de `product_search_text`/`f_unaccent` o hacer un CTE `materialized` con los ids del GIN y `limit` encima. Medir con 100k artículos.
 5. **CHORE · `catalog_products` (P3).** La tabla está congelada desde ADR-109, ocupa 197 MB y tuvo 0 lecturas desde el reset. Con el OK de Lucas, borrarla o archivarla en una migración. Va aparte porque la migración del catálogo maestro la referencia.
 6. **CHORE · 17 índices redundantes (P3).** Dropearlos en una migración y verificar antes que ninguno respalde un `on conflict` ni una FK. Ganancia chica: son menos de 300 kB en total. Prioridad baja.
@@ -152,3 +152,31 @@ En la primera corrida del PR (sólo el prefijo, sin cortar la página antes del 
 **Lo que queda.** El único seq scan del plan corto es el de `catalog_offers` (400k en CI): con ~10k ítems candidatos el planner prefiere un hash join a 10k lecturas por `catalog_offers_item_idx`. En prod `co` tiene ~60k ítems por prefijo (contra ~403k por substring, de ~1,01 M) y `c` ~169k (17 %), así que la búsqueda corta deja de leer el heap de 1,3 GB de `catalog_items`, pero puede seguir leyendo `catalog_offers` (500 MB) y ordenando decenas de miles de candidatos: se espera bastante menos que los 790 ms de media, no tiempos de un dígito. Cortar antes (sin ordenar todos los candidatos) requiere cambiar el orden de las búsquedas cortas (por ejemplo, por título sin poner primero los disponibles), que es otra decisión de producto. Re-medir en prod con `pg_stat_statements` después del deploy.
 
 **Build del índice en prod.** Heap 1.290 MB, ~1 M filas, `titulo` 48 B de media, `maintenance_work_mem` 64 MB, `max_parallel_maintenance_workers` 1 (lectura de estadísticas, sin datos): **~20 a 60 s** con lock SHARE sobre `catalog_items` (el sync de Tiendita espera), índice de ~60–80 MB. Para evitar el bloqueo, crear antes el índice con la línea OPS-62 de [`scripts/prod-indexes-concurrently.sql`](../../scripts/prod-indexes-concurrently.sql).
+
+## 6. Seguimiento OPS-64: rangos de fecha en funciones INVOKER bajo RLS (H3, ADR-275)
+
+**Auditoría.** Se tomó la **última definición** de cada función de `supabase/migrations` (2.155 nombres) y se buscaron las que corren la RLS como el que llama (sin `security definer`, incluidas las de trigger) y filtran `sales`, `payments`, `cash_movements`, `cash_shifts` o `sale_items` contra una expresión de fecha: `current_date`, `now()` o `current_timestamp` con aritmética, `date_trunc(...)`, `at time zone` o casts a `date`. Las vistas `security_invoker` del esquema no tocan esas tablas con fechas.
+
+| Función | Seguridad | Filtro de fecha | Resultado |
+|---|---|---|---|
+| `top_products(p_limit)` (`20260531090000`) | INVOKER, `sql` | `s.created_at > now() - interval '60 days'` | **Medida y corregida** (abajo) |
+| `close_cash_shift` (`20270208220000`) | INVOKER, `plpgsql` | ninguno: `now()` sólo en el `update … closed_at` y el insert del Z; las sumas van por `cash_shift_id` | Sin cambio |
+| `trg_cash_movements_guard`, `trg_role_write_guard` | INVOKER, trigger | ninguno sobre esas tablas (`sale_returns.created_at = now()` por id) | Sin cambio |
+
+Las SECURITY DEFINER que filtran esas tablas por fecha (92 con el patrón amplio, 38 con el estricto: reportes, IA, `create_sale`, `serial_lookup`, …) corren como `postgres`, que en Supabase tiene BYPASSRLS: no les aplica la combinación de H3 (policies de sucursal + rango sin estimar). Quedan fuera de esta tarjeta.
+
+El caso de H3 (listado de pagos con `created_at >= current_date - 30`, 58 s / 346 s) era una consulta armada a mano en la primera corrida de OPS-44; ninguna función ni el front la arma así.
+
+**Medición de `top_products`.** `seed-perf.sql` suma 200.000 `sale_items` (2 por venta, uno de 200 artículos frecuentes y otro repartido en los 20k) y `explain-hot.mjs` suma cuatro casos por rol: la RPC, la consulta interna nueva, la previa y la previa con el límite como literal `timestamptz`. PR #783, runs <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52892191495> (antes) y <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52893349131> (después). Planes en [`docs/perf/explain-2026-12-31-ops64/`](explain-2026-12-31-ops64/).
+
+| Caso | Cajero (ms) | Dueño (ms) |
+|---|---:|---:|
+| `top_products(12)` · RPC, definición previa (run 52892191495) | 701,6 | 773,2 |
+| Consulta interna previa (`now() - interval`) | 789,0 | 917,4 |
+| Consulta interna previa con literal `timestamptz` | 782,9 | 873,7 |
+| Consulta interna OPS-64 | 155,0 | 257,3 |
+| **`top_products(12)` · RPC, OPS-64** | **140,3** | **222,6** |
+
+**Lo que se encontró.** El rango de fecha **no** era el problema: `now() - interval '60 days'` es `timestamptz` contra `timestamptz`, el planner lo evalúa para estimar (57.684 filas estimadas contra 19.372 reales del cajero, el desvío es la policy de sucursal) y con un literal el plan y el tiempo son los mismos. Lo caro era `p.tenant_id = current_tenant_id()` **sin subselect** en el cuerpo de la función: quedaba como filtro del index scan de `products` y se evaluaba por fila (20.030 llamadas, cada una con el `exists` de membresía en `tenant_users`): 596 ms y 40.831 buffers de los 726 ms. Con `(select current_tenant_id())` pasa a InitPlan (una vez por consulta) y el index scan baja a 12 ms y 770 buffers. Lo que queda es legítimo con este volumen: el seq scan de `sales` (el rango toma 60 de los 100 días) y de `sale_items`, hash join y merge join con `products`.
+
+**Guard.** `tests/unit/ops64RangosFecha.test.ts` repite la auditoría sobre las migraciones y falla si aparece otra función INVOKER que filtre esas tablas con un rango de fecha: antes de sumarla, medirla con un caso de `explain-hot.mjs` como cajero y como dueño.

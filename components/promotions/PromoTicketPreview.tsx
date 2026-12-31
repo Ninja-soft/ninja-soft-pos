@@ -1,6 +1,6 @@
 "use client";
 
-import { Gift } from "lucide-react";
+import { Gift, UserCheck } from "lucide-react";
 import type { TicketPreview } from "@/lib/promotions/describe";
 import { formatCurrency } from "@/lib/utils/format";
 
@@ -49,6 +49,13 @@ export function PromoTicketPreview({ preview, summary }: { preview: TicketPrevie
           <span>TOTAL</span>
           <span className="tabular-nums">{formatCurrency(preview.total)}</span>
         </div>
+        {/* PRD-05: con segmento, el ejemplo supone un cliente que lo cumple. */}
+        {preview.audience && (
+          <p className="mt-2 flex items-start gap-1.5 border-t border-dashed border-border pt-2 text-[11px] text-muted-foreground">
+            <UserCheck size={12} className="mt-[3px] shrink-0" aria-hidden />
+            <span>{preview.audience}. El ejemplo supone un cliente que cumple.</span>
+          </p>
+        )}
       </div>
       {!applies && (
         <p className="text-xs text-warning">Con estos datos el ejemplo no llega a la promo. Revisá el descuento o los productos.</p>

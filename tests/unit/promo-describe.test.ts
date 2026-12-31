@@ -5,6 +5,10 @@ vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({}) }));
 import {
   PROMO_KINDS,
   actionPhrase,
+  audienceBadges,
+  audienceOf,
+  audiencePatch,
+  audiencePhrase,
   conditionPhrases,
   emptyPromotion,
   kindOf,
@@ -13,6 +17,7 @@ import {
   validityText,
 } from "@/lib/promotions/describe";
 import { ticketPromoLabel, ticketPromoLines } from "@/lib/promotions/ticket";
+import { promoSaveError } from "@/lib/promotions/errors";
 import { promotionRow, sanitizeBundle } from "@/modules/promotions/api";
 import { promo } from "../fixtures/promoMatrix";
 
@@ -209,5 +214,96 @@ describe("lo que se guarda", () => {
     expect(row.scope).toBe("cart");
     expect(row.bundle_items).toEqual([{ product_id: "a", qty: 1 }]);
     expect(sanitizeBundle([])).toBeNull();
+  });
+});
+
+// PRD-05 (ADR-289): "Para quién" en el asistente, el resumen, el ticket y el guardado.
+describe("segmento de cliente: describe, vista previa y guardado", () => {
+  const names = { groups: { vip: "VIP", may: "Mayoristas" } };
+
+  it("audienceOf reconoce cada opción y la combinación", () => {
+    expect(audienceOf(promo({ id: "a" }))).toBe("all");
+    expect(audienceOf(promo({ id: "a", customer_group_ids: ["vip"] }))).toBe("groups");
+    // Lista vacía en el borrador = eligió Grupos y todavía ninguno.
+    expect(audienceOf(promo({ id: "a", customer_group_ids: [] }))).toBe("groups");
+    expect(audienceOf(promo({ id: "a", customer_segments: ["birthday"] }))).toBe("birthday");
+    expect(audienceOf(promo({ id: "a", customer_group_ids: ["vip"], customer_segments: ["new"] }))).toBe("mixed");
+    expect(audienceOf(promo({ id: "a", customer_segments: ["new", "frequent"] }))).toBe("mixed");
+  });
+
+  it("audiencePatch limpia lo que no corresponde y frecuentes trae 3 en 90", () => {
+    expect(audiencePatch("all")).toEqual({
+      customer_group_ids: null,
+      customer_segments: null,
+      frequent_min_purchases: null,
+      frequent_days: null,
+    });
+    expect(audiencePatch("groups")).toMatchObject({ customer_group_ids: [], customer_segments: null });
+    expect(audiencePatch("frequent")).toMatchObject({
+      customer_segments: ["frequent"],
+      frequent_min_purchases: 3,
+      frequent_days: 90,
+    });
+    expect(audiencePatch("new")).toMatchObject({ customer_segments: ["new"], customer_group_ids: null });
+  });
+
+  it("describe dice para quién vale, en frases y pastillas", () => {
+    const vip = promo({ id: "a", name: "VIP 10%", action_value: 10, customer_group_ids: ["vip"] });
+    expect(audiencePhrase(vip, names)).toBe("sólo para el grupo VIP");
+    expect(conditionPhrases(vip, names)).toContain("sólo para el grupo VIP");
+    // El listado lo muestra en pastillas, no en la frase.
+    expect(conditionPhrases(vip, names, { audience: false })).not.toContain("sólo para el grupo VIP");
+    expect(audienceBadges(vip, names)).toEqual(["VIP"]);
+
+    const freq = promo({ id: "b", customer_segments: ["frequent"], frequent_min_purchases: 5, frequent_days: 30 });
+    expect(audiencePhrase(freq)).toBe("sólo para clientes con 5 compras en 30 días");
+    expect(audienceBadges(freq)).toEqual(["Frecuentes 5/30 días"]);
+
+    expect(audiencePhrase(promo({ id: "c", customer_segments: ["new"] }))).toBe("sólo para clientes nuevos");
+    expect(audiencePhrase(promo({ id: "c", customer_segments: ["birthday"] }))).toBe("sólo para cumpleañeros del mes");
+    expect(audiencePhrase(promo({ id: "c" }))).toBeNull();
+    expect(
+      audiencePhrase(promo({ id: "d", customer_group_ids: ["vip", "may"], customer_segments: ["new"] }), names),
+    ).toBe("sólo para los grupos VIP y Mayoristas y clientes nuevos");
+  });
+
+  it("la vista previa del ticket aplica la promo y aclara el segmento", () => {
+    const t = ticketPreview(
+      promo({ id: "a", name: "VIP 10%", action_value: 10, customer_group_ids: ["vip"] }),
+      [{ id: "p1", name: "Remera", price: 10000 }],
+      names,
+    );
+    // Sin el segmento el ejemplo daría $0 de descuento (no hay cliente).
+    expect(t.promos).toEqual([{ label: "VIP 10%", amount: 1000 }]);
+    expect(t.total).toBe(9000);
+    expect(t.audience).toBe("Sólo para el grupo VIP");
+    expect(ticketPreview(promo({ id: "b", action_value: 10 }), []).audience).toBeNull();
+  });
+
+  it("promotionRow guarda grupos y segmentos sin repetir y limpia frecuentes", () => {
+    const base = { name: "VIP", scope: "cart" as const, action_type: "percent" as const, action_value: 10 };
+    const row = promotionRow({ ...base, customer_group_ids: ["vip", "vip", ""], frequent_min_purchases: 4 });
+    expect(row.customer_group_ids).toEqual(["vip"]);
+    expect(row.customer_segments).toBeNull();
+    // Sin "frequent", las compras y los días no se guardan.
+    expect(row.frequent_min_purchases).toBeNull();
+    expect(promotionRow({ ...base, customer_group_ids: [] }).customer_group_ids).toBeNull();
+
+    const freq = promotionRow({ ...base, customer_segments: ["frequent"], frequent_min_purchases: 5, frequent_days: 99999 });
+    expect(freq.customer_segments).toEqual(["frequent"]);
+    expect(freq.frequent_min_purchases).toBe(5);
+    expect(freq.frequent_days).toBeNull(); // fuera del CHECK: el motor usa 90.
+  });
+
+  it("los errores del servidor salen en castellano", () => {
+    expect(promoSaveError("feature_not_in_plan: promociones_segmentos", "Pro")).toEqual({
+      title: "Tu plan no incluye promociones por segmento de cliente",
+      description: 'Elegí "Todos" en "Para quién" o pasate al plan Pro.',
+    });
+    expect(promoSaveError("invalid_customer_group").title).toBe("Alguno de los grupos elegidos ya no existe");
+    expect(promoSaveError("new row violates row-level security policy").title).toBe(
+      "No tenés permiso para guardar esta promoción",
+    );
+    expect(promoSaveError("boom")).toEqual({ title: "No se pudo guardar", description: "boom" });
   });
 });

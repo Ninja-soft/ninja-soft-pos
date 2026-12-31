@@ -10365,3 +10365,31 @@ El motor de promociones (`_promo_eval_core` / `lib/promotions/engine.ts`) sólo 
 ### Rollback
 
 Recrear `_promo_applies` y `_promo_evaluate` desde `20261102100200_promociones_motor.sql` (mismas firmas; `_promo_applies` con `search_path` de SEC-16), borrar el trigger `promotions_segments_gate` y las funciones nuevas. Las columnas pueden quedar (son nullables y sin efecto).
+
+---
+
+## ADR-289: "Para quién" en el asistente de promociones y chip "Beneficio VIP" en el POS (PRD-05 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-286 (segmentos en el motor), ADR-074 (asistente), PRD-56 (`LockedFeatureHint`)
+
+### Contexto
+
+PRD-04 (ADR-286) dejó el motor, las columnas de `promotions` y el gating server-side de `promociones_segmentos`, pero el asistente no permitía elegir para quién vale una promo ni el listado o el POS lo mostraban.
+
+### Decisión
+
+1. **Bloque "Para quién"** en el paso 3 del asistente ("Cuándo vale, para quién y cómo se cobra", `components/promotions/PromoAudienceBlock.tsx`): una sola opción entre Todos, Grupos (multiselección de `customer_groups`), Nuevos, Frecuentes (compras mínimas y días, default 3 en 90), Cumpleañeros y Con cliente. Si una promo combina grupos y segmentos (cargada por API), se muestra "combinada" y no se toca mientras no se elija otra opción. En el borrador, `customer_group_ids: []` significa "eligió Grupos y todavía ninguno" y el asistente no deja guardar (`audienceProblem`); lo que se guarda nunca lleva listas vacías (`promotionRow`).
+2. **Sin la feature**, el bloque se ve deshabilitado con `LockedFeatureHint` ("Desactivado, debés hacer upgrade al plan X", el primer plan con la feature por `firstPlanWithFeature`, fallback `featureInfo.minPlan`) y el click abre el `UpgradeModal`. Si la promo ya tenía segmento (bajó de plan), se avisa que no se aplica. La UI no es la barrera: el trigger `promotions_segments_gate` y el motor siguen siendo el gating real.
+3. **Errores del servidor en castellano** (`lib/promotions/errors.ts`): `feature_not_in_plan: promociones_segmentos`, `invalid_customer_group`, RLS y los CHECK de frecuentes.
+4. **Describe y vista previa:** `conditionPhrases` suma "sólo para …" (el listado lo pasa a pastillas con `audienceBadges`); `ticketPreview` evalúa el ejemplo sin el segmento (supone un cliente que cumple) y devuelve `audience` para la aclaración bajo el total.
+5. **POS:** el recálculo al elegir cliente ya lo hace `usePosPricing` con `promotion_customer_facts` (ADR-286). `promoByLine` marca `vip` cuando la promo aplicada tiene segmento y el carrito y el cobro muestran el chip "Beneficio VIP" (`components/pos/PromoVipChip.tsx`) en esa línea. El texto es el mismo para cualquier segmento (grupo, nuevo, frecuente o cumpleañero).
+6. **Tests:** `tests/components/PromoAudienceBlock.test.tsx`, casos nuevos en `tests/unit/promo-describe.test.ts` y spec `tests/e2e/promos-segmentos.spec.ts` (grupo VIP, promo del 10% con el asistente, se aplica con el cliente VIP y no con otro). El spec sólo corre contra un stack local (siembra grupo y clientes por PostgREST con la sesión del owner QA).
+
+### Riesgos
+
+- "Beneficio VIP" se muestra también para promos de nuevos o cumpleañeros. Si confunde, el texto puede depender del segmento.
+- El spec e2e depende de los textos del asistente y del POS (no hay `data-testid`).
+
+### Rollback
+
+Revertir el PR: no hay migración. Las promos con segmento guardadas siguen funcionando con el motor de ADR-286.

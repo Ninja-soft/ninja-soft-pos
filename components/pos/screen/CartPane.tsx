@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils/cn";
 import { HINT_READ_ONLY } from "@/lib/permissions/roles";
 import { BrandIcon } from "../ui/BrandIcon";
 import { POS_CTA, POS_QUIET, money } from "../ui/posStyles";
+import { PromoVipChip } from "@/components/pos/PromoVipChip";
 
 // Carrito del POS en dos piezas: CartLines (las líneas, con scroll propio) y
 // CartSummary (cliente, descuento/cupón, total y cobro). Cada preset las ubica
@@ -61,7 +62,7 @@ export interface CartLinesProps {
   onEditPrice?: (lineId: string) => void;
   emptyHint?: string;
   /** Promos que tocan cada línea (F9, ADR-074): etiqueta y monto. */
-  promoByLine?: Record<string, { label: string; amount: number }[]>;
+  promoByLine?: Record<string, { label: string; amount: number; vip?: boolean }[]>;
   /** ADR-116: renglones de servicio (admiten aclaraciones para la factura). */
   isServiceLine?: (l: CartLine) => boolean;
   onEditService?: (lineId: string) => void;
@@ -179,6 +180,7 @@ export function CartLines({
                   >
                     <Tag size={12} className="shrink-0" aria-hidden />
                     <span className="truncate">{pr.label}</span>
+                    {pr.vip && <PromoVipChip />}
                     <span className="shrink-0">−{money(pr.amount)}</span>
                   </span>
                 ))}

@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { BadgePercent, BarChart3, LineChart, Lock, Pencil, Plus, Trash2 } from "lucide-react";
+import { BadgePercent, BarChart3, LineChart, Lock, Pencil, Plus, Trash2, UserCheck } from "lucide-react";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Switch } from "@/components/ui/Switch";
 import { useToast } from "@/components/ui/Toast";
@@ -16,12 +17,14 @@ import { cn } from "@/lib/utils/cn";
 import { useFeature } from "@/modules/saas/gating";
 import { useBrands, useCategories } from "@/modules/products/hooks";
 import { useBranches } from "@/modules/branches/hooks";
+import { useCustomerGroups } from "@/modules/customers/hooks";
 import { usePromotions, usePromotionMutations } from "@/modules/promotions/hooks";
 import { commercialApi, useChangeRequests } from "@/modules/commercial/api";
 import type { Promotion } from "@/modules/promotions/api";
 import { arPromoClock } from "@/lib/promotions/engine";
 import {
   actionPhrase,
+  audienceBadges,
   conditionPhrases,
   promoStatus,
   validityText,
@@ -81,14 +84,18 @@ function PromotionsList() {
   const { data: categories } = useCategories();
   const { data: brands } = useBrands();
   const { data: branches } = useBranches();
+  const { data: groups } = useCustomerGroups();
   const names: PromoNames = useMemo(
     () => ({
       categories: Object.fromEntries((categories ?? []).map((c) => [c.id, c.name])),
       brands: Object.fromEntries((brands ?? []).map((b) => [b.id, b.name])),
       stores: Object.fromEntries((branches ?? []).map((s) => [s.id, s.name])),
+      groups: Object.fromEntries((groups ?? []).map((g) => [g.id, g.name])),
     }),
-    [categories, brands, branches],
+    [categories, brands, branches, groups],
   );
+  // PRD-05: sin la feature, el motor descarta las promos con segmento (ADR-286).
+  const segmentsLocked = useFeature("promociones_segmentos") === false;
   const clock = arPromoClock();
   // ADR-092: cambios de un encargado que esperan la aprobación del dueño.
   const approvalsOn = useFeature("aprobaciones_comerciales") === true;
@@ -150,7 +157,8 @@ function PromotionsList() {
         <ul className="space-y-2">
           {list.map((p) => {
             const st = promoStatus(p, clock);
-            const conds = conditionPhrases(p, names);
+            const conds = conditionPhrases(p, names, { audience: false });
+            const audience = audienceBadges(p, names);
             return (
               <li key={p.id} className="rounded-md border border-border bg-card px-3 py-2.5">
                 <div className="flex items-start gap-3">
@@ -170,6 +178,19 @@ function PromotionsList() {
                       )}
                     </div>
                     <p className="mt-0.5 text-xs text-foreground/80">{actionPhrase(p, names)}</p>
+                    {audience.length > 0 && (
+                      <div role="group" className="mt-1 flex flex-wrap items-center gap-1" aria-label="Para quién">
+                        <UserCheck size={13} className="text-muted-foreground" aria-hidden />
+                        {audience.map((b) => (
+                          <Badge key={b} tone="info" className="px-2 py-0 text-[11px]">
+                            {b}
+                          </Badge>
+                        ))}
+                        {segmentsLocked && (
+                          <span className="text-[11px] text-warning">No se aplica con tu plan</span>
+                        )}
+                      </div>
+                    )}
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {validityText(p)}
                       {conds.length > 0 ? ` · ${conds.join(" · ")}` : ""}

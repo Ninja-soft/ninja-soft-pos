@@ -69,6 +69,13 @@ function toPromoLines(ls: CartLine[], meta: Map<string, ProductMeta>): PromoCart
   });
 }
 
+/** Promo que toca una línea del carrito (`vip`: por segmento de cliente, PRD-05). */
+export interface PromoLineInfo {
+  label: string;
+  amount: number;
+  vip?: boolean;
+}
+
 /** Promo final para el cobro: total y cada promo aplicada. */
 export interface PricingPromo {
   discount: number;
@@ -297,19 +304,21 @@ export function usePosPricing({
     [lines],
   );
 
-  // Qué promo toca cada línea del carrito y cuánto.
+  // Qué promo toca cada línea del carrito y cuánto. `vip`: la promo es por
+  // segmento de cliente (PRD-05) y el carrito muestra el chip "Beneficio VIP".
   const promoByLine = useMemo(() => {
-    const out: Record<string, { label: string; amount: number }[]> = {};
+    const out: Record<string, PromoLineInfo[]> = {};
     if (!promoActive || !promoEval) return out;
+    const segmented = new Set(promos.filter(hasCustomerSegments).map((p) => p.id));
     promoEval.applied.forEach((a: AppliedPromo) =>
       a.lines.forEach((amt, i) => {
         const l = lines[i];
         if (!l || amt <= 0) return;
-        (out[l.lineId] ??= []).push({ label: a.label, amount: amt });
+        (out[l.lineId] ??= []).push({ label: a.label, amount: amt, vip: segmented.has(a.promotionId) });
       }),
     );
     return out;
-  }, [promoActive, promoEval, lines]);
+  }, [promoActive, promoEval, lines, promos]);
 
   // Bancos que piden las promos activas (el cobro con tarjeta los ofrece).
   const promoBanks = useMemo(() => [...new Set(promos.flatMap((p) => p.banks ?? []))], [promos]);

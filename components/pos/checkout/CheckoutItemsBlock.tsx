@@ -10,13 +10,14 @@ import { formatQty } from "@/lib/utils/format";
 import { cn } from "@/lib/utils/cn";
 import { money } from "../ui/posStyles";
 import { CheckoutFold } from "./CheckoutFold";
+import { PromoVipChip } from "@/components/pos/PromoVipChip";
 
 export interface CheckoutItemsActions {
   lines: CartLine[];
   /** Foto del producto de la línea (null = ícono). */
   imageFor?: (l: CartLine) => string | null;
   /** Promos que tocan cada línea (F9, ADR-074). */
-  promoByLine?: Record<string, { label: string; amount: number }[]>;
+  promoByLine?: Record<string, { label: string; amount: number; vip?: boolean }[]>;
   onQty: (lineId: string, qty: number) => void;
   onRemove: (lineId: string) => void;
   /** Cambio de precio con motivo (ADR-056). Sin handler, el precio no se toca. */
@@ -136,7 +137,7 @@ function ItemRow({
 }: {
   line: CartLine;
   image: string | null;
-  promos: { label: string; amount: number }[];
+  promos: { label: string; amount: number; vip?: boolean }[];
   /** Es la única línea: no se quita desde acá (para cancelar, Limpiar). */
   single: boolean;
   service: boolean;
@@ -180,6 +181,7 @@ function ItemRow({
             <p key={pr.label} className="mt-0.5 flex min-w-0 items-center gap-1 text-xs font-medium tabular-nums text-success">
               <Tag size={12} className="shrink-0" aria-hidden />
               <span className="truncate">{pr.label}</span>
+              {pr.vip && <PromoVipChip />}
               <span className="shrink-0">−{money(pr.amount)}</span>
             </p>
           ))}

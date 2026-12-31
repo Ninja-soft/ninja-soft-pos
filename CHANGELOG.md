@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.17] - 2026-12-31
+
 ### Added
 - **Ventas · trazabilidad por transacción en el detalle de la venta (PAY-16 · ADR-292).** En la pestaña Cobros del detalle, el dueño y el encargado ven el estado central de cada cobro (pastilla de PAY-15: iniciada, autorizada, rechazada, reversada, anulada, conciliada o en disputa) y su línea de tiempo: cobro iniciado, envío al procesador y cancelaciones (auditoría del intent), avisos del procesador (`webhook_events`: procesado, con error o sin cambios, con el status HTTP), aprobación o rechazo, venta, reintegros, disputas y conciliación. Los intentos fallidos o vencidos de la venta aparecen aparte como "Intentos de cobro sin pago". Sólo lectura con la RLS de quien consulta: al cajero la vista no le devuelve filas y ve lo de siempre. Lista blanca de campos: nunca payload, datos de auditoría, voucher ni secretos, y el texto de error del webhook se corta y enmascara cualquier tira de 6 o más dígitos. Sin migración.
 

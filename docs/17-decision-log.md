@@ -10113,3 +10113,33 @@ Fuera de pg_cron: `20270106100000_billing_robusto` define `platform_request_mp_a
 ### Verificación
 
 `tests/unit/ciDbEgress.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`. En el PR: los jobs `rls`, `e2e-full`, `restore-drill`, `carga-3-sucursales` y `explain-hot` en verde con el paso `--assert-egress-blocked` (canario sin respuesta, 0 respuestas HTTP durante el arranque), y en los logs de prod (lectura) ninguna llamada `pg_net/0.20.4` a `pending_charges_sync` en los minutos de esas corridas.
+
+## ADR-280: `platform_request_mp_amount_sync()` arma la URL de la Edge con `platform_secrets.internal_cron ->> 'url'` (SEC-70b)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209180000_sec70b_mp_amount_url.sql` · **Edge:** no · **Base:** ADR-208 (OPS-58), ADR-242 (OPS-61), ADR-279 (SEC-70)
+
+### Contexto
+
+`20270106100000_billing_robusto` definió `platform_request_mp_amount_sync()` con la URL de las Edge de **producción** escrita en el cuerpo (`net.http_post(url := 'https://<ref-prod>.supabase.co/functions/v1/mp_update_subscription_amount', ...)`). El trigger `platform_payments_mp_amount_sync` la llama al aprobarse un `platform_payments` (no `mp_preapproval`) de un negocio con suscripción MP. OPS-61 sólo reescribió `cron.job`, así que en dev local, staging o una base de CI ese pago le pegaba a prod para siempre (ADR-279 lo deja como deuda; en CI lo tapa el corte de egress).
+
+Relevamiento: la última definición de cada función en `supabase/migrations/` y `pg_proc.prosrc` de prod (lectura, 2026-12-31) — es la **única** función con el host de prod. Las otras apariciones del host son bloques `do $cron$` que programan jobs (los reescribió OPS-61). En prod `platform_secrets.internal_cron` tiene `url`, con forma de origen e igual a `https://<ref-prod>.supabase.co`, además de `token` y `apikey` (verificado con booleanos, sin leer los valores).
+
+### Decisión
+
+1. Migración nueva que redefine `platform_request_mp_amount_sync(p_reason text)` con la URL `platform_secrets.internal_cron ->> 'url' || '/functions/v1/mp_update_subscription_amount'`, el mismo secreto del que ya salían los headers (`apikey`, `token`). Igual que OPS-61, exige que la `url` sea un origen (`https?://host[:puerto]`, sin path ni barra final).
+2. Sin `url` o con una `url` inválida: `raise warning`, no llama y devuelve `null` (lo mismo que ya hacía sin `token` / `apikey`). Nunca lanza: el trigger sigue sin poder hacer fallar la aprobación (además ya atrapa cualquier error y lo audita).
+3. Misma firma, `SECURITY DEFINER`, `set search_path to 'public', 'pg_temp'` y grants (sin cambios en `grants.expected.json`). En prod el pedido queda idéntico.
+4. Guard estático `tests/unit/sec70bMpAmountUrl.test.ts`: falla si la última definición de **cualquier** función en las migraciones tiene el host de prod en el cuerpo (complementa a `cronMigrationsLint`, que sólo mira migraciones posteriores a su cutoff, y alcanza a una redefinición que copie un cuerpo viejo).
+
+### Alternativas descartadas
+
+- **Pasar la URL por GUC (`app.settings.*`)**: no se puede fijar en Supabase hospedado sin superusuario y sería un segundo lugar de configuración; `internal_cron.url` ya es la fuente de verdad de los crons (ADR-208 / ADR-242).
+- **Lanzar sin `url`**: rompería la aprobación de pagos en bases nuevas; el monto lo corrige igual el cron `platform-mp-amount-sync`.
+
+### Riesgos
+
+- Si alguien borra `url` de `internal_cron` en prod, el pago por otro medio deja de pedir la sincronización inmediata (WARNING en el log de Postgres, `request_id` null en el audit `platform_mp_amount_sync_requested`) y el monto se corrige recién en el cron diario, que tampoco tendría destino (ya es así desde OPS-61).
+
+### Verificación
+
+`tests/unit/sec70bMpAmountUrl.test.ts` (compara contra la definición de `billing_robusto`: igual salvo la URL y las guardas), `tests/unit/cronMigrationsLint.test.ts`, `pnpm lint`, `pnpm typecheck`, `pnpm test`. Deploy: aplicar la migración en prod con el OK de deploy; después, en lectura, `select prosrc !~ 'supabase\.co' from pg_proc where proname = 'platform_request_mp_amount_sync'`.

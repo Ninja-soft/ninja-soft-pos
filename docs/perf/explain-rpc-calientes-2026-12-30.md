@@ -112,6 +112,8 @@ Ningún hallazgo pide un índice nuevo que sea seguro y chico. Los índices de l
    - (b) exigir 3 caracteres en la UI y en la RPC.
 
    Cambia el comportamiento, así que la decisión es de producto. Medir con `explain-hot.mjs --only=catalog_search_co`.
+
+   **Hecho en OPS-62 (ADR-274, PR #781):** opción (a), prefijo con btree `text_pattern_ops`. Ver §5.
 2. **PERF · `payments_branch_scope` sin recorrer todas las ventas (P2, H2).** Denormalizar `payments.store_id`: se llena por trigger desde la venta, se backfillea y queda con un índice `(tenant_id, store_id, created_at)`. La policy pasa a `store_id = any((select user_allowed_store_ids()))`, como `sales_branch_scope`. Va con migración, backfill y test RLS por sucursal. Hacerlo antes de que un negocio pase de ~500k ventas.
 3. **PERF · auditar RPC SECURITY INVOKER con rangos de fecha bajo RLS (P2, H3).** Buscar en las funciones vigentes las que filtran `payments` o `sales` con `current_date`, `now() - interval` o casts de `date` sin parametrizar, y pasarlas a parámetros `timestamptz` o calcular el rango antes en una variable. Sumar un caso a `explain-hot.mjs` por cada una que aparezca.
 4. **PERF · `product_search` con catálogos grandes (P3, H4).** Probar que el GIN trigram de `product_search_text` gane cuando el término tiene 3 o más caracteres: subir el `COST` de `product_search_text`/`f_unaccent` o hacer un CTE `materialized` con los ids del GIN y `limit` encima. Medir con 100k artículos.
@@ -130,3 +132,23 @@ node scripts/explain-hot.mjs --skip-seed --only=payments_list_owner
 ```
 
 En CI corre en cada PR que toque `scripts/explain-hot.mjs`, `supabase/seed-perf.sql`, `supabase/seed-load.sql` o `perf.yml`, y también a mano con `workflow_dispatch`. Los planes quedan en el artefacto `explain-hot`.
+
+## 5. Seguimiento OPS-62: `catalog_search` corto por prefijo (ADR-274)
+
+Migración `20270209120000_ops62_catalog_search_prefijo.sql`: btree `catalog_items_titulo_lower_prefix_idx` sobre `lower(titulo) text_pattern_ops`; con 1 o 2 caracteres la RPC busca `lower(titulo) like 'co%'` (prefijo, ya no substring); con 3 o más sigue el trigram. Además, el orden y la página se resuelven sobre los candidatos y la ficha de `catalog_items` se lee sólo para las 30 filas de la página (antes, un seq scan de `catalog_items` entero para el join final).
+
+Corrida: job `explain-hot`, PR #781, run <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52887027375>, mismo volumen que §1. Planes en [`docs/perf/explain-2026-12-30-ops62/`](explain-2026-12-30-ops62/).
+
+| Caso | OPS-44 (ms) | OPS-62 (ms) | Plan nuevo |
+|---|---:|---:|---|
+| `catalog_search('co')` · RPC | 371,7 | **146,3** | — |
+| `catalog_search('co')` · consulta interna | 512,3 | **90,8** | Bitmap Index Scan en `catalog_items_titulo_lower_prefix_idx` (`~>=~ 'co' and ~<~ 'cp'`, 10k ítems en 1,3 ms) + BitmapOr con EAN y código de tienda → parallel hash join con `catalog_offers` → distinct → top-N heapsort de 30 → index scan por `catalog_items_pkey` (30 loops) |
+| `catalog_search('c')` · RPC | — | 211,9 | Ídem, 30k ítems (15 % del catálogo) |
+| `catalog_search('coca')` · RPC | 134,6 | 154,2 | Trigram como antes (ruido de CI; la consulta interna bajó de 100,5 a 93,7 ms sin el seq scan final de `catalog_items`) |
+| `catalog_search('')` · RPC | 13,0 | 17,5 | Sin cambios |
+
+En la primera corrida del PR (sólo el prefijo, sin cortar la página antes del join final; run 52886445894) `co` daba 167,6 ms por RPC y 122,4 la interna, con el seq scan de las 200k filas de `catalog_items` para el join final.
+
+**Lo que queda.** El único seq scan del plan corto es el de `catalog_offers` (400k en CI): con ~10k ítems candidatos el planner prefiere un hash join a 10k lecturas por `catalog_offers_item_idx`. En prod `co` tiene ~60k ítems por prefijo (contra ~403k por substring, de ~1,01 M) y `c` ~169k (17 %), así que la búsqueda corta deja de leer el heap de 1,3 GB de `catalog_items`, pero puede seguir leyendo `catalog_offers` (500 MB) y ordenando decenas de miles de candidatos: se espera bastante menos que los 790 ms de media, no tiempos de un dígito. Cortar antes (sin ordenar todos los candidatos) requiere cambiar el orden de las búsquedas cortas (por ejemplo, por título sin poner primero los disponibles), que es otra decisión de producto. Re-medir en prod con `pg_stat_statements` después del deploy.
+
+**Build del índice en prod.** Heap 1.290 MB, ~1 M filas, `titulo` 48 B de media, `maintenance_work_mem` 64 MB, `max_parallel_maintenance_workers` 1 (lectura de estadísticas, sin datos): **~20 a 60 s** con lock SHARE sobre `catalog_items` (el sync de Tiendita espera), índice de ~60–80 MB. Para evitar el bloqueo, crear antes el índice con la línea OPS-62 de [`scripts/prod-indexes-concurrently.sql`](../../scripts/prod-indexes-concurrently.sql).

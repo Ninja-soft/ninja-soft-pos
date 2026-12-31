@@ -1,0 +1,79 @@
+-- catalog_search('c') · consulta interna (como definer)
+with cand as (
+  select o.id as offer_id, o.item_id, o.store_key, o.precio, o.precio_lista,
+         o.disponible, o.updated_at as o_upd, i.titulo
+    from catalog_items i
+    join catalog_offers o on o.item_id = i.id
+   where (lower(i.titulo) like 'c%'
+          or i.ean = any (array['c'])
+          or (i.ean is null and i.store_scope = any ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[]) and i.codigo_tienda = 'c'))
+     and o.store_key = any ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])
+     and o.vendedor_key = ''
+), picked as (
+  select distinct on (c.item_id) c.*
+    from cand c
+   order by c.item_id, c.disponible desc, c.o_upd desc, c.offer_id desc
+), top as (
+  select pk.* from picked pk
+   order by pk.disponible desc, pk.titulo, pk.offer_id
+   limit 30 offset 0
+)
+select p.offer_id, i.titulo, p.precio
+  from top p
+  join catalog_items i on i.id = p.item_id
+ order by p.disponible desc, p.titulo, p.offer_id
+
+Nested Loop  (cost=27831.89..28084.97 rows=30 width=86) (actual time=127.444..133.227 rows=30 loops=1)
+  Buffers: shared hit=4956 read=5370
+  ->  Limit  (cost=27831.47..27831.55 rows=30 width=114) (actual time=127.414..133.082 rows=30 loops=1)
+        Buffers: shared hit=4836 read=5370
+        ->  Sort  (cost=27831.47..27982.99 rows=60608 width=114) (actual time=127.413..133.078 rows=30 loops=1)
+              Sort Key: pk.disponible DESC, pk.titulo, pk.offer_id
+              Sort Method: top-N heapsort  Memory: 31kB
+              Buffers: shared hit=4836 read=5370
+              ->  Subquery Scan on pk  (cost=18225.05..26041.45 rows=60608 width=114) (actual time=96.070..124.298 rows=30000 loops=1)
+                    Buffers: shared hit=4833 read=5370
+                    ->  Unique  (cost=18225.05..25435.37 rows=60608 width=114) (actual time=96.068..120.385 rows=30000 loops=1)
+                          Buffers: shared hit=4833 read=5370
+                          ->  Gather Merge  (cost=18225.05..25283.85 rows=60608 width=114) (actual time=96.067..113.198 rows=60000 loops=1)
+                                Workers Planned: 2
+                                Workers Launched: 2
+                                Buffers: shared hit=4833 read=5370
+                                ->  Sort  (cost=17225.03..17288.16 rows=25253 width=114) (actual time=91.906..92.824 rows=20000 loops=3)
+                                      Sort Key: o.item_id, o.disponible DESC, o.updated_at DESC, o.id DESC
+                                      Sort Method: quicksort  Memory: 2156kB
+                                      Buffers: shared hit=4833 read=5370
+                                      Worker 0:  Sort Method: quicksort  Memory: 2164kB
+                                      Worker 1:  Sort Method: quicksort  Memory: 3019kB
+                                      ->  Parallel Hash Join  (cost=5932.99..15378.51 rows=25253 width=114) (actual time=21.778..83.234 rows=20000 loops=3)
+                                            Hash Cond: (o.item_id = i_1.id)
+                                            Buffers: shared hit=4777 read=5370
+                                            ->  Parallel Seq Scan on catalog_offers o  (cost=0.00..9008.00 rows=166667 width=30) (actual time=0.020..41.674 rows=133333 loops=3)
+                                                  Filter: ((vendedor_key = ''::text) AND (store_key = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])))
+                                                  Buffers: shared hit=513 read=5370
+                                            ->  Parallel Hash  (cost=5775.16..5775.16 rows=12627 width=44) (actual time=21.515..21.517 rows=10000 loops=3)
+                                                  Buckets: 32768  Batches: 1  Memory Usage: 2592kB
+                                                  Buffers: shared hit=4200
+                                                  ->  Parallel Bitmap Heap Scan on catalog_items i_1  (cost=1588.74..5775.16 rows=12627 width=44) (actual time=2.162..18.630 rows=10000 loops=3)
+                                                        Recheck Cond: ((lower(titulo) ~~ 'c%'::text) OR (ean = ANY ('{c}'::text[])) OR ((store_scope = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])) AND (codigo_tienda = 'c'::text) AND (ean IS NULL)))
+                                                        Filter: ((lower(titulo) ~~ 'c%'::text) OR (ean = ANY ('{c}'::text[])) OR ((ean IS NULL) AND (store_scope = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])) AND (codigo_tienda = 'c'::text)))
+                                                        Heap Blocks: exact=1068
+                                                        Buffers: shared hit=4200
+                                                        ->  BitmapOr  (cost=1588.74..1588.74 rows=29704 width=0) (actual time=4.613..4.614 rows=0 loops=1)
+                                                              Buffers: shared hit=323
+                                                              ->  Bitmap Index Scan on catalog_items_titulo_lower_prefix_idx  (cost=0.00..1557.45 rows=29703 width=0) (actual time=4.594..4.595 rows=30000 loops=1)
+                                                                    Index Cond: ((lower(titulo) ~>=~ 'c'::text) AND (lower(titulo) ~<~ 'd'::text))
+                                                                    Buffers: shared hit=318
+                                                              ->  Bitmap Index Scan on catalog_items_ean_scope_key  (cost=0.00..4.43 rows=1 width=0) (actual time=0.013..0.013 rows=0 loops=1)
+                                                                    Index Cond: (ean = ANY ('{c}'::text[]))
+                                                                    Buffers: shared hit=3
+                                                              ->  Bitmap Index Scan on catalog_items_tienda_codigo_key  (cost=0.00..4.13 rows=1 width=0) (actual time=0.004..0.005 rows=0 loops=1)
+                                                                    Index Cond: ((store_scope = ANY ('{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}'::text[])) AND (codigo_tienda = 'c'::text))
+                                                                    Buffers: shared hit=2
+  ->  Index Scan using catalog_items_pkey on catalog_items i  (cost=0.42..8.44 rows=1 width=44) (actual time=0.004..0.004 rows=1 loops=30)
+        Index Cond: (id = pk.item_id)
+        Buffers: shared hit=120
+Planning:
+  Buffers: shared hit=343
+Planning Time: 1.337 ms
+Execution Time: 133.619 ms

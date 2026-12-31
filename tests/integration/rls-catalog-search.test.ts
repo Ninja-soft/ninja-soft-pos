@@ -234,6 +234,48 @@ describe.skipIf(!enabled)("ADR-093 · catalog_search con índice trigram y permi
     expect(rows(pct)).toEqual([]);
   });
 
+  // OPS-62 (ADR-274): con 1 o 2 caracteres se busca por prefijo del título
+  // (btree text_pattern_ops sobre lower(titulo)), sin distinguir mayúsculas;
+  // mismo orden (disponibles primero, título) y mismo límite que el trigram.
+  it("1 o 2 caracteres: prefijo del título, mismo orden y límite", async () => {
+    const le = await search(ctx.cashier, ctx.super_, "le");
+    expect(le.error).toBeNull();
+    // Leche entera (disponible, dedupe por EAN) antes que la descremada.
+    expect(rows(le).map((x) => x.ean)).toEqual([E1, E2]);
+    const upper = await search(ctx.cashier, ctx.super_, " LE ");
+    expect(upper.error).toBeNull();
+    expect(rows(upper).map((x) => x.ean)).toEqual([E1, E2]);
+    const one = await search(ctx.cashier, ctx.super_, "l");
+    expect(rows(one).map((x) => x.ean)).toEqual([E1, E2]);
+
+    // Ya no es substring: "en" (de "entera") no matchea con 2 caracteres,
+    // "ent" (3, trigram) sí.
+    const mid = await search(ctx.cashier, ctx.super_, "en");
+    expect(mid.error).toBeNull();
+    expect(rows(mid)).toEqual([]);
+    const tri = await search(ctx.cashier, ctx.super_, "ent");
+    expect(tri.error).toBeNull();
+    expect(rows(tri).map((x) => x.ean)).toEqual([E1]);
+
+    // Límite y paginación con el prefijo: 45 clavos + 1 tornillo empiezan con
+    // "c" / "t"; con "cl" sólo los clavos, en orden de título.
+    const p1 = await search(ctx.cashier, ctx.ferre, "cl", 20, 0);
+    const p3 = await search(ctx.cashier, ctx.ferre, "cl", 20, 40);
+    expect(p1.error).toBeNull();
+    expect(rows(p1)).toHaveLength(20);
+    expect(rows(p1)[0]!.titulo).toBe(`Clavo ${STAMP} 00`);
+    expect(rows(p3)).toHaveLength(5);
+    const t = await search(ctx.cashier, ctx.ferre, "t");
+    expect(rows(t).map((x) => x.titulo)).toEqual([`Tornillo ${STAMP} 6mm`]);
+
+    // Comodines del usuario siguen siendo literales.
+    for (const q of ["%", "_", "c%", "_l"]) {
+      const r = await search(ctx.cashier, ctx.ferre, q);
+      expect(r.error).toBeNull();
+      expect(rows(r)).toEqual([]);
+    }
+  });
+
   it("paginación con límite: páginas sin repetidos y tope de 100", async () => {
     const q = `clavo ${STAMP}`;
     const p1 = await search(ctx.cashier, ctx.ferre, q, 20, 0);

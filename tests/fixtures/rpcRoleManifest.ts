@@ -194,6 +194,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "expedition_settings_save(p jsonb)": { min: "cashier" },
   "fire_delivery_order_course(p_order_id uuid, p_course smallint)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta order_not_found antes del guard de rol; falta probarla con una entidad real." },
   "fire_table_order_course(p_order_id uuid, p_course smallint)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta order_not_found antes del guard de rol; falta probarla con una entidad real." },
+  "gift_card_lookup(p_code text)": { min: "cashier", note: "PRD-09 (ADR-301): consulta de una gift card por código; audita cada consulta (VOLATILE) y tiene tope de 20 por minuto." },
   "iibb_liquidation_confirm(p_jurisdiction text, p_period date, p_expected_to_pay numeric, p_expected_credit numeric, p_opening_credit numeric)": { min: "cashier" },
   "iibb_liquidation_void(p_id uuid, p_reason text)": { min: "cashier" },
   "impersonation_claim(p_nonce text)": { min: "token", note: "Canjea el nonce de un link de impersonación; lo valida la propia RPC." },

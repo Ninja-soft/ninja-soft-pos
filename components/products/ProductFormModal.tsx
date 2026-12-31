@@ -5,6 +5,7 @@ import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Barcode as BarcodeIcon,
   Boxes,
   BriefcaseBusiness,
@@ -71,6 +72,8 @@ import type { PriceMode } from "@/lib/prices/openPrice";
 import { usePriceProLists } from "@/modules/prices/proHooks";
 import { ProductListPrices, ProductPriceSection } from "@/components/products/ProductPriceSection";
 import { FeatureGate } from "@/components/saas/FeatureGate";
+import { Callout } from "@/components/ui/Callout";
+import { GIFT_CARD_FISCAL_NOTICE } from "@/lib/giftCards/code";
 import { MarketReferencePanel } from "@/components/catalog/MarketReferencePanel";
 import { normalizeAttributes, type ProductAttribute } from "@/lib/products/attributes";
 import { findBrandByName, normalizeBrandName } from "@/lib/products/brandName";
@@ -360,6 +363,8 @@ export function ProductFormModal({ open, onOpenChange, product, copyFrom }: Prop
   const isKit = watch("is_kit");
   const isSerialized = watch("is_serialized");
   const hasVariants = watch("has_variants");
+  // PRD-09 (ADR-301): gift card (ADR-296). Incompatible con kit y variantes.
+  const isGiftCard = Boolean(watch("is_gift_card"));
   const trackStock = watch("track_stock");
   const isActive = watch("is_active");
   const isFavorite = watch("is_favorite");
@@ -375,9 +380,10 @@ export function ProductFormModal({ open, onOpenChange, product, copyFrom }: Prop
   const Noun = noun.charAt(0).toUpperCase() + noun.slice(1);
 
   // Tipos de producto mutuamente excluyentes (constraint también en DB).
-  const kitDisabled = Boolean(isSerialized || hasVariants);
+  const kitDisabled = Boolean(isSerialized || hasVariants || isGiftCard);
   const serializedDisabled = Boolean(isKit || hasVariants);
-  const variantsDisabled = Boolean(isKit || isSerialized);
+  const variantsDisabled = Boolean(isKit || isSerialized || isGiftCard);
+  const giftCardDisabled = Boolean(isKit || hasVariants);
   const exclusiveHint =
     "Incompatible con kit / serializado / variantes. Desmarcá el otro tipo primero.";
 
@@ -429,6 +435,8 @@ export function ProductFormModal({ open, onOpenChange, product, copyFrom }: Prop
       warranty_months: src?.warranty_months ?? 0,
       is_favorite: isCopy ? false : (src?.is_favorite ?? false),
       no_discount: src?.no_discount ?? false,
+      // PRD-09: undefined = no se tocó (no viaja la columna).
+      is_gift_card: src?.is_gift_card ? true : undefined,
       favorite_order: src?.favorite_order ?? 0,
       service_duration_min: src?.service_duration_min ?? "",
       commission_pct: src?.commission_pct ?? "",
@@ -1369,6 +1377,25 @@ export function ProductFormModal({ open, onOpenChange, product, copyFrom }: Prop
                   />
                 }
               />
+              <FeatureGate feature="gift_cards" featureLabel="Gift cards">
+                <SettingRow
+                  title="Es una gift card"
+                  description="Cada unidad vendida emite un código único canjeable por su monto como saldo a favor. No lleva stock."
+                  disabled={giftCardDisabled}
+                  hint={giftCardDisabled ? "Una gift card no puede ser kit ni tener variantes." : undefined}
+                  control={
+                    <Switch
+                      checked={isGiftCard}
+                      disabled={giftCardDisabled}
+                      onCheckedChange={(v) => {
+                        setValue("is_gift_card", v, { shouldDirty: true });
+                        if (v) setValue("track_stock", false, { shouldDirty: true });
+                      }}
+                      label="Gift card"
+                    />
+                  }
+                />
+              </FeatureGate>
               <FeatureGate feature="variantes" featureLabel="Variantes">
                 <SettingRow
                   title="Tiene variantes (talle / color)"
@@ -1386,6 +1413,11 @@ export function ProductFormModal({ open, onOpenChange, product, copyFrom }: Prop
                 />
               </FeatureGate>
             </div>
+            {isGiftCard && (
+              <Callout tone="warning" icon={AlertTriangle} title="Gift card: ojo con la doble facturación" className="mt-3">
+                {GIFT_CARD_FISCAL_NOTICE}
+              </Callout>
+            )}
             {isKit && (active ? <KitComponentsEditor kitId={active.id} /> : <SaveFirst>Guardá el combo primero; después cargás sus componentes acá mismo.</SaveFirst>)}
             {isSerialized && (active ? <SerialsEditor productId={active.id} /> : <SaveFirst>Guardá el producto primero; después cargás los seriales acá mismo.</SaveFirst>)}
             {hasVariants &&

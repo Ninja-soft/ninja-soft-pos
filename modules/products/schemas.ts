@@ -72,6 +72,8 @@ export const ProductSchema = z.object({
   is_favorite: z.boolean().default(false),
   // F24 · H158: no acepta descuento manual (promos y cupones sí).
   no_discount: z.boolean().default(false),
+  // PRD-09 (ADR-301): gift card (ADR-296). undefined = no se tocó.
+  is_gift_card: z.boolean().optional(),
   // F24 · H163: compra, venta o ambos. undefined = no se tocó (queda 'both').
   usage: z.enum(["both", "sale", "purchase"]).optional(),
   favorite_order: z.coerce.number().int().min(0).max(9999).default(0),

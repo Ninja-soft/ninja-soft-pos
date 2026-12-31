@@ -424,6 +424,7 @@ const NAMED: Record<string, string> = {
   gift_card_issued: "Gift card emitida",
   gift_card_redeemed: "Gift card canjeada",
   gift_card_voided: "Gift card anulada",
+  gift_card_lookup: "Gift card consultada",
   tenant_smtp_updated: "Correo saliente editado",
   config_override_set: "Configuración de sucursal cambiada",
   config_override_cleared: "Configuración de sucursal restablecida",

@@ -10396,3 +10396,49 @@ Redeploy, sin cambio de `verify_jwt`: `mobbex_create_qr`, `payway`, `getnet`, `n
 ### Verificación
 
 `tests/unit/pay12QrTiming.test.ts` revisa con el AST cada Edge (más `modo_create_qr` y `pagos360` como referencia): `edgeTimer` y `Server-Timing` en el helper `json`, auth y body en la misma ronda, gating en la ronda de la credencial y después de la membresía, proveedor después del chequeo de gating, id generado e insert sin bloquear al proveedor, y las claves de la respuesta de create. `tests/unit/tokenCache.test.ts` prueba la clave sin secreto, el vencimiento y la renovación, el descarte tras un 401 y que Nave no reusa el token con otro secreto. `tests/unit/edgeMembership.test.ts` suma las Edges nuevas a "membresía antes de la credencial". `deno check` de las 6 Edges y de las que importan los `_shared` tocados. Queda pendiente el curl en prod que pide la tarjeta (`Server-Timing` en un create sin credenciales), después del redeploy.
+
+---
+
+## ADR-290: Estado central de transacciones como vista derivada `payment_transactions_v` (PAY-15)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270211130000_pay15_estado_transacciones.sql` · **Edge:** no
+- **Relacionadas:** ADR-061 (conciliación de procesadores), ADR-064 (disputas), ADR-067 (reintegros por el medio original), ADR-282 (PAY-26, aprobación tardía de un vencido), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+H21b pide un estado unificado por transacción de cobro. Hoy está repartido entre `mp_payment_intents.status`, `payments` (incluido `reconciled_at`), los reintegros (`mp_refunds`, `talo_refunds`, `ualabis_refunds`, `dlocalgo_refunds`, `payway_refunds`), las disputas (`payment_disputes`) y las líneas de `settlement_lines`. PAY-16 (línea de tiempo del cobro en el detalle de la venta) necesita leerlo de un solo lugar.
+
+### Decisión
+
+1. **Vista y no tabla** (decisión por defecto de la tarjeta): `payment_transactions_v` con `security_invoker = true`. Es reversible y no necesita backfill ni triggers de sincronización.
+2. **Qué es una transacción:**
+   - `source = 'intent'`: cada `mp_payment_intents` (QR, links, Point, checkouts), con su pago si lo hay (`payments.sale_id = intent.sale_id` y `payments.reference = intent.id`).
+   - `source = 'payment'`: cobros `debit` / `credit` / `qr` registrados sin intent (terminal no integrada, QR estático). Efectivo, cuenta corriente, vales, cheques y transferencias manuales no son transacciones de un procesador y no aparecen.
+3. **Estado** en la función pura `payment_tx_state(...)` (IMMUTABLE, `search_path` fijo), espejo exacto de `lib/payments/txState.ts`:
+   - Sin señal de cobro: `pending` → `iniciada`, `rejected` → `rechazada`, `cancelled` / `expired` → `anulada`.
+   - Con cobro (intent `approved`, pago sin intent, o cualquier fuente que diga que la plata se movió: liquidación conciliada, disputa o reintegro): gana el estado más avanzado, `en_disputa > reversada > conciliada > autorizada`.
+   - `en_disputa`: contracargo o reclamo `open` / `in_review`. `reversada`: contracargo `lost` o reintegrado el total (tolerancia de medio centavo). `conciliada`: línea de liquidación `kind = 'payment'` con `match_status = 'matched'` (por intent o por pago) o `payments.reconciled_at`.
+   - Un reintegro parcial no cambia el estado; se ve en `refunded`.
+   - Un vencido que se aprueba tarde (PAY-26) ya tiene `status = 'approved'`: queda `autorizada` sin lógica extra.
+4. **`refunded`** suma sólo reintegros hechos: `mp_refunds` en `approved` / `in_process`; las tablas de cada medio en `refunded` sin contar dos veces la fila que pidió una pata ya contada (`return_refund_id`), y sin el `excess` de Talo (devuelve un sobrepago); las devoluciones de `payment_disputes` con `origin = 'provider'` (las del POS quedan `origin = 'pos'` y ya están en `mp_refunds`). Se topea en `amount`.
+5. **Seguridad:** la RLS de cada tabla base filtra por negocio (y por sucursal en `payments` / `mp_refunds`); nunca `is_internal()`. Para `authenticated` la vista además sólo devuelve filas a dueño / encargado (`is_tenant_manager()`) o al staff con `internal_scope()`: `payment_disputes` y `settlement_lines` ya son de esos roles y un cajero vería un estado calculado sin ellas. Grants: SELECT a `authenticated` y `service_role`, nada a anon, sin escritura. `payment_tx_state` ejecutable por `authenticated` (pura, sin datos). Las listas del panel siguen filtrando por `getCurrentTenantId()`.
+6. **Datos de tarjeta:** sólo marca y últimos 4 (`card_voucher.marca` / `ultimos4` o la línea de liquidación), normalizados a 4 dígitos.
+7. **Rendimiento:** todos los cruces usan índices existentes (`mpi_tenant_idx`, `payments_tenant_method_idx`, `payments_sale_idx`, `mp_refunds_intent_idx` / `_payment_idx`, `*_refunds_intent_idx`, `payment_disputes_intent_idx` / `_payment_idx`, `settlement_lines_intent_id_fk_idx` / `_payment_idx`, PK de `mp_payment_intents`). No se agrega ninguno.
+
+### Alternativas descartadas
+
+- **Tabla `payment_transactions` mantenida por triggers:** más rápida de leer, pero necesita backfill y triggers en 8 tablas que escriben Edges distintas; cualquier camino olvidado deja el estado desfasado.
+- **RPC SECURITY DEFINER con `current_tenant_id()` y `user_allowed_store_ids()`:** duplicaría a mano la RLS de 9 tablas. Con `security_invoker` cualquier cambio de policy se hereda solo.
+- **Que el cajero vea la vista:** vería un estado sin disputas ni liquidaciones (sus policies son de dueño / encargado) y distinto del que ve el dueño.
+
+### Riesgos y deuda
+
+- `mp_payment_intents` no tiene alcance por sucursal: un encargado ve los intents de todas las sucursales del negocio, igual que en la tabla base. El `store_id` de la vista sale del pago o de `secret_store_id`.
+- No es una feature de plan: es lectura de datos que el negocio ya ve por separado. La UI es PAY-16.
+- Un pago con intent cuya `reference` no sea el id del intent (datos viejos) aparece sólo como `source = 'intent'` sin `payment_id`.
+
+### Verificación
+
+`tests/unit/txState.test.ts` (regla y forma de la migración: `security_invoker`, grants, sin `is_internal()`, sin datos de tarjeta, sin tablas ni índices) y `tests/integration/rls-payment-transactions.test.ts` (paridad SQL = TS sobre `tests/fixtures/txStateCases.ts`; estados con datos reales, incluidos vencido → aprobado tarde, reintegro total y parcial, conciliada, disputa abierta y perdida; aislamiento entre negocios, cajero sin filas, anon sin SELECT). `supabase/security/grants.expected.json` suma la vista y la función. Aceptación en prod tras aplicar: `select state, count(*) from payment_transactions_v group by 1` sin error.

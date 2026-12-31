@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PAY-15 (ADR-290): vista del estado central de transacciones; el negocio sólo lee.
+  payment_transactions_v: {
+    migration: "20270211130000_pay15_estado_transacciones.sql",
+    sql: "revoke all on table public.payment_transactions_v from anon, authenticated;\ngrant select on table public.payment_transactions_v to authenticated;",
+  },
   // PLT-61 (H163): precio por bulto en una lista; el negocio sólo lee (escribe la RPC).
   price_list_sale_unit_prices: {
     migration: "20270207300000_plt61_equivalencia_bulto.sql",

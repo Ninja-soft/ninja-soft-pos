@@ -9717,6 +9717,13 @@
       "sig": "payment_terminals_rules()"
     },
     {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "payment_tx_state(p_intent_status text, p_amount numeric, p_refunded numeric, p_open_dispute boolean, p_chargeback_lost boolean, p_settled boolean)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -17214,6 +17221,15 @@
       "name": "payment_terms",
       "policies": 3,
       "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "v",
+      "name": "payment_transactions_v",
+      "policies": 0,
+      "rls": false
     },
     {
       "anon": "",

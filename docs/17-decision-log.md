@@ -10553,3 +10553,45 @@ PRD-04 (ADR-286) dejó el motor, las columnas de `promotions` y el gating server
 ### Rollback
 
 Revertir el PR: no hay migración. Las promos con segmento guardadas siguen funcionando con el motor de ADR-286.
+
+---
+
+## ADR-293: Alarma de proveedor de cobro caído por negocio, con incidente global sólo con 2+ negocios (PAY-17)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270211160000_pay17_alarma_proveedor` · **Edge:** no · **Base:** ADR-070 (webhook_events), ADR-195 (SEC-64, card_payment_attempts), ADR-229 (OPS-35, ops_incidents), ADR-278 / ADR-279 (403 de CI)
+
+### Contexto
+
+Un proveedor que fallaba de forma sostenida sólo se veía como tarjeta roja en Salud de webhooks o como incidente global `webhook/<proveedor>` de OPS-35, que cuenta errores de todos los negocios juntos (3 en una pasada) y no le avisa a nadie del negocio. No había regla de "N errores seguidos del mismo proveedor" ni de "cobros que no se pudieron crear". El motor de alertas programadas (H162, ADR-176) es otra cosa: reglas que arma el dueño, feature `alertas_programadas` (Pro+), frecuencia mínima de una hora.
+
+`provider_down` es una clasificación del front (`lib/payments/chargeOutcome.ts`): cuando el create falla no queda intent. La señal que sí se persiste es el intento de tarjeta de los checkouts propios con `outcome = 'gateway'` (`card_payment_attempts`: procesador caído o credenciales del comercio).
+
+### Decisión
+
+1. **Regla por negocio y proveedor**, ventana de 30 min: **5+** `webhook_events` `error` o **3+** intentos `gateway`. Abre **una** fila en `payment_provider_alerts` (índice único de alarma abierta por `tenant_id, provider`: dedupe) y **un** aviso en la campana del dueño (`notifications`, tipo `cobros`, `warning`, acción "Ver medios de pago"). Las pasadas siguientes sólo actualizan la alarma abierta (pico de errores, `last_seen`, último error con `ops_redact`).
+2. **No cuentan:** webhooks respondidos **401 / 403** (firma o secreto inválido: es quien llama —un tercero, una base de CI como en ADR-278— y no el proveedor), webhooks sin negocio, `mercadopago_billing` (suscripciones de NinjaSoft) y eventos anteriores a la última alarma resuelta del mismo negocio y proveedor (no reabre con la cola de la ventana). `mercadopago_orders` se cuenta como `mercadopago`.
+3. **Incidente global** `ops_incidents` `webhook / provider_down:<proveedor>` sólo con **2+ negocios** con alarma abierta del mismo proveedor (high; critical con 5+). Las credenciales malas de un solo negocio le avisan a ese dueño y nunca abren el global. El incidente de OPS-35 sigue igual.
+4. **Se resuelve sola:** `recovered` (un webhook `ok` o un intento `approved` después del último error y 10 min sin errores) o `quiet` (30 min sin errores). El aviso de la campana vence en ese momento (`expires_at = now()`) y el global se cierra cuando quedan menos de 2 negocios.
+5. **Sólo avisa; no apaga el medio** (decisión por defecto de la tarjeta).
+6. **Recolector** `payment_provider_alerts_collect()` (SECURITY DEFINER, `search_path = ''`, 5 s / 2 s, advisory lock) en el job `payment-provider-alerts` cada 5 min (`3-58/5`, desfasado de `ops-collector`). SQL puro, sin http: no usa `platform_secrets.internal_cron` ni URL. Lecturas por índice (`webhook_events_created_idx`, `card_payment_attempts_created_idx`, `(tenant_id, created_at)` para los éxitos).
+7. **Umbrales** en `payment_provider_alert_rules()` (JSON), espejo en `lib/payments/providerAlerts.ts` con test de paridad.
+8. **RLS:** dueño / encargado del negocio (`current_tenant_id()` + `is_tenant_manager()`) o staff con `internal_scope()`; nunca `is_internal()`. SELECT a `authenticated`, nada a anon, sin escritura por el Data API; el recolector y las funciones auxiliares sólo `service_role`.
+9. **Panel interno:** Salud de webhooks suma "Alarmas de proveedor caído" (abiertas, agrupadas por proveedor, marcando las que ya son incidente global).
+10. **No es una feature de plan:** es una guarda operativa de los medios ya conectados, como `webhook_health` u `ops_incidents`; no se agrega key en `features`.
+
+### Alternativas descartadas
+
+- **Sumar un tipo al catálogo de H162:** obliga a recrear `alert_catalog()` y `alert_evaluate()` (la tarjeta pide no recrear), lo deja detrás de un plan Pro+ y depende de que el dueño arme la regla; un proveedor caído tiene que avisar siempre.
+- **Sólo incidente global:** el dueño no se entera y no distingue un negocio con credenciales vencidas de una caída del proveedor.
+- **Global con un solo negocio:** las credenciales de un comercio abrirían incidentes de plataforma (ruido, como los 403 de ADR-278).
+- **Apagar el medio automáticamente:** riesgo de cortar cobros por un falso positivo; queda para PAY-18 (respaldo sugerido).
+
+### Riesgos y deuda
+
+- Los intentos `gateway` existen sólo en los checkouts propios (Getnet, Payway). Para el resto de los medios la señal es el webhook; los create fallidos del POS no se persisten (si hace falta, una tabla de intentos de create en otra tarjeta).
+- `gateway` también incluye credenciales malas del comercio: para el dueño es el mismo aviso ("revisá la conexión").
+- Un proveedor que alterna éxitos y errores puede cerrar y reabrir la alarma (como mínimo 10 min entre ciclos).
+
+### Verificación
+
+`tests/unit/providerAlerts.test.ts` (paridad de umbrales TS ↔ SQL, señales, 401/403, apertura, resolución, global con 2+ negocios, agrupado del panel; la migración sin http ni `is_internal()`) y `tests/integration/pay17-alarma-proveedor.test.ts` (psql: 5 errores → 1 alarma y 1 aviso, más errores no duplican, 401/403 y sin negocio no cuentan, global sólo con 2 negocios, recuperación que vence el aviso y cierra el global sin reabrir con la cola vieja, apertura por `gateway`, resolución por silencio, permisos, job y `rls_internal_scope_leaks`; supabase-js: el dueño ve sólo su negocio, el cajero / otro negocio / anon no, nadie escribe ni corre el recolector). `supabase/security/grants.expected.json` suma la tabla y las tres funciones.

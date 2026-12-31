@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Pagos · alarma de proveedor de cobro caído (PAY-17 · ADR-293).** Con 5+ errores de webhook o 3+ cobros con tarjeta sin respuesta del procesador del mismo proveedor en 30 minutos, el dueño recibe un aviso en la campana (uno solo, sin repetir mientras siga la falla) y la alarma queda en Salud de webhooks del panel interno. Con 2+ negocios afectados por el mismo proveedor se abre un incidente global. Se cierra sola al normalizarse; los rechazos de firma (401/403) no cuentan. Sólo avisa: no apaga el medio. Migración `20270211160000_pay17_alarma_proveedor` (tabla `payment_provider_alerts` y job `payment-provider-alerts` cada 5 min, SQL puro).
+
 ---
 
 ## [0.2.17] - 2026-12-31

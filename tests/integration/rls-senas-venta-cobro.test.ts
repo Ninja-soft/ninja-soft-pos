@@ -73,8 +73,9 @@ async function makeUser(admin: SupabaseClient, email: string, tenantId: string, 
   return { id, client };
 }
 
-async function openShift(u: User, store: string, registerName: string): Promise<string> {
-  const reg = await u.client
+async function openShift(u: User, store: string, registerName: string, owner: User = ctx.owner): Promise<string> {
+  // La caja la da de alta el dueño (el cajero no puede); el turno lo abre `u`.
+  const reg = await owner.client
     .from("cash_registers")
     .insert({ store_id: store, name: registerName } as never)
     .select("id")
@@ -214,7 +215,7 @@ describe.skipIf(!enabled)("PRD-13 · create_sale aplica la seña de venta al cob
     ctx.productB = (prodB.data as { id: string }).id;
 
     ctx.shift = await openShift(ctx.cashier, ctx.store, "Caja 1");
-    ctx.shiftB = await openShift(ctx.ownerB, ctx.storeB, "Caja B");
+    ctx.shiftB = await openShift(ctx.ownerB, ctx.storeB, "Caja B", ctx.ownerB);
   }, 180_000);
 
   afterAll(async () => {

@@ -9846,3 +9846,33 @@ PRD-75 (de OPS-43) señaló que `close_cash_shift` calcula `max(z_number) + 1` s
 ### Rollback
 
 `drop index if exists public.czc_tenant_z_number_key;` (no hay datos que revertir).
+
+---
+
+## ADR-271: Contracción del token en claro de presupuestos: sin `quotes.public_token` ni camino legacy (SEC-53b)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209100000_sec53b_presupuesto_token_contract.sql` · **Edge:** ninguna · **Base:** ADR-260 (SEC-53, expand)
+
+### Contexto
+
+SEC-53 (ADR-260) guardó el token del link público de presupuestos sólo como hash en `quote_public_links`, pero dejó `quotes.public_token` (tokens en claro anteriores) para devolver el mismo link al re-compartir. SEC-53 salió en v0.2.13; en producción los 2 presupuestos con `public_token` ya tienen su fila en `quote_public_links`. Mientras la columna exista, el equipo del negocio puede leer esos tokens por el Data API (`quotes` tiene SELECT de tabla entera).
+
+### Decisión
+
+1. **Re-backfill defensivo** al inicio de la migración (mismo insert que `quote_public_links_backfill()`, `on conflict do nothing`): ningún token en claro queda sin su hash antes del drop, así todo link ya enviado sigue abriendo.
+2. `_quote_link_issue(p_tenant, p_quote)` **sin `p_legacy`**: siempre emite un token nuevo y guarda sólo su hash (tope de 50 vigentes sin cambios). Se borra la firma vieja `(uuid, uuid, text)`.
+3. `quote_share` / `quote_email_prepare` sin el camino legacy. `quote_share` audita `quote_shared` en cada link emitido (la condición "no había token" ya era siempre verdadera desde SEC-53).
+4. `_quote_snapshot` sin el `- 'public_token'`. `quote_delete` ya no escribe `public_token = null`: revoca los links vigentes del presupuesto (`revoked_at`, baja lógica); las lecturas públicas ya exigían `quotes.deleted_at is null`.
+5. `alter table quotes drop column public_token` (con su unique y su check) y `drop function quote_public_links_backfill()`. El campo sale del tipo `Quote` (`lib/quotes/logic.ts`) y de los fixtures; `grants.expected.json` sin el backfill y con la firma nueva del helper.
+6. Copias de la última definición con bloques `-- SEC-53b` marcados; `tests/unit/sec53bMigration.test.ts` compara cada copia.
+
+**Consecuencia:** re-compartir un presupuesto anterior a SEC-53 emite un link nuevo; el link viejo sigue abriendo por su hash.
+
+### Riesgos
+
+- Un front viejo no lee `public_token` (desde SEC-53 el link sale siempre de la RPC), así que el drop no rompe la UI desplegada.
+- Sesiones con planes cacheados de funciones que usan `quotes%rowtype` se re-planifican solas al cambiar la tabla.
+
+### Rollback
+
+`alter table quotes add column public_token text unique check (public_token is null or char_length(public_token) between 32 and 80);` y re-aplicar `_quote_link_issue`, `quote_share`, `quote_email_prepare` y `quote_public_links_backfill` de `20270208150000_sec53_presupuesto_token_hash.sql` y `_quote_snapshot` / `quote_delete` de `20261120100100_presupuestos.sql`. Los tokens en claro no se recuperan (sólo existe su hash): los links siguen abriendo por `quote_public_links`.

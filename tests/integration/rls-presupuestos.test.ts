@@ -321,9 +321,9 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
 
   // SEC-53 (ADR-260): la base guarda sólo sha256(token) en quote_public_links;
   // el token en claro existe sólo en la respuesta de quote_share. Cada envío
-  // emite un link nuevo y los anteriores siguen andando. Los tokens viejos en
-  // claro (anteriores a SEC-53) abren después del backfill.
-  it("SEC-53: token del link guardado como hash, links múltiples y tokens viejos", async () => {
+  // emite un link nuevo y los anteriores siguen andando. SEC-53b (ADR-271):
+  // quotes.public_token ya no existe y borrar el presupuesto revoca sus links.
+  it("SEC-53: token del link guardado como hash, links múltiples, sin columna en claro", async () => {
     const sha = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
     const get = (token: string) => rpc(ctx.anon, "quote_public_get", { p_token: token });
     const mk = async () => {
@@ -352,8 +352,12 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
     const id = await mk();
     const t1 = await share(id);
     expect(t1).toMatch(/^[0-9a-f]{64}$/);
-    const row = await ctx.admin.from("quotes" as never).select("public_token").eq("id", id).single();
-    expect((row.data as unknown as { public_token: string | null }).public_token).toBeNull();
+    const row = await ctx.admin.from("quotes" as never).select("*").eq("id", id).single();
+    expect(row.error).toBeNull();
+    expect(row.data as unknown as Record<string, unknown>).not.toHaveProperty("public_token");
+    expect(JSON.stringify(row.data)).not.toContain(t1);
+    const col = await ctx.admin.from("quotes" as never).select("public_token").eq("id", id);
+    expect(col.error).not.toBeNull();
     const l1 = await links(id);
     expect(l1.map((l) => l.public_token_hash)).toEqual([sha(t1)]);
     expect(JSON.stringify(l1)).not.toContain(t1);
@@ -379,29 +383,18 @@ describe.skipIf(!enabled)("ADR-122 · presupuestos", () => {
       const seen = await c.from("quote_public_links" as never).select("public_token_hash");
       expect(seen.error).not.toBeNull();
     }
-    // Ni el backfill ni el helper se ejecutan desde el cliente.
-    expect((await rpc(ctx.ownerA, "quote_public_links_backfill")).error).not.toBeNull();
-    expect((await rpc(ctx.ownerA, "_quote_link_issue", { p_tenant: ctx.tenantA, p_quote: id, p_legacy: null })).error).not.toBeNull();
+    // El helper no se ejecuta desde el cliente; el backfill de SEC-53 ya no existe.
+    expect((await rpc(ctx.ownerA, "_quote_link_issue", { p_tenant: ctx.tenantA, p_quote: id })).error).not.toBeNull();
+    expect((await rpc(ctx.admin, "quote_public_links_backfill")).error).not.toBeNull();
 
-    // Token viejo en claro (anterior a SEC-53): sin hash no abre; con el
-    // backfill abre, y quote_share devuelve ese mismo link.
-    const legacyId = await mk();
-    await share(legacyId);
-    const legacy = randomBytes(32).toString("hex");
-    const upd = await ctx.admin.from("quotes" as never).update({ public_token: legacy } as never).eq("id", legacyId);
-    expect(upd.error).toBeNull();
-    expect((await get(legacy)).data).toBeNull();
-    const bf = await rpc(ctx.admin, "quote_public_links_backfill");
-    expect(bf.error).toBeNull();
-    expect(bf.data as number).toBeGreaterThanOrEqual(1);
-    expect((await get(legacy)).data).toMatchObject({ status: "sent" });
-    expect(await share(legacyId)).toBe(legacy);
-    // Idempotente.
-    expect((await rpc(ctx.admin, "quote_public_links_backfill")).error).toBeNull();
-    expect((await links(legacyId)).filter((l) => l.public_token_hash === sha(legacy))).toHaveLength(1);
-    // Responder con el token viejo también anda.
-    const acc = await rpc(ctx.anon, "quote_public_respond", { p_token: legacy, p_accept: true, p_name: "María Pérez" });
-    expect(acc.error).toBeNull();
+    // Borrar el presupuesto revoca sus links vigentes: el token deja de abrir.
+    const delId = await mk();
+    const td = await share(delId);
+    expect((await get(td)).data).not.toBeNull();
+    const del = await rpc(ctx.ownerA, "quote_delete", { p_id: delId });
+    expect(del.error).toBeNull();
+    expect((await get(td)).data).toBeNull();
+    expect((await links(delId)).every((l) => l.revoked_at !== null)).toBe(true);
   }, 90_000);
 
   it("conversión: la venta normal + quote_link_sale; el tipo llega al renglón vendido", async () => {

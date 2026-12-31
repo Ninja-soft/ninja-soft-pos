@@ -7,6 +7,7 @@ Decisión: [ADR-072](./17-decision-log.md) · Hitos: F3 y F18 · H107 (parte) ([
 ## 1. Qué hace
 
 - Cada venta completada (y el cobro en espera cuando se acredita) genera su **factura A, B o C** en una cola. La devolución genera una **nota de crédito** proporcional y la anulación de una venta facturada, una nota de crédito por lo que falta acreditar.
+- **Nota de débito** (FIS-012, ADR-288): desde el detalle de una venta con factura aprobada, el dueño o un encargado hace una ND A, B o C por un recargo o un interés, con la letra de la factura, asociada a ella (`CbtesAsoc`) y con sus mismas alícuotas. No mueve stock ni cuenta corriente; la venta ya no se puede anular.
 - **El cajero nunca espera a ARCA.** La venta se completa siempre; el POS le pide a la Edge que emita sin esperar la respuesta, y el cron de cada minuto procesa lo pendiente con reintentos.
 - El **ticket** muestra "Factura B N° 00003-00000012", el CAE con su vencimiento y el **QR fiscal** (RG 4892). Mientras no hay CAE dice "Comprobante pendiente de autorización ARCA".
 - **Contingencia CAEA** (opcional): si ARCA no responde, la factura sale al instante con el CAEA de la quincena y se informa después.
@@ -50,7 +51,7 @@ Antes: Configuración > Impuestos con **condición frente al IVA y CUIT** del ne
 | Pieza | Dónde |
 |---|---|
 | Configuración, certificados (sólo metadata), checklist | `arca_settings`, `arca_certificates` (sin policies), RPC `arca_config_get`, `arca_settings_save`, `arca_set_environment`, `arca_certificate_delete` |
-| Cola | `fiscal_documents`, `fiscal_document_events`; triggers `arca_sales_enqueue` y `arca_returns_enqueue`; RPC `arca_claim`, `arca_snapshot`, `arca_mark_sending`, `arca_apply_result`, `arca_document_retry`, `arca_enqueue_sale_manual` |
+| Cola | `fiscal_documents`, `fiscal_document_events`; triggers `arca_sales_enqueue` y `arca_returns_enqueue`; RPC `arca_claim`, `arca_snapshot`, `arca_mark_sending`, `arca_apply_result`, `arca_document_retry`, `arca_enqueue_sale_manual`, `arca_enqueue_debit_note` (FIS-012: `origin = 'debit'`, `debit_reason`, `debit_key`) |
 | Tickets WSAA | `arca_tickets`, `arca_platform_tickets` (sólo service_role, 12 h) |
 | Plataforma (delegación) | `arca_platform` (sin valores por defecto), `arca_platform_get`, `arca_platform_store` |
 | CAEA | `arca_caea`, `arca_caea_series`, `arca_caea_tasks`, `arca_caea_issue`, `arca_caea_inform_result`, `arca_caea_sin_movimiento_result` |
@@ -156,4 +157,4 @@ Contabilidad > **Libro IVA Digital** (`/contabilidad/libro-iva`, dueño o encarg
 
 ## 9. Pendiente
 
-Con certificado real: 100 comprobantes consecutivos en homologación, recuperación ante un error transitorio real, CAEA en homologación y paso a producción de un piloto. Funcional: factura E (WSFEX), FCE MiPyME, moneda extranjera, notas de débito, venta offline del POS con CAEA local, reenvío automático del ticket con CAE por email (FIS-003). *La actualización del ticket con el CAE y la reimpresión sugerida ("Reimprimir con CAE", nunca automática) están hechas: FIS-002 · ADR-232.*
+Con certificado real: 100 comprobantes consecutivos en homologación, recuperación ante un error transitorio real, CAEA en homologación y paso a producción de un piloto. Funcional: factura E (WSFEX), FCE MiPyME, moneda extranjera, venta offline del POS con CAEA local, reenvío automático del ticket con CAE por email (FIS-003). *Las notas de débito están hechas: FIS-012 · ADR-288 (deuda: sin cargo en cuenta corriente ni asiento, fuera de `report_iva_ventas`).* *La actualización del ticket con el CAE y la reimpresión sugerida ("Reimprimir con CAE", nunca automática) están hechas: FIS-002 · ADR-232.*

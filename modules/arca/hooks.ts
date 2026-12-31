@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { arcaApi, type DocFilter, type MonitorScope } from "./api";
+import { arcaApi, type DebitNoteInput, type DocFilter, type MonitorScope } from "./api";
 import { BATCH_RETRY_MAX, retryBatch } from "@/lib/arca/monitor";
 import type { ArcaEnv } from "@/lib/arca/labels";
 import {
@@ -206,6 +206,15 @@ export function useArcaMutations() {
       mutationFn: async (saleId: string) => {
         const r = await arcaApi.enqueueSale(saleId);
         await arcaApi.emitir(r.id).catch(() => undefined);
+        return r;
+      },
+      onSuccess: done,
+    }),
+    /** FIS-012: encola la nota de débito y la manda ya (si falla, queda para el cron). */
+    enqueueDebitNote: useMutation({
+      mutationFn: async (v: DebitNoteInput) => {
+        const r = await arcaApi.enqueueDebitNote(v);
+        if (r.status === "pendiente") await arcaApi.emitir(r.id).catch(() => undefined);
         return r;
       },
       onSuccess: done,

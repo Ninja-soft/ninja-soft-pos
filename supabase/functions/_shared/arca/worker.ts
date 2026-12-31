@@ -22,6 +22,7 @@ import {
   breakdownFromSale,
   conceptoFor,
   arDate,
+  debitBreakdown,
   isoToYmd,
   letterOfTipo,
   pickCbteDate,
@@ -46,7 +47,8 @@ export interface SnapshotDoc {
   tenant_id: string;
   /** PLT-53: null en una NC financiera sin factura asociada. */
   sale_id: string | null;
-  origin: "sale" | "return" | "void" | "financial_credit";
+  /** FIS-012: "debit" = nota de débito asociada a la factura (assoc). */
+  origin: "sale" | "return" | "void" | "financial_credit" | "debit";
   environment: ArcaEnv;
   cbte_letter: string | null;
   cbte_tipo: number | null;
@@ -64,6 +66,8 @@ export interface SnapshotDoc {
   inform_attempts?: number;
   cae?: string | null;
   approved_at?: string | null;
+  /** FIS-012: alta del comprobante (fecha de la nota de débito). */
+  created_at?: string | null;
 }
 
 export interface Receptor {
@@ -149,6 +153,13 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
     const left = Math.round((Number(s.sale.total) - Number(s.credited_total ?? 0)) * 100) / 100;
     if (left <= 0) return { ok: false, code: "nada_para_acreditar" };
     b = scaleBreakdown(full, left, s.prior_credits ?? []);
+  } else if (doc.origin === "debit") {
+    // FIS-012: el importe de la ND (imp_total) con la proporción de alícuotas
+    // de la factura asociada (la foto trae la venta y su desglose enteros).
+    // Siempre con CbtesAsoc: sin factura asociada no sale.
+    if (!s.assoc) return { ok: false, code: "nota_debito_sin_factura" };
+    b = debitBreakdown(full, Number(doc.imp_total ?? 0));
+    if (b.ImpTotal <= 0) return { ok: false, code: "nota_debito_sin_importe" };
   }
   if (b.ImpTotal <= 0) return { ok: false, code: "nada_para_acreditar" };
   if (!breakdownCloses(b)) return { ok: false, code: "importes_no_cierran" };
@@ -170,7 +181,13 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
       // FIS-001: una venta offline se factura con la fecha en que se hizo, no
       // con la de la sincronización. Las NC (devolución / anulación) siguen
       // como antes. pickCbteDate la acota después a la ventana de ARCA.
-      saleYmd: arDate((doc.origin === "sale" ? s.sale.offline_sold_at : null) ?? s.sale.created_at),
+      // FIS-012: la nota de débito lleva la fecha en que se hizo, no la de la
+      // factura (pickCbteDate la deja igual o después de la factura).
+      saleYmd: arDate(
+        (doc.origin === "debit" ? doc.created_at : null) ??
+          (doc.origin === "sale" ? s.sale.offline_sold_at : null) ??
+          s.sale.created_at,
+      ),
     },
   };
 }
@@ -589,5 +606,6 @@ export async function informCaeaDocument(deps: WorkerDeps, id: string): Promise<
 
 /** Tipos de comprobante que puede emitir un negocio según su condición. */
 export function tiposForEmitter(cond: string | null | undefined): number[] {
-  return !cond || cond === "responsable_inscripto" ? [1, 3, 6, 8] : [11, 13];
+  // FIS-012: también las notas de débito (2, 7, 12).
+  return !cond || cond === "responsable_inscripto" ? [1, 2, 3, 6, 7, 8] : [11, 12, 13];
 }

@@ -340,7 +340,14 @@ export function saleTimeline(input: SaleTimelineInput): SaleTimelineStep[] {
   }
   for (const d of input.fiscal ?? []) {
     if (d.status !== "aprobado") continue;
-    const label = d.origin === "sale" ? "Factura aprobada por ARCA" : d.origin === "return" ? "Nota de crédito aprobada" : "Anulación informada a ARCA";
+    const label =
+      d.origin === "sale"
+        ? "Factura aprobada por ARCA"
+        : d.origin === "return" || d.origin === "financial_credit"
+          ? "Nota de crédito aprobada"
+          : d.origin === "debit"
+            ? "Nota de débito aprobada"
+            : "Anulación informada a ARCA";
     steps.push({ at: d.approved_at ?? d.created_at, label, tone: "info" });
   }
   if (input.sale.receipt_emailed_at) {

@@ -50,7 +50,7 @@ const body = (name: string) => {
 
 const NOW = new Date("2027-01-10T12:00:00Z");
 const LINK = "5a5a5a5a-1111-4222-8333-444444444444";
-const base = { status: "active", expires_at: "2027-02-01T00:00:00Z", max_uses: null as number | null, uses_count: 0, deleted_at: null };
+const base = { status: "active" as "active" | "exhausted" | "cancelled", expires_at: "2027-02-01T00:00:00Z", max_uses: null as number | null, uses_count: 0, deleted_at: null };
 
 describe("PAY-25 · estado efectivo del link (servidor y UI)", () => {
   it.each([edgeState, paymentLinkState])("vivo, vencido, agotado y anulado", (fn) => {

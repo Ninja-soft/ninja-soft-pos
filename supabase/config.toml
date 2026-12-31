@@ -120,6 +120,10 @@ verify_jwt = false
 [functions.mp_orders_webhook]
 verify_jwt = false
 
+# Links de pago reutilizables (PAY-25, ADR-300): página pública /pagar/l/<id>.
+[functions.mp_payment_link]
+verify_jwt = false
+
 [functions.mp_webhook]
 verify_jwt = false
 

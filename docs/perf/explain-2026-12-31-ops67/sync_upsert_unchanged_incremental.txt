@@ -1,0 +1,967 @@
+-- catalog_sync_upsert_catalog(50 productos, sin cambios · incremental) (como definer)
+-- setup (postgres, misma transacción):
+insert into public.catalog_sync_runs (id, trigger, status, force_full, started_at, feed)
+values ('10ad0000-0000-4000-8008-000000000001', 'manual', 'ok', false, now(), jsonb_build_object('full', false));
+create temporary table _perf_payload on commit drop as
+select jsonb_agg(jsonb_build_object(
+         'ean', i.ean, 'scope', '',
+         'titulo', i.titulo, 'descripcion', i.descripcion, 'marca', i.marca,
+         'categoria_path', i.categoria_path,
+         'ofertas', (select jsonb_agg(jsonb_build_object(
+                       'store_key', o.store_key, 'vendedor_key', o.vendedor_key, 'vendedor', o.vendedor,
+                       'ean_origen', o.ean_origen, 'id_origen', o.id_origen,
+                       'precio', o.precio, 'precio_lista', o.precio_lista,
+                       'disponible', o.disponible, 'estado', o.estado, 'url', o.url,
+                       'first_seen_at', o.first_seen_at, 'last_seen_at', o.last_seen_at))
+                       from public.catalog_offers o where o.item_id = i.id))) as p
+  from (select * from public.catalog_items
+         where ean between '7790000100000' and '7790000101999'
+           and public.catalog_item_ean(ean) = ean
+         order by ean
+         limit 50) i;
+
+select public.catalog_sync_upsert_catalog('10ad0000-0000-4000-8008-000000000001'::uuid, (select p from _perf_payload))
+
+Result  (cost=23.60..23.86 rows=1 width=32) (actual time=8.180..8.180 rows=1 loops=1)
+  Buffers: shared hit=2867 read=8 dirtied=9 written=1, local hit=356 dirtied=12 written=17
+  InitPlan 1
+    ->  Seq Scan on _perf_payload  (cost=0.00..23.60 rows=1360 width=32) (actual time=0.003..0.003 rows=1 loops=1)
+          Buffers: local hit=1
+Planning:
+  Buffers: shared hit=4
+Planning Time: 0.022 ms
+Execution Time: 8.188 ms
+
+
+-- Sentencias anidadas (auto_explain, pasada aparte):
+duration: 0.005 ms  plan:
+Query Text: select started_at, coalesce((feed ->> 'full')::boolean, force_full, false)
+                               from catalog_sync_runs where id = p_run
+Index Scan using catalog_sync_runs_pkey on catalog_sync_runs  (cost=0.14..8.17 rows=1 width=9) (actual time=0.004..0.004 rows=1 loops=1)
+  Index Cond: (id = '10ad0000-0000-4000-8008-000000000001'::uuid)
+  Buffers: shared hit=2
+duration: 0.008 ms  plan:
+Query Text: SELECT * FROM pg_event_trigger_ddl_commands()
+Function Scan on pg_event_trigger_ddl_commands  (cost=0.03..1.02 rows=100 width=149) (actual time=0.007..0.007 rows=1 loops=1)
+  Buffers: shared hit=3
+duration: 0.030 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100000'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.029..0.029 rows=1 loops=1)
+duration: 0.028 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100000'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.028..0.028 rows=1 loops=1)
+duration: 0.018 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100001'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.017..0.017 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100001'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100002'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.016..0.016 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100002'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100003'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.016..0.016 rows=1 loops=1)
+duration: 0.017 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100003'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.016..0.016 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100004'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100004'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100005'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100005'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.016 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100006'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100006'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.031 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100007'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.031..0.031 rows=1 loops=1)
+duration: 0.017 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100007'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.016..0.016 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100008'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100008'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100009'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.015 rows=1 loops=1)
+duration: 0.014 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100009'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100010'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100010'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.012..0.013 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100011'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100011'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100012'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100012'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100013'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100013'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100014'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.012 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100014'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.012..0.012 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100015'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100015'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100016'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100016'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100017'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100017'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.016..0.016 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100018'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100018'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100019'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100019'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100020'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100020'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100021'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100021'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100022'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.014 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100022'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100023'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100023'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100024'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100024'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.012..0.012 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100025'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100025'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.012..0.012 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100026'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.016..0.016 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100026'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100027'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100027'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.012 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100028'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.011..0.011 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100028'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100029'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.010 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100029'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100030'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100030'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.010 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100031'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100031'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.014 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100032'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.014 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100032'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100033'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100033'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.010 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100034'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100034'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.013..0.013 rows=1 loops=1)
+duration: 0.011 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100035'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.010 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100035'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.010 rows=1 loops=1)
+duration: 0.028 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100036'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.027..0.027 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100036'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.010 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100037'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.011 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100037'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100038'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.010 rows=1 loops=1)
+duration: 0.009 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100038'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.018 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100039'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.018..0.018 rows=1 loops=1)
+duration: 0.009 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100039'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100040'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.009 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100040'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.014 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100041'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100041'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.012..0.012 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100042'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.009 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100042'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100043'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.016 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100043'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100044'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.014..0.014 rows=1 loops=1)
+duration: 0.009 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100044'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.012 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100045'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.012..0.012 rows=1 loops=1)
+duration: 0.009 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100045'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.015 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100046'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.015..0.015 rows=1 loops=1)
+duration: 0.009 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100046'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 0.024 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100047'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.024..0.024 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100047'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.010..0.010 rows=1 loops=1)
+duration: 0.013 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100048'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.012..0.012 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100048'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.010 rows=1 loops=1)
+duration: 0.014 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100049'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.011..0.011 rows=1 loops=1)
+duration: 0.010 ms  plan:
+Query Text: 
+  select coalesce(catalog_normalize_gtin(p_raw), btrim(coalesce(p_raw, '')));
+
+Query Parameters: $1 = '7790000100049'
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=0.009..0.009 rows=1 loops=1)
+duration: 5.492 ms  plan:
+Query Text: insert into _sync_items
+  select distinct on (k.ean, k.scope, k.codigo)
+         null::bigint, k.ean, k.scope, k.codigo, left(btrim(r.titulo), 160), nullif(btrim(r.descripcion), ''),
+         nullif(btrim(r.marca), ''), nullif(btrim(r.categoria_path), ''),
+         case when jsonb_typeof(r.atributos) = 'array' and jsonb_array_length(r.atributos) > 0 then r.atributos end,
+         case when jsonb_typeof(r.medidas) = 'object' and r.medidas <> '{}'::jsonb then r.medidas end,
+         nullif(btrim(r.foto_url), ''),
+         case when jsonb_typeof(r.fotos) = 'array' and jsonb_array_length(r.fotos) > 0 then r.fotos end,
+         r.fuentes, r.feed_updated_at,
+         case when jsonb_typeof(r.ofertas) = 'array' then r.ofertas else '[]'::jsonb end
+    from jsonb_to_recordset(coalesce(p_items, '[]'::jsonb)) as r(
+           ean text, scope text, codigo_tienda text, titulo text, descripcion text, marca text,
+           categoria_path text, atributos jsonb, medidas jsonb, foto_url text, fotos jsonb, fuentes jsonb,
+           feed_updated_at timestamptz, ofertas jsonb)
+   cross join lateral (
+     select case
+              when nullif(btrim(r.ean), '') is null then null
+              when coalesce(btrim(r.scope), '') = '' then catalog_item_ean(r.ean)
+              else btrim(r.ean)
+            end as ean,
+            upper(coalesce(btrim(r.scope), '')) as scope,
+            case when nullif(btrim(r.ean), '') is null then nullif(btrim(r.codigo_tienda), '') end as codigo
+   ) k
+   where nullif(btrim(r.titulo), '') is not null
+     and (k.ean is not null or (k.scope <> '' and k.codigo is not null))
+   order by k.ean, k.scope, k.codigo, r.feed_updated_at desc nulls last
+Insert on _sync_items  (cost=65.95..66.94 rows=0 width=0) (actual time=5.491..5.491 rows=0 loops=1)
+  Buffers: shared hit=6, local hit=56 dirtied=6 written=8
+  ->  Unique  (cost=65.95..66.94 rows=99 width=432) (actual time=5.322..5.334 rows=50 loops=1)
+        Buffers: shared hit=6
+        ->  Sort  (cost=65.95..66.20 rows=99 width=432) (actual time=5.322..5.324 rows=50 loops=1)
+              Sort Key: (CASE WHEN (NULLIF(btrim(r.ean), ''::text) IS NULL) THEN NULL::text WHEN (COALESCE(btrim(r.scope), ''::text) = ''::text) THEN catalog_item_ean(r.ean) ELSE btrim(r.ean) END), (upper(COALESCE(btrim(r.scope), ''::text))), (CASE WHEN (NULLIF(btrim(r.ean), ''::text) IS NULL) THEN NULLIF(btrim(r.codigo_tienda), ''::text) ELSE NULL::text END), r.feed_updated_at DESC NULLS LAST
+              Sort Method: quicksort  Memory: 55kB
+              Buffers: shared hit=6
+              ->  Function Scan on jsonb_to_recordset r  (cost=0.00..62.67 rows=99 width=432) (actual time=0.364..5.169 rows=50 loops=1)
+                    Filter: ((NULLIF(btrim(titulo), ''::text) IS NOT NULL) AND ((CASE WHEN (NULLIF(btrim(ean), ''::text) IS NULL) THEN NULL::text WHEN (COALESCE(btrim(scope), ''::text) = ''::text) THEN catalog_item_ean(ean) ELSE btrim(ean) END IS NOT NULL) OR ((upper(COALESCE(btrim(scope), ''::text)) <> ''::text) AND (CASE WHEN (NULLIF(btrim(ean), ''::text) IS NULL) THEN NULLIF(btrim(codigo_tienda), ''::text) ELSE NULL::text END IS NOT NULL))))
+duration: 0.247 ms  plan:
+Query Text: with up as (
+    insert into catalog_items as ci (ean, store_scope, titulo, descripcion, marca, categoria_path,
+                                     atributos, medidas, foto_url, fotos, fuentes, feed_updated_at)
+    select ean, scope, titulo, descripcion, marca, categoria_path, atributos, medidas, foto_url,
+           fotos, fuentes, feed_updated_at
+      from _sync_items
+     where ean is not null
+    on conflict (ean, store_scope) do update
+       set titulo = excluded.titulo,
+           descripcion = excluded.descripcion,
+           marca = excluded.marca,
+           categoria_path = excluded.categoria_path,
+           atributos = excluded.atributos,
+           medidas = excluded.medidas,
+           foto_url = excluded.foto_url,
+           fotos = excluded.fotos,
+           fuentes = excluded.fuentes,
+           feed_updated_at = excluded.feed_updated_at
+     where (ci.titulo, ci.descripcion, ci.marca, ci.categoria_path, ci.atributos, ci.medidas,
+            ci.foto_url, ci.fotos)
+           is distinct from
+           (excluded.titulo, excluded.descripcion, excluded.marca, excluded.categoria_path,
+            excluded.atributos, excluded.medidas, excluded.foto_url, excluded.fotos)
+    returning (xmax = 0) as inserted
+  )
+  select count(*) filter (where inserted), count(*) filter (where not inserted)
+                      from up
+Aggregate  (cost=17.19..17.20 rows=1 width=16) (actual time=0.246..0.246 rows=1 loops=1)
+  Buffers: shared hit=309, local hit=5
+  CTE up
+    ->  Insert on catalog_items ci  (cost=0.00..12.97 rows=169 width=416) (actual time=0.244..0.245 rows=0 loops=1)
+          Conflict Resolution: UPDATE
+          Conflict Arbiter Indexes: catalog_items_ean_scope_key
+          Conflict Filter: ((ci.titulo IS DISTINCT FROM excluded.titulo) OR (ci.descripcion IS DISTINCT FROM excluded.descripcion) OR (ci.marca IS DISTINCT FROM excluded.marca) OR (ci.categoria_path IS DISTINCT FROM excluded.categoria_path) OR (ci.atributos IS DISTINCT FROM excluded.atributos) OR (ci.medidas IS DISTINCT FROM excluded.medidas) OR (ci.foto_url IS DISTINCT FROM excluded.foto_url) OR (ci.fotos IS DISTINCT FROM excluded.fotos))
+          Rows Removed by Conflict Filter: 50
+          Tuples Inserted: 0
+          Conflicting Tuples: 50
+          Buffers: shared hit=309, local hit=5
+          ->  Seq Scan on _sync_items  (cost=0.00..12.97 rows=169 width=416) (actual time=0.026..0.048 rows=50 loops=1)
+                Filter: (ean IS NOT NULL)
+                Buffers: shared hit=59, local hit=5
+  ->  CTE Scan on up  (cost=0.00..3.38 rows=169 width=1) (actual time=0.245..0.245 rows=0 loops=1)
+        Buffers: shared hit=309, local hit=5
+duration: 0.009 ms  plan:
+Query Text: with up as (
+    insert into catalog_items as ci (ean, store_scope, codigo_tienda, titulo, descripcion, marca,
+                                     categoria_path, atributos, medidas, foto_url, fotos, fuentes,
+                                     feed_updated_at)
+    select null, scope, codigo, titulo, descripcion, marca, categoria_path, atributos, medidas,
+           foto_url, fotos, fuentes, feed_updated_at
+      from _sync_items
+     where ean is null
+    on conflict (store_scope, codigo_tienda) where ean is null do update
+       set titulo = excluded.titulo,
+           descripcion = excluded.descripcion,
+           marca = excluded.marca,
+           categoria_path = excluded.categoria_path,
+           atributos = excluded.atributos,
+           medidas = excluded.medidas,
+           foto_url = excluded.foto_url,
+           fotos = excluded.fotos,
+           fuentes = excluded.fuentes,
+           feed_updated_at = excluded.feed_updated_at
+     where (ci.titulo, ci.descripcion, ci.marca, ci.categoria_path, ci.atributos, ci.medidas,
+            ci.foto_url, ci.fotos)
+           is distinct from
+           (excluded.titulo, excluded.descripcion, excluded.marca, excluded.categoria_path,
+            excluded.atributos, excluded.medidas, excluded.foto_url, excluded.fotos)
+    returning (xmax = 0) as inserted
+  )
+  select count(*) filter (where inserted), count(*) filter (where not inserted)
+                      from up
+Aggregate  (cost=11.73..11.74 rows=1 width=16) (actual time=0.007..0.008 rows=1 loops=1)
+  Buffers: local hit=5
+  CTE up
+    ->  Insert on catalog_items ci  (cost=0.00..11.71 rows=1 width=416) (actual time=0.006..0.007 rows=0 loops=1)
+          Conflict Resolution: UPDATE
+          Conflict Arbiter Indexes: catalog_items_tienda_codigo_key
+          Conflict Filter: ((ci.titulo IS DISTINCT FROM excluded.titulo) OR (ci.descripcion IS DISTINCT FROM excluded.descripcion) OR (ci.marca IS DISTINCT FROM excluded.marca) OR (ci.categoria_path IS DISTINCT FROM excluded.categoria_path) OR (ci.atributos IS DISTINCT FROM excluded.atributos) OR (ci.medidas IS DISTINCT FROM excluded.medidas) OR (ci.foto_url IS DISTINCT FROM excluded.foto_url) OR (ci.fotos IS DISTINCT FROM excluded.fotos))
+          Tuples Inserted: 0
+          Conflicting Tuples: 0
+          Buffers: local hit=5
+          ->  Seq Scan on _sync_items  (cost=0.00..11.71 rows=1 width=416) (actual time=0.006..0.006 rows=0 loops=1)
+                Filter: (ean IS NULL)
+                Rows Removed by Filter: 50
+                Buffers: local hit=5
+  ->  CTE Scan on up  (cost=0.00..0.02 rows=1 width=1) (actual time=0.007..0.007 rows=0 loops=1)
+        Buffers: local hit=5
+duration: 0.225 ms  plan:
+Query Text: update _sync_items s set item_id = i.id
+    from catalog_items i
+   where s.ean is not null and i.ean = s.ean and i.store_scope = s.scope
+Update on _sync_items s  (cost=0.42..1362.06 rows=0 width=0) (actual time=0.224..0.224 rows=0 loops=1)
+  Buffers: shared hit=200, local hit=163 dirtied=4 written=4
+  ->  Nested Loop  (cost=0.42..1362.06 rows=1 width=20) (actual time=0.012..0.127 rows=50 loops=1)
+        Buffers: shared hit=200, local hit=5
+        ->  Seq Scan on _sync_items s  (cost=0.00..11.70 rows=169 width=70) (actual time=0.004..0.011 rows=50 loops=1)
+              Filter: (ean IS NOT NULL)
+              Buffers: local hit=5
+        ->  Index Scan using catalog_items_ean_scope_key on catalog_items i  (cost=0.42..7.99 rows=1 width=29) (actual time=0.002..0.002 rows=1 loops=50)
+              Index Cond: ((ean = s.ean) AND (store_scope = s.scope))
+              Buffers: shared hit=200
+duration: 0.012 ms  plan:
+Query Text: update _sync_items s set item_id = i.id
+    from catalog_items i
+   where s.ean is null and i.ean is null and i.store_scope = s.scope and i.codigo_tienda = s.codigo
+Update on _sync_items s  (cost=0.12..17.61 rows=0 width=0) (actual time=0.012..0.012 rows=0 loops=1)
+  Buffers: local hit=9
+  ->  Nested Loop  (cost=0.12..17.61 rows=1 width=20) (actual time=0.011..0.012 rows=0 loops=1)
+        Join Filter: ((s.scope = i.store_scope) AND (s.codigo = i.codigo_tienda))
+        Buffers: local hit=9
+        ->  Seq Scan on _sync_items s  (cost=0.00..11.70 rows=1 width=70) (actual time=0.011..0.011 rows=0 loops=1)
+              Filter: (ean IS NULL)
+              Rows Removed by Filter: 50
+              Buffers: local hit=9
+        ->  Index Scan using catalog_items_tienda_codigo_key on catalog_items i  (cost=0.12..5.89 rows=1 width=47) (never executed)
+              Filter: (ean IS NULL)
+duration: 0.008 ms  plan:
+Query Text: SELECT * FROM pg_event_trigger_ddl_commands()
+Function Scan on pg_event_trigger_ddl_commands  (cost=0.03..1.02 rows=100 width=149) (actual time=0.007..0.007 rows=1 loops=1)
+  Buffers: shared hit=3
+duration: 0.669 ms  plan:
+Query Text: insert into _sync_offers
+  select distinct on (x.store_key, s.item_id, x.vendedor_key)
+         s.item_id, x.store_key, x.vendedor_key, x.vendedor, x.ean_origen, x.id_origen,
+         x.precio, x.precio_lista, x.disponible, x.estado, x.url, x.first_seen_at, x.last_seen_at
+    from _sync_items s
+   cross join lateral (
+     select upper(btrim(o.store_key)) as store_key,
+            coalesce(btrim(o.vendedor_key), '') as vendedor_key,
+            case when coalesce(btrim(o.vendedor_key), '') = '' then null else nullif(btrim(o.vendedor), '') end as vendedor,
+            coalesce(nullif(btrim(o.ean_origen), ''), s.ean) as ean_origen,
+            nullif(btrim(o.id_origen), '') as id_origen,
+            case when o.precio >= 0 and o.precio < 1e10 then round(o.precio, 2) end as precio,
+            case when o.precio_lista >= 0 and o.precio_lista < 1e10 then round(o.precio_lista, 2) end as precio_lista,
+            coalesce(o.disponible, false) as disponible,
+            nullif(btrim(o.estado), '') as estado,
+            nullif(btrim(o.url), '') as url,
+            o.first_seen_at, o.last_seen_at
+       from jsonb_to_recordset(s.ofertas) as o(
+              store_key text, vendedor_key text, vendedor text, ean_origen text, id_origen text,
+              precio numeric, precio_lista numeric, disponible boolean, estado text, url text,
+              first_seen_at timestamptz, last_seen_at timestamptz)
+   ) x
+    join catalog_stores cs on cs.key = x.store_key
+   where s.item_id is not null
+   order by x.store_key, s.item_id, x.vendedor_key, x.disponible desc, coalesce(nullif(x.precio, 0), 1e15)
+Insert on _sync_offers  (cost=445.91..479.71 rows=0 width=0) (actual time=0.667..0.669 rows=0 loops=1)
+  Buffers: shared hit=12, local hit=109 dirtied=2 written=5
+  ->  Subquery Scan on "*SELECT*"  (cost=445.91..479.71 rows=1690 width=313) (actual time=0.506..0.536 rows=100 loops=1)
+        Buffers: shared hit=12, local hit=9
+        ->  Unique  (cost=445.91..462.81 rows=1690 width=345) (actual time=0.506..0.522 rows=100 loops=1)
+              Buffers: shared hit=12, local hit=9
+              ->  Sort  (cost=445.91..450.13 rows=1690 width=345) (actual time=0.505..0.510 rows=100 loops=1)
+                    Sort Key: (upper(btrim(o.store_key))), s.item_id, (COALESCE(btrim(o.vendedor_key), ''::text)), (COALESCE(o.disponible, false)) DESC, (COALESCE(NULLIF(CASE WHEN ((o.precio >= '0'::numeric) AND (o.precio < '10000000000'::numeric)) THEN round(o.precio, 2) ELSE NULL::numeric END, '0'::numeric), '1000000000000000'::numeric))
+                    Sort Method: quicksort  Memory: 32kB
+                    Buffers: shared hit=12, local hit=9
+                    ->  Nested Loop  (cost=1.23..355.30 rows=1690 width=345) (actual time=0.088..0.418 rows=100 loops=1)
+                          Buffers: shared hit=1, local hit=9
+                          ->  Seq Scan on _sync_items s  (cost=0.00..11.70 rows=169 width=72) (actual time=0.007..0.013 rows=50 loops=1)
+                                Filter: (item_id IS NOT NULL)
+                                Buffers: local hit=9
+                          ->  Hash Join  (cost=1.23..2.53 rows=10 width=305) (actual time=0.005..0.006 rows=2 loops=50)
+                                Hash Cond: (upper(btrim(o.store_key)) = cs.key)
+                                Buffers: shared hit=1
+                                ->  Function Scan on jsonb_to_recordset o  (cost=0.00..1.00 rows=100 width=305) (actual time=0.003..0.003 rows=2 loops=50)
+                                ->  Hash  (cost=1.10..1.10 rows=10 width=6) (actual time=0.010..0.011 rows=10 loops=1)
+                                      Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                                      Buffers: shared hit=1
+                                      ->  Seq Scan on catalog_stores cs  (cost=0.00..1.10 rows=10 width=6) (actual time=0.004..0.004 rows=10 loops=1)
+                                            Buffers: shared hit=1
+duration: 0.012 ms  plan:
+Query Text: select count(*)             from _sync_offers where not disponible and coalesce(estado, '') like 'FALTANTE%'
+Aggregate  (cost=12.88..12.89 rows=1 width=8) (actual time=0.011..0.011 rows=1 loops=1)
+  Buffers: local hit=2
+  ->  Seq Scan on _sync_offers  (cost=0.00..12.88 rows=1 width=0) (actual time=0.010..0.010 rows=0 loops=1)
+        Filter: ((NOT disponible) AND (COALESCE(estado, ''::text) ~~ 'FALTANTE%'::text))
+        Rows Removed by Filter: 100
+        Buffers: local hit=2
+duration: 0.452 ms  plan:
+Query Text: with up as (
+    insert into catalog_offers as co (item_id, store_key, vendedor_key, vendedor, ean_origen, id_origen,
+                                      precio, precio_lista, disponible, estado, url, first_seen_at,
+                                      last_seen_at, feed_seen_at)
+    select item_id, store_key, vendedor_key, vendedor, ean_origen, id_origen, precio, precio_lista,
+           disponible, estado, url, first_seen_at, last_seen_at, v_started
+      from _sync_offers
+    on conflict (store_key, item_id, vendedor_key) do update
+       set vendedor = excluded.vendedor,
+           ean_origen = excluded.ean_origen,
+           id_origen = excluded.id_origen,
+           precio = excluded.precio,
+           precio_lista = excluded.precio_lista,
+           disponible = excluded.disponible,
+           estado = excluded.estado,
+           url = excluded.url,
+           first_seen_at = coalesce(co.first_seen_at, excluded.first_seen_at),
+           last_seen_at = coalesce(excluded.last_seen_at, co.last_seen_at),
+           feed_seen_at = excluded.feed_seen_at,
+           updated_at = case
+             when (co.precio, co.precio_lista, co.disponible, co.estado, co.url, co.vendedor,
+                   co.ean_origen, co.id_origen)
+                  is distinct from
+                  (excluded.precio, excluded.precio_lista, excluded.disponible, excluded.estado,
+                   excluded.url, excluded.vendedor, excluded.ean_origen, excluded.id_origen)
+             then now() else co.updated_at end
+     -- OPS-57: una oferta igual NO se reescribe (antes cada oferta recibida
+     -- generaba una versión nueva de la fila por feed_seen_at / last_seen_at:
+     -- ~1M de filas reescritas en una completa). Se escribe si cambió un dato,
+     -- si falta una fecha de primera/última vista, o en una lectura COMPLETA
+     -- si todavía no tiene la marca de esta corrida (la necesita el cierre para
+     -- marcar faltantes). Reprocesar una página ya guardada no escribe nada.
+     where (co.precio, co.precio_lista, co.disponible, co.estado, co.url, co.vendedor,
+            co.ean_origen, co.id_origen)
+           is distinct from
+           (excluded.precio, excluded.precio_lista, excluded.disponible, excluded.estado,
+            excluded.url, excluded.vendedor, excluded.ean_origen, excluded.id_origen)
+        or (v_full and co.feed_seen_at is distinct from excluded.feed_seen_at)
+        or (co.first_seen_at is null and excluded.first_seen_at is not null)
+        or (co.last_seen_at is null and excluded.last_seen_at is not null)
+    returning co.store_key, (xmax = 0) as inserted, (co.updated_at = now()) as changed
+  ), agg as (
+    select up.store_key,
+           count(*) filter (where up.inserted) as nuevas,
+           count(*) filter (where not up.inserted and up.changed) as actualizadas,
+           count(*) as escritas
+      from up group by up.store_key
+  ), falt as (
+    select so.store_key, count(*) as faltantes
+      from _sync_offers so
+     where not so.disponible and coalesce(so.estado, '') like 'FALTANTE%'
+     group by so.store_key
+  )
+  select coalesce(sum(a.nuevas), 0), coalesce(sum(a.actualizadas), 0), coalesce(sum(a.escritas), 0),
+         coalesce(jsonb_object_agg(coalesce(a.store_key, f.store_key), jsonb_build_object(
+           'nuevas', coalesce(a.nuevas, 0), 'actualizadas', coalesce(a.actualizadas, 0),
+           'faltantes', coalesce(f.faltantes, 0))), '{}'::jsonb)
+                                                                from agg a
+    full join falt f on f.store_key = a.store_key
+Aggregate  (cost=35.19..35.20 rows=1 width=128) (actual time=0.448..0.449 rows=1 loops=1)
+  Buffers: shared hit=608, local hit=4
+  CTE up
+    ->  Insert on catalog_offers co  (cost=0.00..15.18 rows=230 width=313) (actual time=0.409..0.409 rows=0 loops=1)
+          Conflict Resolution: UPDATE
+          Conflict Arbiter Indexes: catalog_offers_store_item_seller_key
+          Conflict Filter: ((co.precio IS DISTINCT FROM excluded.precio) OR (co.precio_lista IS DISTINCT FROM excluded.precio_lista) OR (co.disponible IS DISTINCT FROM excluded.disponible) OR (co.estado IS DISTINCT FROM excluded.estado) OR (co.url IS DISTINCT FROM excluded.url) OR (co.vendedor IS DISTINCT FROM excluded.vendedor) OR (co.ean_origen IS DISTINCT FROM excluded.ean_origen) OR (co.id_origen IS DISTINCT FROM excluded.id_origen) OR ((co.first_seen_at IS NULL) AND (excluded.first_seen_at IS NOT NULL)) OR ((co.last_seen_at IS NULL) AND (excluded.last_seen_at IS NOT NULL)))
+          Rows Removed by Conflict Filter: 100
+          Tuples Inserted: 0
+          Conflicting Tuples: 100
+          Buffers: shared hit=608, local hit=2
+          ->  Seq Scan on _sync_offers  (cost=0.00..15.18 rows=230 width=313) (actual time=0.024..0.071 rows=100 loops=1)
+                Buffers: shared hit=108, local hit=2
+  ->  Hash Full Join  (cost=19.82..19.94 rows=5 width=96) (actual time=0.446..0.447 rows=0 loops=1)
+        Hash Cond: (up.store_key = so.store_key)
+        Buffers: shared hit=608, local hit=4
+        ->  HashAggregate  (cost=6.90..6.95 rows=5 width=56) (actual time=0.410..0.410 rows=0 loops=1)
+              Group Key: up.store_key
+              Batches: 1  Memory Usage: 24kB
+              Buffers: shared hit=608, local hit=2
+              ->  CTE Scan on up  (cost=0.00..4.60 rows=230 width=34) (actual time=0.409..0.409 rows=0 loops=1)
+                    Buffers: shared hit=608, local hit=2
+        ->  Hash  (cost=12.90..12.90 rows=1 width=40) (actual time=0.022..0.022 rows=0 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 8kB
+              Buffers: local hit=2
+              ->  GroupAggregate  (cost=12.88..12.90 rows=1 width=40) (actual time=0.022..0.022 rows=0 loops=1)
+                    Group Key: so.store_key
+                    Buffers: local hit=2
+                    ->  Sort  (cost=12.88..12.89 rows=1 width=32) (actual time=0.022..0.022 rows=0 loops=1)
+                          Sort Key: so.store_key
+                          Sort Method: quicksort  Memory: 25kB
+                          Buffers: local hit=2
+                          ->  Seq Scan on _sync_offers so  (cost=0.00..12.88 rows=1 width=32) (actual time=0.009..0.009 rows=0 loops=1)
+                                Filter: ((NOT disponible) AND (COALESCE(estado, ''::text) ~~ 'FALTANTE%'::text))
+                                Rows Removed by Filter: 100
+                                Buffers: local hit=2
+duration: 13.269 ms  plan:
+Query Text: explain (analyze, buffers, verbose off, costs on, timing on, summary on)
+select public.catalog_sync_upsert_catalog('10ad0000-0000-4000-8008-000000000001'::uuid, (select p from _perf_payload));
+Result  (cost=23.60..23.86 rows=1 width=32) (actual time=13.267..13.268 rows=1 loops=1)
+  Buffers: shared hit=2895 read=4 dirtied=9, local hit=356 dirtied=12 written=17
+  InitPlan 1
+    ->  Seq Scan on _perf_payload  (cost=0.00..23.60 rows=1360 width=32) (actual time=0.003..0.003 rows=1 loops=1)
+          Buffers: local hit=1

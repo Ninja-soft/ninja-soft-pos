@@ -312,7 +312,7 @@ analyze public.catalog_offers;`;
 /**
  * Cierre previo a OPS-67 (20261115200000, ADR-118), para comparar en la misma
  * base: marcaba faltantes con un join a _close_page, que no tiene estadísticas
- * (es temporal) y deja al planner suponer un tercio de la página como vieja.
+ * (es temporal) y deja al planner suponer vieja la mitad de la página.
  * La vigente (20270209170000) usa `id = any(array(...))`. Se recrea como
  * postgres dentro de la transacción del caso (el rollback la descarta).
  */

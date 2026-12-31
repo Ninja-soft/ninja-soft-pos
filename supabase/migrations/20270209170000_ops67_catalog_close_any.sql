@@ -1,11 +1,12 @@
 -- =============================================================================
--- 20270209170000_ops67_catalog_close_any  (OPS-67 · ADR-279)
+-- 20270209170000_ops67_catalog_close_any  (OPS-67 · ADR-281)
 --
 -- catalog_sync_close_store_batch (20261115200000, ADR-118) marca faltantes con
 --   update catalog_offers o ... from _close_page c where c.stale and o.id = c.id
--- _close_page es una tabla temporal sin estadísticas: el planner estima un
--- tercio de la página como vieja aunque en una completa normal casi todas las
--- ofertas vinieron en el feed. En explain-hot (seed-perf, 400k ofertas), con un
+-- _close_page es una tabla temporal sin estadísticas: el planner supone vieja
+-- la mitad de la página (6.784 de las 13.568 filas que estima por tamaño para
+-- un lote de 20.000), aunque en una completa normal casi todas las ofertas
+-- vinieron en el feed. En explain-hot (seed-perf, 400k ofertas), con un
 -- lote de 20.000 y 500 viejas elige un hash join con seq scan de las 400k
 -- ofertas (112 ms de los 116 ms del lote); en prod la tabla es 3 veces más
 -- grande (1,2 M filas, 500 MB). Con `o.id = any (array(select ...))` el plan es
@@ -68,7 +69,7 @@ begin
 
   if coalesce(p_full, false) then
     -- OPS-67: por id = any(array) y no con join a _close_page (temporal, sin
-    -- estadísticas: el planner suponía la mitad de la página vieja y con
+    -- estadísticas: el planner suponía vieja la mitad de la página y con
     -- 20.000 filas elegía un hash join con seq scan de todo catalog_offers).
     update catalog_offers o
        set disponible = false, estado = 'FALTANTE_EN_FEED', updated_at = now()

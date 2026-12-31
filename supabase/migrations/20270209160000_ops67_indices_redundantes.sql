@@ -1,5 +1,5 @@
 -- =============================================================================
--- 20270209160000_ops67_indices_redundantes  (OPS-67 · ADR-279)
+-- 20270209160000_ops67_indices_redundantes  (OPS-67 · ADR-281)
 --
 -- OPS-44 (docs/perf/explain-rpc-calientes-2026-12-30.md §2 y §3.6) encontró
 -- índices btree redundantes en prod. Recalculado en OPS-67 con una consulta

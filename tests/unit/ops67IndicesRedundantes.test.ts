@@ -1,5 +1,5 @@
 // @vitest-environment node
-// OPS-67 (ADR-279): índices btree redundantes borrados en
+// OPS-67 (ADR-281): índices btree redundantes borrados en
 // 20270209160000_ops67_indices_redundantes. Cada uno tiene que existir en las
 // migraciones anteriores y, después de borrarlo, sus columnas tienen que
 // seguir cubiertas como prefijo inicial por el índice que lo reemplaza, con el

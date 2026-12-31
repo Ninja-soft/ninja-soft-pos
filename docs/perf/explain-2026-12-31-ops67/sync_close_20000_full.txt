@@ -1,0 +1,80 @@
+-- catalog_sync_close_store_batch(PERF_A, 20000, completa: marca faltantes) (como definer)
+-- setup (postgres, misma transacción):
+insert into public.catalog_sync_runs (id, trigger, status, force_full, started_at, feed)
+values ('10ad0000-0000-4000-8008-000000000001', 'manual', 'ok', true, now(), jsonb_build_object('full', true));
+
+select public.catalog_sync_close_store_batch('10ad0000-0000-4000-8008-000000000001'::uuid, 'PERF_A', true, null, null, 20000, 0)
+
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=148.943..148.944 rows=1 loops=1)
+  Buffers: shared hit=259379 read=342 dirtied=551 written=433, local hit=20636 dirtied=128 written=131
+Planning Time: 0.012 ms
+Execution Time: 148.952 ms
+
+
+-- Sentencias anidadas (auto_explain, pasada aparte):
+duration: 0.011 ms  plan:
+Query Text: select started_at                from catalog_sync_runs where id = p_run
+Index Scan using catalog_sync_runs_pkey on catalog_sync_runs  (cost=0.14..8.16 rows=1 width=8) (actual time=0.006..0.006 rows=1 loops=1)
+  Index Cond: (id = '10ad0000-0000-4000-8008-000000000001'::uuid)
+  Buffers: shared hit=2
+duration: 0.023 ms  plan:
+Query Text: SELECT * FROM pg_event_trigger_ddl_commands()
+Function Scan on pg_event_trigger_ddl_commands  (cost=0.03..1.02 rows=100 width=149) (actual time=0.022..0.022 rows=1 loops=1)
+  Buffers: shared hit=3
+duration: 23.929 ms  plan:
+Query Text: insert into _close_page
+  select o.id, o.item_id, o.vendedor_key,
+         (o.feed_seen_at is null or o.feed_seen_at < v_started)
+           and (o.disponible or coalesce(o.estado, '') not like 'FALTANTE%')
+    from catalog_offers o
+   where o.store_key = v_store
+     and (o.item_id, o.vendedor_key) > (coalesce(p_after_item, -1), coalesce(p_after_vendor, ''))
+   order by o.item_id, o.vendedor_key
+   limit v_limit
+Insert on _close_page  (cost=0.74..6382.56 rows=0 width=0) (actual time=23.927..23.928 rows=0 loops=1)
+  Buffers: shared hit=23287, local hit=20252 dirtied=128 written=131
+  ->  Limit  (cost=0.74..6382.56 rows=20000 width=18) (actual time=0.064..19.865 rows=20000 loops=1)
+        Buffers: shared hit=23287
+        ->  Incremental Sort  (cost=0.74..27873.00 rows=87349 width=18) (actual time=0.063..18.729 rows=20000 loops=1)
+              Sort Key: o.item_id, o.vendedor_key
+              Presorted Key: o.item_id
+              Full-sort Groups: 625  Sort Method: quicksort  Average Memory: 27kB  Peak Memory: 27kB
+              Buffers: shared hit=23287
+              ->  Index Scan using catalog_offers_item_idx on catalog_offers o  (cost=0.42..24256.73 rows=87349 width=18) (actual time=0.012..16.254 rows=20001 loops=1)
+                    Index Cond: ((item_id >= '-1'::bigint) AND (store_key = 'PERF_A'::text))
+                    Filter: (ROW(item_id, vendedor_key) > ROW('-1'::bigint, ''::text))
+                    Buffers: shared hit=23278
+duration: 2.194 ms  plan:
+Query Text: select count(*) filter (where vendedor_key = '')                 from _close_page
+Aggregate  (cost=331.52..331.53 rows=1 width=8) (actual time=2.193..2.193 rows=1 loops=1)
+  Buffers: local hit=128
+  ->  Seq Scan on _close_page  (cost=0.00..263.68 rows=13568 width=32) (actual time=0.007..0.982 rows=20000 loops=1)
+        Buffers: local hit=128
+duration: 2.510 ms  plan:
+Query Text: select item_id, vendedor_key                                     from _close_page order by item_id desc, vendedor_key desc limit 1
+Limit  (cost=331.52..331.52 rows=1 width=40) (actual time=2.509..2.509 rows=1 loops=1)
+  Buffers: local hit=128
+  ->  Sort  (cost=331.52..365.44 rows=13568 width=40) (actual time=2.508..2.508 rows=1 loops=1)
+        Sort Key: item_id DESC, vendedor_key DESC
+        Sort Method: top-N heapsort  Memory: 25kB
+        Buffers: local hit=128
+        ->  Seq Scan on _close_page  (cost=0.00..263.68 rows=13568 width=40) (actual time=0.005..1.214 rows=20000 loops=1)
+              Buffers: local hit=128
+duration: 120.767 ms  plan:
+Query Text: update catalog_offers o
+       set disponible = false, estado = 'FALTANTE_EN_FEED', updated_at = now()
+     where o.id = any (array(select c.id from _close_page c where c.stale))
+Update on catalog_offers o  (cost=264.10..312.11 rows=0 width=0) (actual time=120.764..120.765 rows=0 loops=1)
+  Buffers: shared hit=238110 dirtied=221 written=221, local hit=128
+  InitPlan 1
+    ->  Seq Scan on _close_page c  (cost=0.00..263.68 rows=6784 width=8) (actual time=0.004..1.378 rows=20000 loops=1)
+          Filter: stale
+          Buffers: local hit=128
+  ->  Index Scan using catalog_offers_pkey on catalog_offers o  (cost=0.42..48.43 rows=10 width=47) (actual time=3.114..15.553 rows=20000 loops=1)
+        Index Cond: (id = ANY ((InitPlan 1).col1))
+        Buffers: shared hit=25876, local hit=128
+duration: 153.806 ms  plan:
+Query Text: explain (analyze, buffers, verbose off, costs on, timing on, summary on)
+select public.catalog_sync_close_store_batch('10ad0000-0000-4000-8008-000000000001'::uuid, 'PERF_A', true, null, null, 20000, 0);
+Result  (cost=0.00..0.26 rows=1 width=32) (actual time=153.804..153.804 rows=1 loops=1)
+  Buffers: shared hit=262566 read=7 dirtied=228 written=221, local hit=20636 dirtied=128 written=131

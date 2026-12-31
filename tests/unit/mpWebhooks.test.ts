@@ -89,6 +89,35 @@ function createFakeDb(
   const writes: Write[] = [];
   const rpcCalls: Row[] = [];
 
+  /**
+   * PAY-25: _payment_link_record / _mp_intent_extra_payment como en la
+   * migración: un intent hijo por mp_payment_id del negocio (idempotente).
+   */
+  const simulateRecord = (fn: string, args: Row): { data: unknown; error: unknown } => {
+    const intents = tables.mp_payment_intents;
+    const pid = String(args.p_mp_payment_id);
+    let tenant: unknown;
+    let child: Row;
+    if (fn === "_payment_link_record") {
+      const link = (tables.payment_links ?? []).find((l) => l.id === args.p_link);
+      if (!link) return { data: { ok: false, error: "payment_link_not_found" }, error: null };
+      tenant = link.tenant_id;
+      child = { purpose: "payment_link", link_id: link.id };
+    } else {
+      const parent = intents.find((r) => r.id === args.p_intent);
+      if (!parent) return { data: { ok: false, error: "intent_not_found" }, error: null };
+      if (parent.mp_payment_id === pid) return { data: { ok: true, duplicate: true }, error: null };
+      tenant = parent.tenant_id;
+      child = { purpose: "extra_payment", parent_intent_id: parent.id, review_reason: "duplicate_payment" };
+    }
+    const existing = intents.find((r) => r.tenant_id === tenant && r.mp_payment_id === pid);
+    if (existing) return { data: { ok: true, duplicate: true, intent_id: existing.id }, error: null };
+    const row: Row = { id: `child-${intents.length + 1}`, tenant_id: tenant, status: "approved", amount: args.p_amount, mp_payment_id: pid, ...child };
+    intents.push(row);
+    writes.push({ table: "mp_payment_intents", op: "insert", values: row, affected: 1 });
+    return { data: { ok: true, duplicate: false, intent_id: row.id }, error: null };
+  };
+
   const db = {
     /**
      * PAY-28: _mp_intent_transition como en la migración: update del intent
@@ -101,6 +130,12 @@ function createFakeDb(
       const run = (): { data: unknown; error: unknown } => {
         if (opts.rpcMissing) {
           return { data: null, error: { code: "PGRST202", message: `Could not find the function public.${fn}` } };
+        }
+        if (fn === "_payment_link_record" || fn === "_mp_intent_extra_payment") {
+          rpcCalls.push({ fn, ...args });
+          const injectedRec = fault("rpc", "insert");
+          if (injectedRec) return { data: null, error: { message: injectedRec } };
+          return simulateRecord(fn, args);
         }
         if (fn !== "_mp_intent_transition") return { data: null, error: { message: `rpc ${fn} no simulada` } };
         rpcCalls.push(args);
@@ -1914,5 +1949,186 @@ describe("PAY-28 · mpNoticeTimeMs", () => {
     expect(mpNoticeTimeMs({ date_created: "no es fecha" }, null, now)).toBeNull();
     expect(mpNoticeTimeMs(null, `ts=${now + 3_600_000},v1=x`, now)).toBeNull();
     expect(mpNoticeTimeMs(null, "v1=abc", now)).toBeNull();
+  });
+});
+
+// ===========================================================================
+// PAY-25 (ADR-300): links reutilizables (?link) y segundo pago de un link de un
+// solo uso (deuda de ADR-297). Pagos de MP sintéticos.
+// ===========================================================================
+describe("PAY-25 · mp_webhook con ?link y pagos extra", () => {
+  const LINK = "5a5a5a5a-1111-4222-8333-444444444444";
+  const linkRow = (extra: Row = {}): Row => ({ id: LINK, tenant_id: TENANT, amount: 2500, mp_env: "prod", secret_store_id: null, ...extra });
+  const linkDelivery = (pid: string, query = `link=${LINK}&env=prod&data.id=${pid}&type=payment`): Delivery => ({
+    method: "POST",
+    query,
+    headers: { "content-type": "application/json" },
+    body: { type: "payment", data: { id: pid } },
+  });
+  const mpPay = (pid: string, extra: Row = {}) => ({
+    [`/v1/payments/${pid}`]: {
+      body: { id: Number(pid), status: "approved", external_reference: LINK, transaction_amount: 2500, date_approved: "2026-12-31T10:00:00.000-03:00", ...extra },
+    },
+  });
+
+  it("pago aprobado de un link fijo: re-lee el pago y lo registra una sola vez aunque MP avise 5 veces", async () => {
+    const fake = createFakeDb({ payment_links: [linkRow()], payment_secrets: [SECRETS] });
+    const mp = createFakeMp(mpPay("70000000001"));
+    for (let i = 0; i < 5; i++) {
+      const { wh, state } = createWh();
+      const res = await handleMpWebhook(toRequest("mp_webhook", linkDelivery("70000000001")), wh, paymentDeps(fake.db, mp.fetchMp));
+      expect(await bodyOf(res)).toEqual(OK_200);
+      expect(state).toMatchObject({ tenant: TENANT, done: true, failures: [] });
+    }
+    expect(mp.calls[0]).toEqual({ url: "https://api.mercadopago.com/v1/payments/70000000001", auth: `Bearer ${TOKEN}` });
+    expect(fake.rpcCalls).toHaveLength(5);
+    expect(fake.rpcCalls[0]).toMatchObject({
+      fn: "_payment_link_record",
+      p_link: LINK,
+      p_mp_payment_id: "70000000001",
+      p_amount: 2500,
+      p_paid_at: "2026-12-31T10:00:00.000-03:00",
+      p_env: "prod",
+    });
+    const children = fake.tables.mp_payment_intents.filter((r) => r.link_id === LINK);
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({ purpose: "payment_link", status: "approved", mp_payment_id: "70000000001" });
+  });
+
+  it("dos pagos distintos del mismo link: dos registros", async () => {
+    const fake = createFakeDb({ payment_links: [linkRow()], payment_secrets: [SECRETS] });
+    const mp = createFakeMp({ ...mpPay("70000000011"), ...mpPay("70000000012") });
+    for (const pid of ["70000000011", "70000000012"]) {
+      const { wh } = createWh();
+      await handleMpWebhook(toRequest("mp_webhook", linkDelivery(pid)), wh, paymentDeps(fake.db, mp.fetchMp));
+    }
+    expect(fake.tables.mp_payment_intents.filter((r) => r.link_id === LINK).map((r) => r.mp_payment_id)).toEqual([
+      "70000000011",
+      "70000000012",
+    ]);
+  });
+
+  it("antifraude: otro external_reference o monto distinto en un link fijo → 200 sin registrar", async () => {
+    const fake = createFakeDb({ payment_links: [linkRow()], payment_secrets: [SECRETS] });
+    const other = createFakeMp(mpPay("70000000021", { external_reference: "otro" }));
+    const r1 = createWh();
+    expect(await bodyOf(await handleMpWebhook(toRequest("mp_webhook", linkDelivery("70000000021")), r1.wh, paymentDeps(fake.db, other.fetchMp)))).toEqual(OK_200);
+
+    const log = { error: vi.fn() };
+    const cheap = createFakeMp(mpPay("70000000022", { transaction_amount: 10 }));
+    const r2 = createWh();
+    expect(await bodyOf(await handleMpWebhook(toRequest("mp_webhook", linkDelivery("70000000022")), r2.wh, paymentDeps(fake.db, cheap.fetchMp, log)))).toEqual(OK_200);
+    expect(r2.state.failures).toEqual(["amount_mismatch"]);
+    expect(log.error).toHaveBeenCalledWith("[mp_webhook] link amount_mismatch (NOT recording)", expect.objectContaining({ paid: 10 }));
+    expect(fake.rpcCalls).toHaveLength(0);
+  });
+
+  it("link de monto abierto: registra lo que pagó el cliente", async () => {
+    const fake = createFakeDb({ payment_links: [linkRow({ amount: null })], payment_secrets: [SECRETS] });
+    const mp = createFakeMp(mpPay("70000000031", { transaction_amount: 777.5 }));
+    const { wh, state } = createWh();
+    await handleMpWebhook(toRequest("mp_webhook", linkDelivery("70000000031")), wh, paymentDeps(fake.db, mp.fetchMp));
+    expect(state.done).toBe(true);
+    expect(fake.rpcCalls[0]).toMatchObject({ fn: "_payment_link_record", p_amount: 777.5 });
+  });
+
+  it("pago rechazado de un link: no registra nada", async () => {
+    const fake = createFakeDb({ payment_links: [linkRow()], payment_secrets: [SECRETS] });
+    const mp = createFakeMp(mpPay("70000000041", { status: "rejected" }));
+    const { wh, state } = createWh();
+    expect(await bodyOf(await handleMpWebhook(toRequest("mp_webhook", linkDelivery("70000000041")), wh, paymentDeps(fake.db, mp.fetchMp)))).toEqual(OK_200);
+    expect(state.done).toBe(true);
+    expect(fake.rpcCalls).toHaveLength(0);
+  });
+
+  it("link desconocido, id de link o de pago con formato inválido: 200 sin llamar a MP", async () => {
+    const fake = createFakeDb({ payment_links: [], payment_secrets: [SECRETS] });
+    const mp = createFakeMp(mpPay("70000000051"));
+    for (const d of [
+      linkDelivery("70000000051"),
+      linkDelivery("70000000051", `link=no-es-uuid&data.id=70000000051&type=payment`),
+      linkDelivery("abc", `link=${LINK}&data.id=abc&type=payment`),
+    ]) {
+      const { wh } = createWh();
+      expect(await bodyOf(await handleMpWebhook(toRequest("mp_webhook", d), wh, paymentDeps(fake.db, mp.fetchMp)))).toEqual(OK_200);
+    }
+    expect(mp.calls).toHaveLength(0);
+  });
+
+  it("error de la base al registrar el pago del link: 503 para que MP reintente", async () => {
+    const fake = createFakeDb(
+      { payment_links: [linkRow()], payment_secrets: [SECRETS] },
+      { faults: [{ table: "rpc", op: "insert", message: "db down", times: 1 }] },
+    );
+    const mp = createFakeMp(mpPay("70000000061"));
+    const first = createWh();
+    expect(await bodyOf(await handleMpWebhook(toRequest("mp_webhook", linkDelivery("70000000061")), first.wh, paymentDeps(fake.db, mp.fetchMp)))).toEqual(RETRY_503);
+    const again = createWh();
+    expect(await bodyOf(await handleMpWebhook(toRequest("mp_webhook", linkDelivery("70000000061")), again.wh, paymentDeps(fake.db, mp.fetchMp)))).toEqual(OK_200);
+    expect(fake.tables.mp_payment_intents.filter((r) => r.link_id === LINK)).toHaveLength(1);
+  });
+
+  describe("link de un solo uso pagado dos veces (ADR-297)", () => {
+    const intent = paymentApproved.intent;
+    const secondPid = "91234567891";
+    const second: Delivery = {
+      ...paymentApproved.request,
+      query: `intent=${intent.id}&data.id=${secondPid}&type=payment`,
+      body: { ...paymentApproved.request.body, data: { id: secondPid } },
+    };
+    const routes = (extra: Row = {}) => ({
+      [`/v1/payments/${paymentApproved.mpResponse.id}`]: { body: paymentApproved.mpResponse },
+      [`/v1/payments/${secondPid}`]: { body: { ...paymentApproved.mpResponse, id: Number(secondPid), ...extra } },
+    });
+
+    it("el segundo pago aprobado queda registrado una vez como pago extra para revisar", async () => {
+      const fake = createFakeDb({ mp_payment_intents: [paymentIntentRow(intent)], payment_secrets: [SECRETS] });
+      const mp = createFakeMp(routes());
+      const run = async (d: Delivery) => {
+        const { wh, state } = createWh();
+        const res = await bodyOf(await handleMpWebhook(toRequest("mp_webhook", d), wh, paymentDeps(fake.db, mp.fetchMp)));
+        return { res, state };
+      };
+      expect((await run(paymentApproved.request)).res).toEqual(OK_200);
+      // El primer pago, reentregado: no es un pago extra (no llama a la RPC).
+      await run(paymentApproved.request);
+      expect(fake.rpcCalls).toHaveLength(0);
+
+      for (let i = 0; i < 3; i++) {
+        const r = await run(second);
+        expect(r.res).toEqual(OK_200);
+        expect(r.state.done).toBe(true);
+      }
+      expect(fake.rpcCalls[0]).toMatchObject({ fn: "_mp_intent_extra_payment", p_intent: intent.id, p_mp_payment_id: secondPid, p_amount: 12000 });
+      expect(fake.tables.mp_payment_intents[0]).toMatchObject({ status: "approved", mp_payment_id: "91234567890" });
+      const extras = fake.tables.mp_payment_intents.filter((r) => r.purpose === "extra_payment");
+      expect(extras).toHaveLength(1);
+      expect(extras[0]).toMatchObject({ parent_intent_id: intent.id, mp_payment_id: secondPid, review_reason: "duplicate_payment" });
+    });
+
+    it("un segundo pago rechazado no se registra", async () => {
+      const fake = createFakeDb({
+        mp_payment_intents: [paymentIntentRow(intent, { status: "approved", mp_payment_id: "91234567890" })],
+        payment_secrets: [SECRETS],
+      });
+      const mp = createFakeMp(routes({ status: "rejected" }));
+      const { wh } = createWh();
+      await handleMpWebhook(toRequest("mp_webhook", second), wh, paymentDeps(fake.db, mp.fetchMp));
+      expect(fake.rpcCalls).toHaveLength(0);
+      expect(fake.tables.mp_payment_intents).toHaveLength(1);
+    });
+
+    it("base sin la migración (PGRST202): 200 con el error registrado, como antes de PAY-25", async () => {
+      const fake = createFakeDb(
+        { mp_payment_intents: [paymentIntentRow(intent, { status: "approved", mp_payment_id: "91234567890" })], payment_secrets: [SECRETS] },
+        { rpcMissing: true },
+      );
+      const mp = createFakeMp(routes());
+      const log = { error: vi.fn() };
+      const { wh, state } = createWh();
+      expect(await bodyOf(await handleMpWebhook(toRequest("mp_webhook", second), wh, paymentDeps(fake.db, mp.fetchMp, log)))).toEqual(OK_200);
+      expect(state.failures).toEqual(["extra_payment_rpc_missing"]);
+      expect(log.error).toHaveBeenCalledWith("[mp_webhook] extra_payment_rpc_missing", expect.anything());
+    });
   });
 });

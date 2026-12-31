@@ -10778,3 +10778,77 @@ PRD-06 dejó el libro de puntos y la acumulación por venta; el canje, el canje 
 ### Rollback
 
 `drop function loyalty_redeem(uuid, integer, uuid)`; las columnas nuevas pueden quedar. Los saldos a favor ya acreditados quedan como movimientos normales.
+
+---
+
+## ADR-300: Links de pago reutilizables de Mercado Pago con vencimiento, y todo pago aprobado de un link se registra una sola vez (PAY-25)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212160000_pay25_links_reutilizables.sql` · **Edge:** `mp_payment_link` (nueva, pública) y `mp_webhook` (redeploy)
+- **Relacionadas:** ADR-297 (PAY-23, links de cuenta corriente y su deuda), ADR-282 (PAY-26, transiciones de intent), ADR-188 (PAY-27, `mp_webhook` reintenta), ADR-189 (SEC-60, firma), ADR-057 (credencial por sucursal), ADR-052 (`internal_scope()`), SEC-28 (registro de Edges públicas)
+
+### Contexto
+
+Cada intent de Mercado Pago era de un solo uso: no existía un link que se pudiera cobrar varias veces, con tope de usos y vencimiento (una seña, una cuota, una clase). Además ADR-297 dejó una deuda: una preferencia de Checkout Pro se puede pagar más de una vez antes de vencer y el segundo pago no pasaba el `.neq("status","approved")` de `mp_webhook`, así que se perdía (no quedaba registrado en ningún lado).
+
+### Decisión
+
+1. **Feature `links_pago`** (OPTIONAL, `is_basic=false`, grupo `integraciones`, desde Pro: `pro`/`business`/`enterprise` sí, `start` no, el resto copia `mercado_pago`). Copy en `featureInfo.ts` (requiere `mercado_pago`). La comparación de planes la deriva de la matriz. **Nombre y plan son la decisión por defecto de la tarjeta: Lucas los puede cambiar.**
+2. **Tabla `payment_links`**: negocio, sucursal, título, monto (`null` = abierto), `max_uses` (`null` = sin tope; 1 = un solo pago), `uses_count`, `paid_total`, `status` (`active` | `exhausted` | `cancelled`), `expires_at` **obligatorio** (hasta 366 días), preferencia guardada y baja lógica (`deleted_at`, ligada a `cancelled` por un check). RLS: lee dueño o encargado del negocio (`is_tenant_manager()`) o staff con `internal_scope()`; nadie escribe por el Data API.
+   - Alta por `payment_link_create` y baja por `payment_link_cancel` (dueño / encargado, SECURITY DEFINER).
+   - El trigger `payment_links_guard` vuelve a exigir `links_pago` + `mercado_pago` en el alta (así el service_role tampoco lo saltea) e impide revivir un anulado o cambiar monto / negocio / autor.
+   - `payment_links_audit` audita `payment_link_created` y `payment_link_cancelled`.
+3. **Página pública `/pagar/l/<id>` + Edge pública `mp_payment_link`** (`verify_jwt = false`, el uuid del link es la credencial, 60/min por IP, cuerpo ≤ 4 KB). `info` devuelve título, monto, marca y estado efectivo. `checkout` sólo arma la preferencia si el link está vivo a la hora del **servidor** (no anulado, no vencido, con usos) y el negocio tiene las dos features (`tenant_has_feature_for`). La preferencia lleva `external_reference = link`, `notification_url = mp_webhook?link=<id>&env=<ambiente>` y vence en `expires_at` (Mercado Pago también la cierra). Con monto fijo se guarda y se reusa; con monto abierto se arma una por pedido con el monto validado ($1 a $99.999.999). La página redirige sola si el monto es fijo.
+4. **Cada pago, un intent hijo.** `mp_webhook` con `?link=` sigue el mismo camino que `?intent` (firma SEC-60, credencial del link, re-lectura de `/v1/payments/{id}`, 503 ante fallas transitorias). Exige `external_reference = link`, estado aprobado y, si el link es fijo, el monto exacto. Recién ahí llama a `_payment_link_record` (sólo service_role):
+   - lock del link;
+   - un intent por `mp_payment_id` del negocio (chequeo previo + índice único parcial `mpi_link_payment_uq` + `on conflict do nothing`);
+   - inserta el hijo `purpose = 'payment_link'`, `link_id`, `approved`.
+   - El trigger `mpi_payment_link_paid` (AFTER INSERT) suma el uso y el total, pasa el link a `exhausted` al llegar a `max_uses` y audita `payment_link_paid` / `payment_link_exhausted`.
+5. **Nunca se pierde un pago cobrado.** Si el pago llega con el link ya agotado (dos personas pagaron el último uso a la vez), vencido (aprobado después de `expires_at`; uno aprobado antes con aviso tardío no cuenta) o anulado, se registra igual con `review_reason` (`link_exhausted` | `link_expired` | `link_cancelled`), se audita `payment_link_extra_payment` y el dueño recibe un aviso en la campana (`notifications`, tipo `cobros`). El registro **no** depende del plan: si el negocio bajó de plan, la plata igual entró.
+6. **Deuda de ADR-297 cerrada.** Si el intent de un solo uso (venta o cuenta corriente) ya estaba aprobado con **otro** `mp_payment_id` y llega un pago aprobado verificado con el monto exacto, `mp_webhook` llama a `_mp_intent_extra_payment`. Ese RPC deja un intent `purpose = 'extra_payment'` con `parent_intent_id` y `review_reason = 'duplicate_payment'`, una sola vez por pago (lock del padre + mismo índice único). Audita `mp_extra_payment_recorded` y avisa al dueño. La tarjeta no decía qué hacer con el pago de más, así que se tomó el criterio del pedido: **registrar y avisar**. No paga otra venta ni imputa sola la cuenta corriente (podría pasar la deuda). El dueño lo devuelve desde Mercado Pago o lo toma como cobro, y lo marca con `mp_payment_review_resolve` (audita `mp_payment_review_resolved`).
+7. **Nunca pagan una venta.** El guard del intent (`trg_mpi_account_link_guard`, recreado) exige proveedor `mercadopago`, id de pago y link / padre del mismo negocio para los propósitos nuevos. Fijar `sale_id` en cualquier intent que no sea `sale` falla con `qr_already_charged`, y propósito, link y padre no cambian. **`create_sale` no se toca.**
+8. **UI.** En el menú, **Operación › Links de pago** (`/links-de-pago`, dueño y encargado, con candado sin el plan). La pantalla lista los links con estado, usos, cobrado y vencimiento, y permite crear, copiar, compartir por WhatsApp y anular. Arriba aparece **Pagos para revisar** (pagos duplicados y de links agotados / vencidos / anulados), con "Marcar como revisado".
+
+### Alternativas descartadas
+
+- **Rechazar o devolver automáticamente el pago de más**: un reintegro automático puede fallar o duplicarse y la decisión es comercial (a veces el cliente quiere dejarlo a cuenta). Se registra, se avisa y decide el dueño.
+- **Una preferencia por link creada al darlo de alta (Edge con JWT)**: no sirve para monto abierto y obliga a una segunda Edge. La pública arma la preferencia sólo si el link sigue vivo, y en ese momento ya chequea el vencimiento.
+- **Contar usos en la Edge**: dos webhooks en paralelo contarían mal. Cuenta el trigger con el lock del link, en la misma transacción que el alta del hijo.
+- **Imputar el pago duplicado de un link de cuenta corriente**: podría dejar al cliente con saldo a favor sin que el dueño lo decida.
+
+### Riesgos / deuda
+
+- **Expiry del lado de MP:** la preferencia vence con el link, pero un link de monto abierto genera una preferencia por pedido. Un link anulado o agotado puede tener preferencias abiertas en MP hasta su vencimiento. Si alguien paga una, el pago se registra marcado para revisar (no se pierde). Anular no da de baja preferencias en MP (no se llama al proveedor, igual que PAY-23).
+- La conciliación de Cobros QR puede mostrar los hijos y los pagos extra como "aprobado sin venta". Se pueden filtrar por `purpose` en un paso siguiente.
+- El ambiente (`env`) viaja como pista en la URL del aviso. Sólo elige cuál de los tokens del propio negocio se usa para re-leer el pago; un valor falso hace que la lectura falle, nunca que acredite.
+- Sin e2e de Playwright: cubren integración (RPC y triggers), unitarios del webhook y de la lógica pura.
+
+### Deploy
+
+1. Migración `20270212160000_pay25_links_reutilizables.sql`. Suma tabla, columnas, triggers y funciones, y recrea el guard del intent con el mismo comportamiento para `sale` / `account_collection`.
+2. Edges: **`mp_payment_link`** (nueva, `verify_jwt = false`, ya está en `config.toml`, `PUBLIC_FUNCTIONS` y `public-edges.json`) y **redeploy de `mp_webhook`**. Sin la migración, el `mp_webhook` nuevo funciona como antes: el RPC de pago extra no existe (PGRST202), se loguea y responde 200.
+3. Front con el deploy de la tanda.
+
+### Verificación
+
+- `tests/integration/rls-payment-links.test.ts` (Supabase local, pagos sintéticos):
+  - alta con plan, rol y validaciones, y el trigger que gatea al service_role;
+  - 5 avisos en paralelo dejan 1 hijo;
+  - el link se agota al tope y un pago de más queda marcado, auditado y avisado;
+  - monto fijo exacto y monto abierto;
+  - vencimiento (aviso tardío de un pago aprobado antes del vencimiento no se marca);
+  - baja lógica, y un anulado no revive;
+  - un hijo no paga una venta;
+  - pago duplicado de un link de un solo uso: 5 en paralelo dejan 1 extra; revisión;
+  - RLS y guardarraíles en 0.
+- `tests/unit/mpWebhooks.test.ts` ("PAY-25"):
+  - `?link` acredita una vez aunque lleguen 5 avisos; antifraude por referencia y por monto; abierto; rechazado; link desconocido o ids inválidos;
+  - 503 y reintento;
+  - segundo pago de un `?intent` aprobado → un solo pago extra; un rechazado no se registra; base sin migración → 200.
+- `tests/unit/paymentLinks.test.ts`: lógica pura, contrato de la migración, `grants.expected.json`, manifiesto de roles y registro de Edges públicas. `featureInfo.test.ts` y `gating-helpers.test.ts` reconocen `links_pago`.
+- `deno check` de `mp_payment_link` y `mp_webhook`, más `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR, redeployar `mp_webhook` y borrar la Edge `mp_payment_link`. Para sacar la parte SQL, una migración nueva hace `drop trigger mpi_payment_link_paid` y vuelve a poner el guard de PAY-23. La tabla y las columnas pueden quedar.

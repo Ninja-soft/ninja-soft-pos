@@ -1503,7 +1503,21 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_mp_intent_extra_payment(p_intent uuid, p_mp_payment_id text, p_amount numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_mp_intent_transition(p_intent uuid, p_status text, p_mp_payment_id text, p_only_pending boolean, p_audit_action text, p_actor uuid, p_audit_after jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_mp_payment_review_notify(p_tenant uuid, p_reason text, p_amount numeric, p_mp_payment_id text)"
     },
     {
       "anon": false,
@@ -1707,6 +1721,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_payment_fee_rules_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_payment_link_record(p_link uuid, p_mp_payment_id text, p_amount numeric, p_paid_at timestamp with time zone, p_env text)"
     },
     {
       "anon": false,
@@ -9000,6 +9021,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "mp_payment_review_resolve(p_intent uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "mp_refund_fallback(p_refund_id uuid, p_method text, p_cash_shift_id uuid, p_customer_id uuid)"
     },
     {
@@ -9792,6 +9820,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "payment_intents_expire_sweep()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "payment_link_cancel(p_link uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "payment_link_create(p_title text, p_amount numeric, p_max_uses integer, p_expires_at timestamp with time zone, p_store_id uuid)"
     },
     {
       "anon": false,
@@ -14306,6 +14348,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_mpi_payment_link_paid()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_onboarding_nudge_event()"
     },
     {
@@ -14321,6 +14370,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_order_item_price()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_payment_links_audit()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_payment_links_guard()"
     },
     {
       "anon": false,
@@ -17352,6 +17415,15 @@
       "kind": "r",
       "name": "payment_fee_rules",
       "policies": 3,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "payment_links",
+      "policies": 1,
       "rls": true
     },
     {

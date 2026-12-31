@@ -125,18 +125,27 @@ export function catalogTitleCondition(q) {
     : { prefix: false, column: "i.titulo", op: "ilike" };
 }
 
-// Consulta interna de product_search (20270207220000_plt49) para una palabra.
-function productSearchInner(q, limit = 50) {
+// Consulta interna de product_search: la de product_search_ids
+// (20270209140000_ops65, SECURITY DEFINER, sin RLS) con las palabras ya
+// resueltas y sin marcas ni códigos alternativos. Antes de OPS-65 (ADR-276)
+// corría como `authenticated` y el LIKE, que no es LEAKPROOF, no podía usar el
+// GIN trigram por delante de la RLS de products.
+export function productSearchInner(q, limit = 50) {
   const filter = q
-    ? ` and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like ${lit(likePattern(q))})`
-    : "";
-  return `select p.* from public.products p
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .map((w) => ` and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like ${lit(likePattern(w))})`)
+    .join("");
+  return `select p.id from public.products p
  where p.tenant_id = ${lit(TENANT)}
    and p.deleted_at is null
    and p.usage <> 'purchase'${filter}
  order by p.name, p.id
  limit ${limit}`;
 }
+
+/** Búsquedas de product_search que se miden (OPS-65 suma frecuente, sin resultados y dos palabras). */
+export const PRODUCT_SEARCH_QUERIES = ["", "co", "coca", "perf", "zzzz", "gaseosa coca"];
 
 // Pagos con tarjeta del período (modules/reports/cardReconciliation.ts):
 // payments + sales!inner con la forma que arma PostgREST (inner join lateral
@@ -176,40 +185,11 @@ const Z_MOVES = `select payment_method, sum(amount)
  where cash_shift_id = ${lit(SHIFT_YESTERDAY)} and tenant_id = (select current_tenant_id())
  group by payment_method`;
 
-
-// OPS-65 EXPERIMENTO (temporal): variantes de product_search.
-function psExp(words, variant, limit = 50) {
-  const pst = "public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags)";
-  const filter = words.map((w) => ` and (${pst} like ${lit(likePattern(w))})`).join("");
-  const base = `select p.* from public.products p
- where p.tenant_id = ${lit(TENANT)}
-   and p.deleted_at is null
-   and p.usage <> 'purchase'${filter}`;
-  if (variant === "cte") return `with cand as materialized (
-${base}
-)
-select c.* from cand c
- order by c.name, c.id
- limit ${limit}`;
-  return `${base}
- order by p.name, p.id
- limit ${limit}`;
-}
-const PRE_COST = (n) => `alter function public.product_search_text(text, text, text, text, text[]) cost ${n};\n`;
-export const EXP = [["coca"], ["arroz"], ["perf"], ["zzzz"], ["co", "coca"], ["gaseosa", "coca"], ["1999"]].flatMap((ws) => {
-  const slug = ws.join("_");
-  return [
-    { id: `x_${slug}_old`, title: `x ${ws.join(" ")} old`, as: "cashier", sql: psExp(ws, "old") },
-    { id: `x_${slug}_cte`, title: `x ${ws.join(" ")} cte`, as: "cashier", sql: psExp(ws, "cte") },
-    { id: `x_${slug}_cost1k`, title: `x ${ws.join(" ")} cost1k`, as: "cashier", pre: PRE_COST(1000), sql: psExp(ws, "old") },
-    { id: `x_${slug}_cost10k`, title: `x ${ws.join(" ")} cost10k`, as: "cashier", pre: PRE_COST(10000), sql: psExp(ws, "old") },
-  ];
-});
-
 /**
  * Casos: id (nombre del archivo), título, quién corre (cajero/dueño) y SQL.
  * "definer": como postgres (dueño de las funciones SECURITY DEFINER, sin RLS),
- * para la consulta interna de catalog_search tal como corre dentro de la RPC.
+ * para la consulta interna de catalog_search y de product_search_ids tal como
+ * corre dentro de la RPC.
  * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string }[]}
  */
 export const CASES = [
@@ -220,11 +200,11 @@ export const CASES = [
       { id: `catalog_search_${slug}_inner`, title: `catalog_search('${q}') · consulta interna`, as: "definer", sql: catalogSearchInner(q) },
     ];
   }),
-  ...["", "co", "coca"].flatMap((q) => {
-    const slug = q || "vacio";
+  ...PRODUCT_SEARCH_QUERIES.flatMap((q) => {
+    const slug = q.replace(/\s+/g, "_") || "vacio";
     return [
       { id: `product_search_${slug}`, title: `product_search('${q}', 50) · RPC`, as: "cashier", sql: `select * from product_search(${lit(q)}, 50, true)` },
-      { id: `product_search_${slug}_inner`, title: `product_search('${q}', 50) · consulta interna`, as: "cashier", sql: productSearchInner(q) },
+      { id: `product_search_${slug}_inner`, title: `product_search('${q}', 50) · consulta interna`, as: "definer", sql: productSearchInner(q) },
     ];
   }),
   { id: "payments_list_cashier", title: "Pagos con tarjeta 30 días · cajero (1 sucursal)", as: "cashier", sql: PAYMENTS_LIST },
@@ -233,7 +213,6 @@ export const CASES = [
   { id: "sales_today_owner", title: "Ventas del día · dueño", as: "owner", sql: SALES_TODAY },
   { id: "z_sales", title: "Z · totales de ventas del turno", as: "cashier", sql: Z_SALES },
   { id: "z_cash_movements", title: "Z · movimientos por medio", as: "cashier", sql: Z_MOVES },
-  ...EXP,
 ];
 
 /** SQL que corre un caso: rol authenticated + claims (o definer), explain, rollback. */
@@ -246,7 +225,7 @@ export function explainSql(c) {
 select set_config('request.jwt.claims', ${lit(claimsFor(user))}, true) \\g /dev/null
 `;
   return `begin;
-${c.pre ?? ""}${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
+${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
 ${c.sql};
 rollback;
 `;

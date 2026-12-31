@@ -117,6 +117,8 @@ Ningún hallazgo pide un índice nuevo que sea seguro y chico. Los índices de l
 2. **PERF · `payments_branch_scope` sin recorrer todas las ventas (P2, H2).** Denormalizar `payments.store_id`: se llena por trigger desde la venta, se backfillea y queda con un índice `(tenant_id, store_id, created_at)`. La policy pasa a `store_id = any((select user_allowed_store_ids()))`, como `sales_branch_scope`. Va con migración, backfill y test RLS por sucursal. Hacerlo antes de que un negocio pase de ~500k ventas.
 3. **PERF · auditar RPC SECURITY INVOKER con rangos de fecha bajo RLS (P2, H3).** Buscar en las funciones vigentes las que filtran `payments` o `sales` con `current_date`, `now() - interval` o casts de `date` sin parametrizar, y pasarlas a parámetros `timestamptz` o calcular el rango antes en una variable. Sumar un caso a `explain-hot.mjs` por cada una que aparezca.
 4. **PERF · `product_search` con catálogos grandes (P3, H4).** Probar que el GIN trigram de `product_search_text` gane cuando el término tiene 3 o más caracteres: subir el `COST` de `product_search_text`/`f_unaccent` o hacer un CTE `materialized` con los ids del GIN y `limit` encima. Medir con 100k artículos.
+
+   **Hecho en OPS-65 (ADR-276, PR #782):** ninguna de las dos alcanzaba (la causa era la RLS); ids por una función SECURITY DEFINER en dos pasos. Ver §6.
 5. **CHORE · `catalog_products` (P3).** La tabla está congelada desde ADR-109, ocupa 197 MB y tuvo 0 lecturas desde el reset. Con el OK de Lucas, borrarla o archivarla en una migración. Va aparte porque la migración del catálogo maestro la referencia.
 6. **CHORE · 17 índices redundantes (P3).** Dropearlos en una migración y verificar antes que ninguno respalde un `on conflict` ni una FK. Ganancia chica: son menos de 300 kB en total. Prioridad baja.
 7. **PERF · sync del catálogo Tiendita (P2).** Es el mayor consumidor de la base: `catalog_sync_upsert_catalog` suma 2.174 s y tiene picos de 7,6 s, y `catalog_sync_close_store_batch` tiene media de ~1 s. Corresponde un EXPLAIN propio de esas RPC (escriben, así que va con un volumen local, nunca en prod).
@@ -152,3 +154,40 @@ En la primera corrida del PR (sólo el prefijo, sin cortar la página antes del 
 **Lo que queda.** El único seq scan del plan corto es el de `catalog_offers` (400k en CI): con ~10k ítems candidatos el planner prefiere un hash join a 10k lecturas por `catalog_offers_item_idx`. En prod `co` tiene ~60k ítems por prefijo (contra ~403k por substring, de ~1,01 M) y `c` ~169k (17 %), así que la búsqueda corta deja de leer el heap de 1,3 GB de `catalog_items`, pero puede seguir leyendo `catalog_offers` (500 MB) y ordenando decenas de miles de candidatos: se espera bastante menos que los 790 ms de media, no tiempos de un dígito. Cortar antes (sin ordenar todos los candidatos) requiere cambiar el orden de las búsquedas cortas (por ejemplo, por título sin poner primero los disponibles), que es otra decisión de producto. Re-medir en prod con `pg_stat_statements` después del deploy.
 
 **Build del índice en prod.** Heap 1.290 MB, ~1 M filas, `titulo` 48 B de media, `maintenance_work_mem` 64 MB, `max_parallel_maintenance_workers` 1 (lectura de estadísticas, sin datos): **~20 a 60 s** con lock SHARE sobre `catalog_items` (el sync de Tiendita espera), índice de ~60–80 MB. Para evitar el bloqueo, crear antes el índice con la línea OPS-62 de [`scripts/prod-indexes-concurrently.sql`](../../scripts/prod-indexes-concurrently.sql).
+
+## 6. Seguimiento OPS-65: `product_search` con el GIN trigram (ADR-276)
+
+**Causa real.** El GIN `products_search_text_trgm_idx` (PLT-49) nunca entraba para la app. `product_search` es SECURITY INVOKER y `products` tiene RLS. El operador de `like` (`textlike`) no es LEAKPROOF, así que el planner no lo puede usar como condición de índice por delante de la policy: sólo puede filtrarlo fila por fila. El test de PLT-49 que mide el GIN lo hace sobre una tabla temporal como `postgres`, sin RLS, y por eso no lo veía. Experimento en CI (run <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52892131972>, consulta interna como `authenticated`):
+
+| Variante (`'coca'`, 50) | ms | Plan |
+|---|---:|---|
+| Consulta de PLT-49 | 148,1 | Recorre `products_tenant_name_idx`, 14.030 filas descartadas |
+| CTE `materialized` | 205,4 | Seq scan de `products` (20k evaluaciones de `product_search_text`) |
+| `COST 1000` en `product_search_text` | 150,3 | Igual que PLT-49 |
+| `COST 10000` | 148,6 | Igual que PLT-49 |
+
+Sin RLS (como dueño de la tabla) el GIN entra y además las estadísticas de la expresión estiman bien: 2.023 filas para `coca` (son 2.000). Aun así, con `limit 50` el planner prefería el recorrido por nombre, porque supone que las coincidencias están repartidas en el orden alfabético y están todas juntas bajo "Gaseosa…". `LEAKPROOF` exige superusuario, que en Supabase no hay.
+
+**Cambio.** Migración `20270209140000_ops65_product_search_trgm.sql`:
+
+- `product_search_ids(p_q, p_limit, p_for_sale)`, SECURITY DEFINER, devuelve sólo los ids de la página del negocio de `current_tenant_id()`. Arma el filtro igual que antes (palabras, marcas, códigos alternativos, `usage`). Con palabras y con límite trabaja en dos pasos:
+  1. recorre en orden `(name, id)` las primeras `greatest(500, 2 × límite)` filas del negocio y corta apenas junta la página. Si la junta (término frecuente) o no hay más filas, terminó;
+  2. si no, los candidatos salen del GIN en un CTE materializado y la página se corta ahí.
+- `product_search` (misma firma, sigue SECURITY INVOKER) lee esas filas por id **con la RLS del que llama** y las ordena igual. Si la RLS escondiera alguna, repite sin límite y corta sobre las visibles.
+
+**Después** (job `explain-hot`, run <https://github.com/Ninja-soft/ninja-soft-pos/actions/runs/52894672828>, mismo volumen que §1; planes en [`docs/perf/explain-2026-12-31-ops65/`](explain-2026-12-31-ops65/)):
+
+| Caso (50, `p_for_sale`) | Antes (ms) | OPS-65 (ms) | Cómo sale |
+|---|---:|---:|---|
+| `product_search('coca')` · RPC | 177,3 | **32,0** | Paso 1 (500 filas sin coincidencias) + paso 2: bitmap en `products_search_text_trgm_idx` (2.000 candidatos) y top-N heapsort. Interna 22,4 ms |
+| `product_search('gaseosa coca')` · RPC | 223,6¹ | **48,9** | Ídem con las dos palabras. Interna 36,7 ms |
+| `product_search('zzzz')` · RPC (sin resultados) | 208,3¹ | **13,5** | Paso 2: el GIN no encuentra nada (0,7 ms) |
+| `product_search('perf')` · RPC (todos coinciden por SKU) | 3,2¹ | 8,1 | Paso 1: junta 50 en las primeras 50 filas |
+| `product_search('co')` · RPC | 7,9 | 7,4 | Paso 1 |
+| `product_search('')` · RPC | 6,6 | 6,3 | Sin palabras: la consulta de siempre |
+
+¹ Consulta interna de antes como `authenticated` (run 52892131972). La RPC de antes era esa consulta más ~1 ms.
+
+**Trade-off.** El peor caso de antes era O(filas del negocio): un término poco frecuente o tardío en el orden recorría todo el catálogo. Ahora el peor caso es O(500 + coincidencias): por ejemplo, un término que aparece en miles de artículos ubicados más allá de las primeras 500 filas. Los términos frecuentes y tempranos cuestan unos pocos ms más que antes por el `select` por id con RLS (`perf`: de 3 a 8 ms).
+
+**Sin cambiar.** El índice trigram de PLT-49 queda igual, sin columna de negocio (`btree_gin`). En prod `products` es chica y el filtro por `tenant_id` se aplica sobre los candidatos del GIN. Si un negocio llega a cientos de miles de artículos con muchos negocios grandes al lado, conviene revisar un GIN `(tenant_id, product_search_text(...))` con `btree_gin`.

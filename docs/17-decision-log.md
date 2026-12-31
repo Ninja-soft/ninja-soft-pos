@@ -9937,3 +9937,40 @@ Las policies RESTRICTIVE de lectura por sucursal `sales_branch_scope`, `cash_shi
 ### Rollback
 
 Re-aplicar las cuatro policies de `20261013110000_personal_por_sucursal.sql` (sección C) y `rls_internal_scope_leaks()` de `20261220100000_aislamiento_cuentas.sql`; después correr `perf_initplan_wrap` como en `20261108500000` si se quiere el initplan.
+
+---
+
+## ADR-276: `product_search` toma la página de `product_search_ids` (SECURITY DEFINER) para que entre el GIN trigram (OPS-65)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209140000_ops65_product_search_trgm.sql` · **Edge:** no · **Base:** PLT-49 (`product_search`), OPS-44 (H4), ADR-083 (`current_tenant_id()` con membresía)
+
+### Contexto
+
+OPS-44 (H4) midió `product_search('coca', 50)` en 177 ms con 20k artículos: recorría `products_tenant_name_idx` y descartaba 14k filas. Pensamos que era un problema de estimación, pero la causa era otra: el GIN `products_search_text_trgm_idx` **nunca podía entrar** para la app. `product_search` es SECURITY INVOKER y `products` tiene RLS. `like` (`textlike`) no es LEAKPROOF, así que el planner no lo usa como condición de índice por delante de la policy. En CI, como `authenticated`, ni un CTE materializado ni subir el `COST` de `product_search_text` lo cambiaron (seq scan o recorrido por nombre). Marcar algo LEAKPROOF exige superusuario, que en Supabase no hay. Sin RLS, el GIN entra y las estadísticas de la expresión estiman bien (2.023 contra 2.000 reales). Pero con `limit` el planner igual prefiere el recorrido por nombre, porque supone que las coincidencias están repartidas en el orden alfabético.
+
+### Decisión
+
+1. Función nueva `product_search_ids(p_q, p_limit, p_for_sale) returns setof uuid`, **SECURITY DEFINER**, `search_path` fijo, ejecutable por `authenticated` y `service_role` (no `anon`/`public`). No recibe el negocio: usa `current_tenant_id()`, que ya exige membresía activa o `internal_scope()`. Sólo devuelve ids. El filtro se arma igual que en PLT-49: palabras, marcas, códigos alternativos (H163), `usage` y el límite 1–1000.
+2. Con palabras y con límite trabaja en dos pasos:
+   - **Paso 1:** recorre en orden `(name, id)` las primeras `greatest(500, 2 × límite)` filas del negocio y corta al juntar la página. Lo que junta es exactamente el principio del resultado.
+   - **Paso 2:** si no la juntó y quedan filas, los candidatos salen del GIN en un CTE `materialized`. Sin `limit` encima, el planner no puede elegir el recorrido por nombre. Después se ordenan y se corta la página.
+
+   Sin palabras o sin límite, corre la consulta de siempre.
+3. `product_search` mantiene la firma y el retorno y sigue SECURITY INVOKER. Lee las filas de esos ids **con la RLS del que llama** y las ordena por `(name, id)` con el mismo límite. Si la RLS esconde alguna fila de la página, pide todos los ids sin límite y corta sobre las visibles. Así el resultado es siempre el de PLT-49.
+4. Las marcas y los códigos alternativos se leen sin RLS dentro de la DEFINER. Es equivalente porque sus policies de lectura son `tenant_id = current_tenant_id()`, el mismo filtro que ya aplica la consulta. `tests/integration/rls-ops65-product-search.test.ts` vigila esas policies.
+5. El índice queda el de PLT-49 (se repite el `create index if not exists`). No se suma un GIN por negocio con `btree_gin`: hoy `products` es chica en prod y sería una extensión y un índice nuevos sin medición que los pida.
+
+### Resultado (CI, 20k artículos)
+
+`coca` pasa de 177 a 32 ms, `gaseosa coca` de 224 a 49 ms y un término sin resultados de 208 a 13,5 ms. `co` y la búsqueda sin texto quedan igual (7 y 6 ms). Un término que matchea todo (`perf`, por el SKU) pasa de 3 a 8 ms. Detalle en §6 de [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md).
+
+### Riesgos
+
+- Es una SECURITY DEFINER nueva que lee `products`, `brands` y `product_barcodes` sin RLS. Sólo expone ids de artículos del negocio activo del que llama, que ya puede leer con su RLS. Si alguna de esas policies de lectura se vuelve más estricta que "por negocio", el test de integración falla y hay que revisar la función.
+- El peor caso pasa de O(filas del negocio) a O(500 + coincidencias): un término presente en miles de artículos que no están entre los primeros 500 del orden por nombre.
+- La RPC suma un `select` por id con RLS (pocos ms).
+
+### Rollback
+
+`drop function public.product_search_ids(text, int, boolean);` y re-aplicar `product_search` de `20270207220000_plt49_busqueda_sin_acentos.sql` (sección 5) con `create or replace`. Sacar la entrada de `supabase/security/grants.expected.json`.
+

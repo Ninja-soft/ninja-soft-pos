@@ -1,0 +1,23 @@
+-- product_search('', 50) · consulta interna (como definer)
+select p.id from public.products p
+ where p.tenant_id = '10ad0000-0000-4000-8000-000000000001'
+   and p.deleted_at is null
+   and p.usage <> 'purchase'
+ order by p.name, p.id
+ limit 50
+
+Limit  (cost=0.57..10.44 rows=50 width=43) (actual time=0.131..0.173 rows=50 loops=1)
+  Buffers: shared hit=60
+  ->  Incremental Sort  (cost=0.57..3952.30 rows=20030 width=43) (actual time=0.130..0.169 rows=50 loops=1)
+        Sort Key: name, id
+        Presorted Key: name
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 27kB  Peak Memory: 27kB
+        Buffers: shared hit=60
+        ->  Index Scan using products_tenant_name_idx on products p  (cost=0.41..3050.95 rows=20030 width=43) (actual time=0.015..0.115 rows=51 loops=1)
+              Index Cond: (tenant_id = '10ad0000-0000-4000-8000-000000000001'::uuid)
+              Filter: ((deleted_at IS NULL) AND (usage <> 'purchase'::text))
+              Buffers: shared hit=54
+Planning:
+  Buffers: shared hit=363
+Planning Time: 0.747 ms
+Execution Time: 0.210 ms

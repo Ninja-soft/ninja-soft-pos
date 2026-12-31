@@ -10893,6 +10893,13 @@
       "sig": "product_search(p_q text, p_limit integer, p_for_sale boolean)"
     },
     {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "product_search_ids(p_q text, p_limit integer, p_for_sale boolean)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",

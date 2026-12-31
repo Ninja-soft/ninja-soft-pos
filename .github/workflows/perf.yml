@@ -70,7 +70,7 @@ jobs:
 
       - name: Subir reporte
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: load-3-sucursales
           path: tmp/perf/load-3-sucursales.*
@@ -111,7 +111,7 @@ jobs:
 
       - name: Subir planes
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: explain-hot
           path: tmp/perf/explain/

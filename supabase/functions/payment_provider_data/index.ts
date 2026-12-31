@@ -14,9 +14,12 @@
 // consulta cada 15 segundos por cobro.
 //
 // Proveedores con consulta: Mercado Pago (pagos y Orders, QR y Point), Payway,
-// Nave (QR y Point), GO Cuotas, Clover (Fiserv) y Getnet. Directo, MODO,
-// Mobbex y Pagos360 no exponen la consulta de un pago con estos datos: se
-// responde `no_api` y el detalle muestra lo guardado en el POS.
+// Nave (QR y Point), GO Cuotas, Clover (Fiserv), Getnet y, desde PAY-11
+// (ADR-285), Mobbex, MODO, Pagos360, Ualá Bis, Viumi, Talo, dLocal Go y
+// Directo, con la misma re-consulta que ya usan sus Edge de cobro (id guardado
+// en el intent). Lo que el proveedor no informa queda null. Para estos medios
+// el crudo se guarda sin datos de tarjeta ni del titular (scrubProcessorRaw).
+// Otro proveedor responde `no_api` y el detalle muestra lo guardado en el POS.
 //
 // Seguridad: usuario autenticado con membresía activa en el negocio actual.
 // Comisiones, impuestos, neto y pagador sólo para dueño o encargado (mismo
@@ -36,7 +39,16 @@ import { cloverApiBase, isSafeCloverId } from "../_shared/clover.ts";
 import { fetchGetnetOrderFor } from "../_shared/getnet.ts";
 import { getnetAuth, loadGetnetSlot } from "../_shared/getnet_server.ts";
 import { API_INFO_PATH, apiCredsOf, apiHeaders, isApiPaymentId, requestApiToken } from "../_shared/getnet_api.ts";
-import { type ProcessorPaymentData, normalizeProcessorPayment } from "../_shared/processorData.ts";
+import { type ProcessorPaymentData, normalizeProcessorPayment, scrubProcessorRaw } from "../_shared/processorData.ts";
+import { operationLookupUrls, pickOperationFromList, unwrapOperation } from "../_shared/mobbex.ts";
+import { modoBase, modoCredentials, type ModoSecretsRaw, parseIntentionStatus } from "../_shared/modo.ts";
+import { createModoClient } from "../_shared/modo_server.ts";
+import { loadPagos360 } from "../_shared/pagos360_server.ts";
+import * as uala from "../_shared/ualabis_server.ts";
+import * as viumi from "../_shared/viumi_server.ts";
+import * as talo from "../_shared/talo_server.ts";
+import * as dlocal from "../_shared/dlocalgo_server.ts";
+import * as directo from "../_shared/directo_server.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -183,6 +195,107 @@ async function fetchGetnet(admin: Admin, it: Intent): Promise<Fetched> {
   return { ok: true, externalId: it.preference_id, raw: r.order };
 }
 
+// ── PAY-11 (ADR-285): misma re-consulta que las Edge de cobro ────────────────
+
+const SAFE_ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/;
+const scope = (it: Intent) => ({ scopeStoreId: it.secret_store_id });
+
+async function fetchMobbex(admin: Admin, it: Intent): Promise<Fetched> {
+  const sec = (await loadProviderSecret(admin, it.tenant_id, "mobbex", scope(it)))?.secrets as
+    | { api_key?: string; access_token?: string }
+    | undefined;
+  if (!sec?.api_key || !sec.access_token) return { ok: false, error: "not_connected" };
+  const headers = { "x-api-key": sec.api_key, "x-access-token": sec.access_token, Accept: "application/json" };
+  // mp_payment_id = id real de la operación (el webhook nunca guarda el CHK).
+  const opId = it.mp_payment_id && SAFE_ID_RE.test(it.mp_payment_id) && !/^CHK:/i.test(it.mp_payment_id)
+    ? it.mp_payment_id
+    : null;
+  const [first, second] = operationLookupUrls(opId, it.id);
+  const get = async (u: string) => {
+    const r = await fetch(u, { headers });
+    return r.ok ? await r.json().catch(() => null) : null;
+  };
+  if (opId && first) {
+    const body = await get(first);
+    if (unwrapOperation(body)?.reference === it.id) return { ok: true, externalId: opId, raw: body };
+  }
+  const listUrl = opId ? second : first;
+  const list = listUrl ? await get(listUrl) : null;
+  const op = pickOperationFromList(list, opId);
+  if (!op || op.reference !== it.id || !op.id) return { ok: false, error: "not_found" };
+  // Del listado sólo se guarda la operación elegida (no las otras del intent).
+  const docs = ((list as { data?: { docs?: Record<string, unknown>[] } } | null)?.data?.docs ?? []);
+  const doc = docs.find((d) => String(d?.uid ?? d?.id ?? "") === op.id) ?? null;
+  return { ok: true, externalId: op.id, raw: doc ? { result: true, data: { docs: [doc] } } : null };
+}
+
+const MODO_BASES = {
+  prod: Deno.env.get("MODO_API_BASE") ?? null,
+  preprod: Deno.env.get("MODO_API_BASE_PREPROD") ?? null,
+};
+
+async function fetchModo(admin: Admin, it: Intent): Promise<Fetched> {
+  const [sec, { data: m }] = await Promise.all([
+    loadProviderSecret(admin, it.tenant_id, "modo", scope(it)),
+    admin.from("tenant_payment_methods").select("sandbox").eq("tenant_id", it.tenant_id).eq("provider_key", "modo").maybeSingle(),
+  ]);
+  const creds = modoCredentials((sec?.secrets ?? null) as ModoSecretsRaw | null);
+  if (!creds) return { ok: false, error: "not_connected" };
+  if (!it.preference_id || !SAFE_ID_RE.test(it.preference_id)) return { ok: false, error: "no_external_id" };
+  const client = createModoClient(modoBase(m?.sandbox, MODO_BASES), creds, { fetch: (u, i) => fetch(u, i) });
+  const r = await client.getIntention(it.preference_id);
+  if (!r.ok) return { ok: false, error: r.status === 404 ? "not_found" : "provider_error", detail: `modo ${r.status}` };
+  const body = await r.json().catch(() => null);
+  const view = parseIntentionStatus(body);
+  if (view.extRef && view.extRef !== it.id) return { ok: false, error: "not_found" };
+  return { ok: true, externalId: it.preference_id, raw: body };
+}
+
+async function fetchPagos360(admin: Admin, it: Intent): Promise<Fetched> {
+  const conn = await loadPagos360(admin, it.tenant_id, scope(it));
+  if (!conn) return { ok: false, error: "not_connected" };
+  if (!it.preference_id || !/^[A-Za-z0-9_-]{1,80}$/.test(it.preference_id)) return { ok: false, error: "no_external_id" };
+  const r = await fetch(`${conn.base}/payment-request/${it.preference_id}`, { headers: conn.headers });
+  if (!r.ok) return { ok: false, error: r.status === 404 ? "not_found" : "provider_error", detail: `pagos360 ${r.status}` };
+  return { ok: true, externalId: it.preference_id, raw: await r.json().catch(() => null) };
+}
+
+type ApiRes = { ok: true; value: unknown } | { ok: false; httpStatus: number; detail: string };
+
+/** Ualá Bis, Viumi, Talo, dLocal Go y Directo: credencial del intent + GET por preference_id. */
+function viaClient(
+  load: (admin: Admin, tenantId: string, opts: { scopeStoreId: string | null }) => Promise<{ creds: unknown } | null>,
+  get: (creds: unknown, it: Intent, id: string) => Promise<ApiRes>,
+  name: string,
+) {
+  return async (admin: Admin, it: Intent): Promise<Fetched> => {
+    const loaded = await load(admin, it.tenant_id, scope(it));
+    if (!loaded) return { ok: false, error: "not_connected" };
+    if (!it.preference_id) return { ok: false, error: "no_external_id" };
+    const r = await get(loaded.creds, it, it.preference_id);
+    if (!r.ok) {
+      return { ok: false, error: r.httpStatus === 404 ? "not_found" : "provider_error", detail: `${name} ${r.httpStatus}` };
+    }
+    return { ok: true, externalId: it.preference_id, raw: r.value };
+  };
+}
+
+// deno-lint-ignore no-explicit-any
+type AnyCreds = any;
+
+const fetchUala = viaClient(uala.loadCredsScoped, (c: AnyCreds, it, id) => uala.clientFor(c, uala.envOfIntent(it)).getOrder(id), "ualabis");
+const fetchViumi = viaClient(viumi.loadCredsScoped, (c: AnyCreds, it, id) => viumi.clientFor(c, viumi.envOfIntent(it)).getOrder(id), "viumi");
+const fetchTalo = viaClient(talo.loadCredsScoped, (c: AnyCreds, it, id) => talo.clientFor(c, talo.envOfIntent(it)).getPayment(id), "talo");
+const fetchDlocal = viaClient(dlocal.loadCredsScoped, (c: AnyCreds, it, id) => dlocal.clientFor(c, dlocal.envOfIntent(it)).getPayment(id), "dlocalgo");
+const fetchDirecto = viaClient(
+  directo.loadCredsScoped,
+  (c: AnyCreds, it, id) => directo.clientFor(c, directo.envOfIntent(it)).getOrderStatus(id),
+  "directo",
+);
+
+/** Medios de PAY-11: el crudo se guarda sin datos de tarjeta ni del titular. */
+const SCRUB_RAW = new Set(["mobbex", "modo", "pagos360", "ualabis", "viumi", "talo", "dlocalgo", "directo"]);
+
 function fetcherFor(providerKey: string): ((admin: Admin, it: Intent) => Promise<Fetched>) | null {
   switch (providerKey) {
     case "mercadopago":
@@ -200,6 +313,22 @@ function fetcherFor(providerKey: string): ((admin: Admin, it: Intent) => Promise
       return fetchClover;
     case "getnet":
       return fetchGetnet;
+    case "mobbex":
+      return fetchMobbex;
+    case "modo":
+      return fetchModo;
+    case "pagos360":
+      return fetchPagos360;
+    case "ualabis":
+      return fetchUala;
+    case "viumi":
+      return fetchViumi;
+    case "talo":
+      return fetchTalo;
+    case "dlocalgo":
+      return fetchDlocal;
+    case "directo":
+      return fetchDirecto;
     default:
       return null;
   }
@@ -307,7 +436,7 @@ Deno.serve(async (req: Request) => {
       provider_key: it.provider_key,
       external_id: res.externalId,
       normalized,
-      raw: res.raw,
+      raw: SCRUB_RAW.has(it.provider_key) ? scrubProcessorRaw(res.raw) : res.raw,
       error: null,
       fetched_at: now,
       fetched_by: user.id,

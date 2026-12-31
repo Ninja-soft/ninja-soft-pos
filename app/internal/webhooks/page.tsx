@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { Activity, AlertTriangle, CheckCircle2, Webhook } from "lucide-react";
+import { Activity, AlertTriangle, BellRing, CheckCircle2, Webhook } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 import { PageHeader, SectionHeader } from "@/components/ui/PageHeader";
 import { Callout } from "@/components/ui/Callout";
@@ -13,6 +13,7 @@ import {
   buildWebhookHealth,
   type WebhookHealthLevel,
 } from "@/lib/internal/webhookHealth";
+import { PROVIDER_ALERT_RULES, groupOpenAlerts } from "@/lib/payments/providerAlerts";
 
 // Salud de webhooks (ADR-070): últimas 24 h por proveedor, desde
 // webhook_events (RLS: staff interno con internal_scope()).
@@ -52,7 +53,7 @@ export default async function InternalWebhooksPage() {
   const supabase = createClient({ scope: "internal" }) as unknown as SupabaseClient;
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  const [health, recent] = await Promise.all([
+  const [health, recent, alarms] = await Promise.all([
     supabase.rpc("webhook_health", { p_hours: 24 }),
     supabase
       .from("webhook_events")
@@ -61,11 +62,19 @@ export default async function InternalWebhooksPage() {
       .gte("created_at", since)
       .order("created_at", { ascending: false })
       .limit(20),
+    // PAY-17 (ADR-293): alarmas de proveedor caído abiertas, por negocio.
+    supabase
+      .from("payment_provider_alerts")
+      .select("id, provider, reason, webhook_errors, gateway_failures, first_seen, last_seen, last_error, tenants(name)")
+      .is("resolved_at", null)
+      .order("last_seen", { ascending: false })
+      .limit(100),
   ]);
 
   const rows = buildWebhookHealth(health.data);
   const errors = (recent.data ?? []) as unknown as RecentError[];
-  const loadError = health.error ?? recent.error;
+  const alarmGroups = groupOpenAlerts(alarms.data);
+  const loadError = health.error ?? recent.error ?? alarms.error;
   const totals = rows.reduce(
     (acc, r) => ({ total: acc.total + r.total, errors: acc.errors + r.errors }),
     { total: 0, errors: 0 },
@@ -90,6 +99,59 @@ export default async function InternalWebhooksPage() {
           {loadError.message}
         </Callout>
       ) : null}
+
+      <SectionHeader
+        className="mt-8"
+        title="Alarmas de proveedor caído"
+        icon={BellRing}
+        description={
+          <>
+            Negocios con {PROVIDER_ALERT_RULES.webhookErrors}+ errores de webhook o{" "}
+            {PROVIDER_ALERT_RULES.gatewayFailures}+ cobros con el procesador sin responder en{" "}
+            {PROVIDER_ALERT_RULES.windowMinutes} minutos. El dueño recibe el aviso en la campana; con{" "}
+            {PROVIDER_ALERT_RULES.globalMinTenants}+ negocios del mismo proveedor se abre un incidente.
+            Se cierran solas al normalizarse.
+          </>
+        }
+      />
+      {alarmGroups.length === 0 ? (
+        <EmptyState compact className="mt-4" icon={CheckCircle2} title="Sin alarmas abiertas" />
+      ) : (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {alarmGroups.map((g) => (
+            <section
+              key={g.provider}
+              className={cn(
+                "rounded-lg rounded-t-none border border-border border-t-2 bg-card p-4",
+                g.global ? "border-t-danger" : "border-t-warning",
+              )}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <h2 className="truncate text-sm font-semibold text-foreground">
+                  {PROVIDER_LABEL.get(g.provider) ?? g.provider}
+                </h2>
+                <Badge tone={g.global ? "danger" : "warning"}>
+                  {g.global ? "Incidente global" : "Un negocio"}
+                </Badge>
+              </div>
+              <ul className="mt-3 space-y-1.5 text-xs text-muted-foreground">
+                {g.alerts.map((a) => (
+                  <li key={a.id} className="break-words">
+                    <span className="font-medium text-foreground">{a.tenantName ?? "Negocio"}</span>
+                    {" · "}
+                    {a.reason === "gateway_failures"
+                      ? `${a.gatewayFailures} cobros sin respuesta`
+                      : `${a.webhookErrors} errores`}
+                    {" · desde "}
+                    {when(a.firstSeen) ?? <NoData />}
+                    {a.lastError ? <span className="block">{a.lastError}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      )}
 
       <SectionHeader
         className="mt-8"

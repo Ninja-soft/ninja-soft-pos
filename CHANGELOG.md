@@ -14,6 +14,8 @@ Versionado: [Semver](https://semver.org/lang/es/).
 ### Added
 - **Conciliación automática de las liquidaciones de Ualá Bis (PAY-19 · ADR-295).** Ualá Bis pasa a "Automático" en Reportes › Conciliación, igual que Mercado Pago: **Actualizar ahora** trae las órdenes del período con `GET /orders` de la API Cobros Online v2 (paginado por `last_search_key`, con la credencial de cada negocio o sucursal y el switch Sandbox del medio) y el cron diario `settlements-sync` hace lo mismo con los últimos 7 días para los negocios con Ualá Bis conectado, la feature `ualabis`, la conciliación y la automática prendida. Sólo entran las órdenes APPROVED (bruto, comisión, IVA y neto) y REFUNDED, una línea por orden (`line_key` = uuid): repetir la sincronización no duplica. Si Ualá rechaza la credencial (401/403) queda marcado en el estado de la sincronización y no se reintenta. Sin migración; redeploy de la Edge `settlements`.
 
+- **Pagos · alarma de proveedor de cobro caído (PAY-17 · ADR-293).** Con 5+ errores de webhook o 3+ cobros con tarjeta sin respuesta del procesador del mismo proveedor en 30 minutos, el dueño recibe un aviso en la campana (uno solo, sin repetir mientras siga la falla) y la alarma queda en Salud de webhooks del panel interno. Con 2+ negocios afectados por el mismo proveedor se abre un incidente global. Se cierra sola al normalizarse; los rechazos de firma (401/403) no cuentan. Sólo avisa: no apaga el medio. Migración `20270211160000_pay17_alarma_proveedor` (tabla `payment_provider_alerts` y job `payment-provider-alerts` cada 5 min, SQL puro).
+
 ---
 
 ## [0.2.17] - 2026-12-31

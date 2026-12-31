@@ -142,10 +142,16 @@ describe.skipIf(!enabled)("PRD-04 · segmentos de cliente en promociones", () =>
     if (t.error || !t.data) throw t.error ?? new Error("tenant");
     ctx.tenant = (t.data as { id: string }).id;
 
-    // Sólo `promociones`: `promociones_segmentos` se suma en el test que la necesita.
-    const { error: aErr } = await admin
-      .from("subscription_addons")
-      .insert({ tenant_id: ctx.tenant, addon_key: "promociones", status: "active", source: "granted" } as never);
+    // `promociones` y `grupos_clientes` (para crear el grupo VIP):
+    // `promociones_segmentos` se suma en el test que la necesita.
+    const { error: aErr } = await admin.from("subscription_addons").insert(
+      ["promociones", "grupos_clientes"].map((key) => ({
+        tenant_id: ctx.tenant,
+        addon_key: key,
+        status: "active",
+        source: "granted",
+      })) as never,
+    );
     if (aErr) throw aErr;
 
     ctx.owner = await makeUser(admin, `owner-${STAMP}@test.local`, ctx.tenant, "owner");

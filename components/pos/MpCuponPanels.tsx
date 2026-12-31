@@ -45,6 +45,7 @@ export function CuponPayerForm({
   customerName,
   customerEmail,
   onSubmit,
+  submitting = false,
 }: {
   /** Total del cupón: se compara con el tope del medio en la cuenta. */
   amount: number;
@@ -52,6 +53,8 @@ export function CuponPayerForm({
   customerName: string | null;
   customerEmail: string | null;
   onSubmit: (payer: MpCuponPayer) => void;
+  /** Mientras se emite el cupón (deshabilita el botón). */
+  submitting?: boolean;
 }) {
   const [method, setMethod] = useState<CuponMethod>("rapipago");
   const [email, setEmail] = useState(customerEmail ?? "");
@@ -140,7 +143,7 @@ export function CuponPayerForm({
         error={errors.docNumber}
         onChange={(e) => setDoc(e.target.value)}
       />
-      <Button type="submit" className="w-full" disabled={Boolean(limitWarning)}>
+      <Button type="submit" className="w-full" disabled={Boolean(limitWarning)} loading={submitting}>
         Generar cupón
       </Button>
     </form>
@@ -148,7 +151,14 @@ export function CuponPayerForm({
 }
 CuponPayerForm.displayName = "CuponPayerForm";
 
-export function CuponVoucherPanel({ voucher }: { voucher: MpCuponVoucher | null }) {
+export function CuponVoucherPanel({
+  voucher,
+  description,
+}: {
+  voucher: MpCuponVoucher | null;
+  /** Texto de arriba (por defecto, el de una venta del POS). */
+  description?: string;
+}) {
   const { toast } = useToast();
   const [copied, setCopied] = useState(false);
   if (!voucher) {
@@ -173,7 +183,9 @@ export function CuponVoucherPanel({ voucher }: { voucher: MpCuponVoucher | null 
     <div className="space-y-2.5">
       <p className="text-sm text-muted-foreground">
         El cliente paga en efectivo en {CUPON_METHOD_LABEL[voucher.payment_method]} mostrando el cupón (o dictando el
-        número). La venta se registra sola cuando Mercado Pago acredita el pago, que puede tardar hasta 2 horas hábiles.
+        número).{" "}
+        {description ??
+          "La venta se registra sola cuando Mercado Pago acredita el pago, que puede tardar hasta 2 horas hábiles."}
       </p>
       {code && (
         <button

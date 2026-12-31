@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.15] - 2026-12-31
+
 ### Security
 
 - **Billing · `platform_request_mp_amount_sync()` ya no llama a la Edge de producción desde otras bases (SEC-70b · ADR-280).** La función (la llama el trigger `platform_payments_mp_amount_sync` al aprobarse un pago por otro medio de un negocio con suscripción MP) tenía la URL de prod fija en el cuerpo; ahora la arma con `platform_secrets.internal_cron ->> 'url'`, como los crons de OPS-61. Sin `url` (o con una que no es un origen) avisa con WARNING y no llama, sin hacer fallar el pago. En prod la `url` ya está cargada y es el mismo origen: el pedido es idéntico. Era la única función con el host de prod (migraciones y `pg_proc` de prod). Tests `tests/unit/sec70bMpAmountUrl.test.ts` (incluye un guard que falla si la última definición de cualquier función tiene el host de prod). Migración `20270209180000_sec70b_mp_amount_url.sql`.

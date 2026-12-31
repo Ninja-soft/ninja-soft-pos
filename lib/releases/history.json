@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.2.15",
+    "date": "2026-12-31",
+    "time": "10:14",
+    "title": "Pantalla de ingreso más prolija y monitoreo más preciso",
+    "changes": [
+      "El pie de la pantalla de ingreso queda en una sola línea ordenada.",
+      "El panel interno muestra un texto de acceso más corto.",
+      "Las alertas de cobros pendientes ya no se disparan por pruebas internas.",
+      "La sincronización del catálogo de Tiendita es más eficiente con lotes grandes.",
+      "Mantenimiento de la base de datos: se quitaron índices repetidos.",
+      "Más seguridad: los entornos de prueba ya no pueden comunicarse con producción."
+    ]
+  },
+  {
     "version": "0.2.14",
     "date": "2026-12-31",
     "time": "02:45",

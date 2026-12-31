@@ -119,7 +119,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         if: steps.gate.outputs.skip == 'false'
 
       - uses: actions/setup-node@v4

@@ -16,6 +16,7 @@ import {
   type UalaEnv,
 } from "./ualabis.ts";
 import { loadProviderSecret } from "./paymentSecrets.ts";
+import { intentUpdateFrom } from "./intentTransitions.ts";
 
 // deno-lint-ignore no-explicit-any
 export type Admin = SupabaseClient<any, "public", any>;
@@ -94,7 +95,8 @@ export async function syncIntent(
   }
   if (d.status === "pending") return { status: row.status, mp_payment_id: row.mp_payment_id, state: d.state };
 
-  const from = d.status === "approved" && via === "webhook" ? ["pending", "rejected", "cancelled"] : ["pending"];
+  // PAY-26: una aprobación tardía también acredita un intent vencido por el barrido.
+  const from = intentUpdateFrom("ualabis", d.status, via);
   const { data: changed } = await admin
     .from("mp_payment_intents")
     .update({ status: d.status, mp_payment_id: d.status === "approved" ? orderUuid : null })

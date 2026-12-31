@@ -15,6 +15,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 - **Promociones · margen por promoción en el reporte de rendimiento (PRD-03 · ADR-284).** `promotion_performance` suma por promo el costo (cantidad × `sale_items.unit_cost` de las líneas alcanzadas, ADR-174), el margen (neto sin IVA de las líneas con costo − costo), el % de margen, la cobertura de costo y la marca de costo aproximado (`backfill`); las promos de regalo muestran lo regalado (`gifts_value`) y su costo como margen negativo. El costo sólo llega con `reports.costs` (sin el permiso vuelve null) y el reporte exige la feature `promociones` server-side (`feature_not_in_plan`). `PromotionPerfModal` muestra Margen y Cobertura con sus avisos y el XLSX trae las columnas. Espejo puro `lib/promotions/margin.ts` (`promoMargin`). Tests `tests/unit/promo-margin.test.ts` y `tests/integration/rls-prd03-margen-promocion.test.ts`. Migración `20270210120000_prd03_margen_promocion.sql`.
 
+### Fixed
+
+- **Pagos · un pago tardío sobre un intent vencido se acredita y el barrido vence al resto de los proveedores (PAY-26 · ADR-282).** Talo, Ualá Bis, Viumi, Directo, GO Cuotas, Getnet (webhook, poll y checkout propio), Pagos360, Nave / Nave Point y el poll de Mercado Pago Point aceptan `expired` como origen de una aprobación verificada. La regla está en `_shared/intentTransitions.ts`. Un vencido nunca pasa a rechazado ni cancelado, y cobrar con tarjeta un link vencido sigue bloqueado. El update sigue siendo condicional, así que no hay doble transición ni doble auditoría. La venta no se crea sola: queda "aprobado sin venta" en Cobros QR, como en PAY-01. La migración `20270210100000_pay26_expire_sweep_providers.sql` suma esos proveedores a `payment_intents_expire_sweep()`, con Talo a 4 días, y conserva el cuerpo, SECURITY DEFINER, search_path y grants de PAY-01. Hay que redeployar las Edges de esos proveedores y `pending_charges_sync` **antes** de aplicar la migración. Tests en `tests/unit/intentTransitions.test.ts`, `getnetWebhook.test.ts`, `naveWebhook.test.ts` y `tests/integration/rls-intents-expire.test.ts`.
+
 ---
 
 ## [0.2.15] - 2026-12-31

@@ -177,6 +177,48 @@ describe("nave_webhook · acreditación", () => {
     expect(s.tables.audit_logs![0]!.action).toBe("nave_payment_request_cancelled");
   });
 
+  it("PAY-26: un pago aprobado sobre un intent vencido por el barrido se acredita", async () => {
+    const s = setup({
+      rows: [intentRow(paymentApproved, { status: "expired" })],
+      nave: [[paymentUrl(PAY_ID), jsonResponse(paymentApproved.naveResponse)]],
+    });
+    await s.run(post(HOOK, paymentApproved.request.body));
+    expect(s.tables.mp_payment_intents![0]).toMatchObject({ status: "approved", mp_payment_id: PAY_ID });
+    expect(s.tables.audit_logs![0]).toMatchObject({
+      action: "nave_payment_approved",
+      after_data: { previous_status: "expired" },
+    });
+  });
+
+  it("PAY-26: aviso de la payment_request con pago aprobado sobre un intent vencido → syncIntent lo acredita", async () => {
+    const pr = paymentApproved.intent.preference_id;
+    const s = setup({
+      rows: [intentRow(paymentApproved, { status: "expired" })],
+      nave: [
+        [
+          `${SANDBOX_QR}/integrations/payment_requests/${pr}`,
+          jsonResponse({ id: pr, status: "SUCCESS_PROCESSED", payment_attempts: { payments: [{ payment_id: PAY_ID, status: "APPROVED" }] } }),
+        ],
+        [paymentUrl(PAY_ID), jsonResponse(paymentApproved.naveResponse)],
+      ],
+    });
+    const res = await s.run(post(HOOK, { payment_request_id: pr, status: "SUCCESS_PROCESSED", external_payment_id: paymentApproved.intent.id }));
+    expect(res.status).toBe(200);
+    expect(s.tables.mp_payment_intents![0]).toMatchObject({ status: "approved", mp_payment_id: PAY_ID });
+    expect(s.tables.audit_logs).toHaveLength(1);
+  });
+
+  it("PAY-26: la baja de la payment_request no cambia un intent vencido", async () => {
+    const pr = paymentRequestDisabled.intent.preference_id;
+    const s = setup({
+      rows: [intentRow(paymentRequestDisabled, { status: "expired" })],
+      nave: [[`${SANDBOX_QR}/integrations/payment_requests/${pr}`, jsonResponse(paymentRequestDisabled.naveResponse)]],
+    });
+    await s.run(post(HOOK, paymentRequestDisabled.request.body));
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("expired");
+    expect(s.tables.audit_logs).toHaveLength(0);
+  });
+
   it("baja de una payment_request ajena → 200 sin consultar", async () => {
     const s = setup({ rows: [intentRow(paymentRequestDisabled)] });
     await s.run(post(HOOK, { ...paymentRequestDisabled.request.body, payment_request_id: "otra-pr" }));

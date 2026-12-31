@@ -190,6 +190,25 @@ describe("getnet_webhook · acreditación", () => {
     expect(s.tables.audit_logs![0]!.after_data).toMatchObject({ previous_status: "rejected" });
   });
 
+  it("PAY-26: un intent vencido por el barrido pasa a approved si Getnet lo confirma (una sola vez)", async () => {
+    const s = setup({ rows: [intentRow(orderApproved, { status: "expired" })], getnet: jsonResponse(orderApproved.getnetResponse) });
+    const url = await tokenUrl(orderApproved);
+    await s.run(post(url, orderApproved.request.body));
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("approved");
+    expect(s.tables.audit_logs).toHaveLength(1);
+    expect(s.tables.audit_logs![0]!.after_data).toMatchObject({ previous_status: "expired" });
+    // Reentrega: idempotente, sin segunda transición ni auditoría.
+    await s.run(post(url, orderApproved.request.body));
+    expect(s.tables.audit_logs).toHaveLength(1);
+  });
+
+  it("PAY-26: un rechazo sobre un intent vencido no lo cambia", async () => {
+    const s = setup({ rows: [intentRow(orderRejected, { status: "expired" })], getnet: jsonResponse(orderRejected.getnetResponse) });
+    await s.run(post(await tokenUrl(orderRejected), orderRejected.request.body));
+    expect(s.tables.mp_payment_intents![0]!.status).toBe("expired");
+    expect(s.tables.audit_logs ?? []).toHaveLength(0);
+  });
+
   it("rechazado: el intent pendiente pasa a rejected sin payment id", async () => {
     const s = setup({ rows: [intentRow(orderRejected)], getnet: jsonResponse(orderRejected.getnetResponse) });
     await s.run(post(await tokenUrl(orderRejected), orderRejected.request.body));

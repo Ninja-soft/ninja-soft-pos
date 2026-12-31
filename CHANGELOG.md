@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Security
+
+- **Presupuestos · fuera el token en claro (SEC-53b · ADR-271).** Contracción de SEC-53: se borra `quotes.public_token` (los tokens anteriores ya estaban como hash en `quote_public_links`; la migración re-ejecuta ese backfill antes del drop) y la función `quote_public_links_backfill()`. `quote_share` / `quote_email_prepare` emiten siempre un link nuevo (`_quote_link_issue` sin `p_legacy`) y `quote_share` audita cada uno; `quote_delete` revoca los links vigentes del presupuesto. El link ya enviado de un presupuesto viejo sigue abriendo; re-compartirlo da uno nuevo. `Quote` pierde `public_token`. Tests `tests/unit/sec53bMigration.test.ts` y `tests/integration/rls-presupuestos.test.ts`. Migración `20270209100000_sec53b_presupuesto_token_contract.sql`.
+
 ---
 
 ## [0.2.13] - 2026-12-30

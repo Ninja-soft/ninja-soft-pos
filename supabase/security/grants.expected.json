@@ -2294,7 +2294,7 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
-      "sig": "_quote_link_issue(p_tenant uuid, p_quote uuid, p_legacy text)"
+      "sig": "_quote_link_issue(p_tenant uuid, p_quote uuid)"
     },
     {
       "anon": false,
@@ -11283,13 +11283,6 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "quote_public_get(p_token text)"
-    },
-    {
-      "anon": false,
-      "authenticated": false,
-      "config": "search_path=public, pg_temp",
-      "secdef": false,
-      "sig": "quote_public_links_backfill()"
     },
     {
       "anon": true,

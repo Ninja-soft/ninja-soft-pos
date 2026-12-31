@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.16] - 2026-12-31
+
 ### Added
 
 - **Pagos · datos del procesador para Mobbex, MODO, Pagos360, Ualá Bis, Viumi, Talo, dLocal Go y Directo (PAY-11 · ADR-285).** El detalle de la venta ("Datos del procesador") ya consulta estos medios con la misma re-consulta que usa su Edge de cobro y muestra estado, bruto, cuotas, comisión, impuestos y neto cuando el proveedor los informa: comisión e IVA de Ualá Bis (sólo en órdenes aprobadas), comisión y acreditado de Talo, comisión y saldo de dLocal Go (en la misma moneda), cuotas de Ualá Bis y Directo. Lo que el proveedor no informa queda sin dato y el panel lo aclara; nunca se estima. De la tarjeta sólo se guardan la marca y los últimos 4, y el crudo de estos medios se guarda sin PAN, BIN, titular ni pagador. Hay que redeployar `payment_provider_data`. Sin migración. Tests en `tests/unit/processorData.test.ts`.

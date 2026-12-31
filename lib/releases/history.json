@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.2.16",
+    "date": "2026-12-31",
+    "time": "12:32",
+    "title": "Cobros tardíos acreditados y monitor fiscal más completo",
+    "changes": [
+      "Si un cliente paga después de que el cobro QR venció, el pago se acredita igual en Talo, Ualá Bis, Viumi, Directo, GO Cuotas, Getnet, Pagos360, Nave y Mercado Pago Point.",
+      "Los cobros pendientes de esos medios ahora vencen solos, igual que Mercado Pago.",
+      "Monitor de facturación electrónica: estado de la numeración por punto de venta, métricas de las últimas 24 horas, filtros por sucursal y reproceso de varios comprobantes juntos.",
+      "El reporte de promociones muestra el costo y el margen de cada promoción.",
+      "El detalle de la venta muestra comisión, cuotas y neto para Mobbex, MODO, Pagos360, Ualá Bis, Viumi, Talo, dLocal Go y Directo cuando el medio los informa."
+    ]
+  },
+  {
     "version": "0.2.15",
     "date": "2026-12-31",
     "time": "10:14",

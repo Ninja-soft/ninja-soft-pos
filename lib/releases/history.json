@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.2.17",
+    "date": "2026-12-31",
+    "time": "16:55",
+    "title": "Promociones por tipo de cliente y trazabilidad de cada cobro",
+    "changes": [
+      "Las promociones pueden aplicarse sólo a grupos de clientes, clientes nuevos, frecuentes, cumpleañeros o con cliente cargado (planes Pro, Business y Enterprise).",
+      "En el punto de venta, las líneas con un beneficio por tipo de cliente muestran el distintivo \"Beneficio VIP\".",
+      "El detalle de la venta muestra el estado de cada cobro y su recorrido completo: inicio, procesador, aprobación, reintegros, disputas y conciliación.",
+      "El código QR aparece más rápido en Mobbex, Payway, Getnet, Nave, GO Cuotas y Directo.",
+      "Preparada la nota de débito del negocio (A, B o C); se habilita por negocio una vez validada con ARCA."
+    ]
+  },
+  {
     "version": "0.2.16",
     "date": "2026-12-31",
     "time": "12:32",

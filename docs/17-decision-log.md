@@ -9846,3 +9846,189 @@ PRD-75 (de OPS-43) señaló que `close_cash_shift` calcula `max(z_number) + 1` s
 ### Rollback
 
 `drop index if exists public.czc_tenant_z_number_key;` (no hay datos que revertir).
+
+---
+
+## ADR-271: Contracción del token en claro de presupuestos: sin `quotes.public_token` ni camino legacy (SEC-53b)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209100000_sec53b_presupuesto_token_contract.sql` · **Edge:** ninguna · **Base:** ADR-260 (SEC-53, expand)
+
+### Contexto
+
+SEC-53 (ADR-260) guardó el token del link público de presupuestos sólo como hash en `quote_public_links`, pero dejó `quotes.public_token` (tokens en claro anteriores) para devolver el mismo link al re-compartir. SEC-53 salió en v0.2.13; en producción los 2 presupuestos con `public_token` ya tienen su fila en `quote_public_links`. Mientras la columna exista, el equipo del negocio puede leer esos tokens por el Data API (`quotes` tiene SELECT de tabla entera).
+
+### Decisión
+
+1. **Re-backfill defensivo** al inicio de la migración (mismo insert que `quote_public_links_backfill()`, `on conflict do nothing`): ningún token en claro queda sin su hash antes del drop, así todo link ya enviado sigue abriendo.
+2. `_quote_link_issue(p_tenant, p_quote)` **sin `p_legacy`**: siempre emite un token nuevo y guarda sólo su hash (tope de 50 vigentes sin cambios). Se borra la firma vieja `(uuid, uuid, text)`.
+3. `quote_share` / `quote_email_prepare` sin el camino legacy. `quote_share` audita `quote_shared` en cada link emitido (la condición "no había token" ya era siempre verdadera desde SEC-53).
+4. `_quote_snapshot` sin el `- 'public_token'`. `quote_delete` ya no escribe `public_token = null`: revoca los links vigentes del presupuesto (`revoked_at`, baja lógica); las lecturas públicas ya exigían `quotes.deleted_at is null`.
+5. `alter table quotes drop column public_token` (con su unique y su check) y `drop function quote_public_links_backfill()`. El campo sale del tipo `Quote` (`lib/quotes/logic.ts`) y de los fixtures; `grants.expected.json` sin el backfill y con la firma nueva del helper.
+6. Copias de la última definición con bloques `-- SEC-53b` marcados; `tests/unit/sec53bMigration.test.ts` compara cada copia.
+
+**Consecuencia:** re-compartir un presupuesto anterior a SEC-53 emite un link nuevo; el link viejo sigue abriendo por su hash.
+
+### Riesgos
+
+- Un front viejo no lee `public_token` (desde SEC-53 el link sale siempre de la RPC), así que el drop no rompe la UI desplegada.
+- Sesiones con planes cacheados de funciones que usan `quotes%rowtype` se re-planifican solas al cambiar la tabla.
+
+### Rollback
+
+`alter table quotes add column public_token text unique check (public_token is null or char_length(public_token) between 32 and 80);` y re-aplicar `_quote_link_issue`, `quote_share`, `quote_email_prepare` y `quote_public_links_backfill` de `20270208150000_sec53_presupuesto_token_hash.sql` y `_quote_snapshot` / `quote_delete` de `20261120100100_presupuestos.sql`. Los tokens en claro no se recuperan (sólo existe su hash): los links siguen abriendo por `quote_public_links`.
+
+---
+
+## ADR-274: `catalog_search` con 1 o 2 caracteres busca por prefijo del título con un btree `text_pattern_ops` (OPS-62)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decisión de producto: las búsquedas cortas siguen funcionando) · **Migración:** `20270209120000_ops62_catalog_search_prefijo.sql` · **Edge:** no · **Base:** ADR-093, ADR-109, OPS-44 (H1)
+
+### Contexto
+
+OPS-44 (H1, [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md)) midió que `catalog_search` con 1 o 2 caracteres hace un seq scan de `catalog_items` y `catalog_offers`: `titulo ilike '%co%'` no tiene trigramas completos y el GIN `catalog_items_titulo_trgm_idx` no entra. En CI (200k ítems) tarda 372 ms; en prod (~1M ítems, 1,3 GB de heap) la RPC tuvo media de 790 ms y máximo de 1,49 s. Con 3 o más caracteres el trigram ya anda; sin texto, el camino rápido también.
+
+### Decisión
+
+1. Índice btree `catalog_items_titulo_lower_prefix_idx` sobre `lower(titulo) text_pattern_ops`. `text_pattern_ops` compara por bytes, así sirve para `LIKE 'co%'` aunque la base no use collation C.
+2. `catalog_search` (misma firma y retorno, `create or replace` sobre la copia de `20261115200000_catalogo_sin_ean`): con `char_length(btrim(q)) < 3` la condición del título pasa a `lower(i.titulo) like lower(q) || '%'` (comodines del usuario escapados, como antes). Con 3 o más sigue `titulo ilike '%q%'` (trigram). La condición se elige entre dos constantes y entra con `format('%s')`; el texto del usuario sigue yendo por `USING`.
+3. Sin cambios: EAN (crudo o canónico) y código de la tienda, el camino sin texto, el orden (`disponible desc, titulo, offer_id`), el dedupe por EAN, el límite 1–100 y el offset.
+4. El orden y la página (`limit` / `offset`) se resuelven sobre los candidatos, que ya traen el título; la ficha completa (`catalog_items`) se lee sólo para las filas de la página. Antes se juntaba `catalog_items` entero con todos los candidatos para ordenar (en CI, un seq scan de 200k filas por búsqueda). Mismo resultado: el título de un candidato es el de su ítem. Vale para los dos caminos (corto y trigram).
+5. `analyze public.catalog_items` al final de la migración para que el planner tenga estadísticas de la expresión.
+
+**Cambio de comportamiento (aceptado):** con 1 o 2 caracteres ya no se busca por substring en cualquier parte del título, sólo por **comienzo del título**, sin distinguir mayúsculas. `co` encuentra "Coca Cola 2,25L" pero no "Gaseosa Coca Cola"; `en` no encuentra "Leche entera". Con 3 o más caracteres el comportamiento no cambia. En prod, `co` pasa de ~403k ítems con substring a ~60k con prefijo (de ~1,01 M).
+
+### Producción
+
+- Las migraciones corren dentro de una transacción (script de la Management API), así que no puede ir `CONCURRENTLY`. El `create index` toma un lock SHARE sobre `catalog_items`: las lecturas siguen, pero **las escrituras del sync de Tiendita esperan** mientras dura el build.
+- Estimación del build: heap de 1.290 MB, ~1 M filas, `titulo` con ancho medio de 48 bytes, `maintenance_work_mem` 64 MB, 1 worker paralelo. Lectura secuencial de 1,3 GB + sort externo de ~1 M claves (~60–90 MB, algo más que `maintenance_work_mem`): **~20 a 60 s** según la caché; índice resultante de ~60–80 MB.
+- Para no bloquear el sync: correr antes la línea OPS-62 de `scripts/prod-indexes-concurrently.sql` (`create index concurrently if not exists …`) fuera de una ventana de sync; la migración después lo encuentra hecho.
+
+### Riesgos
+
+- Un prefijo de una letra muy frecuente (`c` ≈ 17 % del catálogo en prod) sigue devolviendo muchos candidatos para ordenar por disponibilidad y título. Usa el índice en vez de leer las 1,3 GB, pero puede no ser instantáneo; las filas de `catalog_items` de prod son anchas (~1,4 kB), así que el costo está en el acceso al heap de los candidatos.
+- El índice suma escritura en cada upsert del sync (una clave btree más por fila nueva o con título cambiado).
+
+### Rollback
+
+`drop index if exists public.catalog_items_titulo_lower_prefix_idx;` y re-aplicar `catalog_search` de `20261115200000_catalogo_sin_ean.sql` (sección 5) con `create or replace`.
+
+---
+
+## ADR-273: Las policies RESTRICTIVE por sucursal usan `internal_scope()` y el guard las vigila (SEC-69)
+
+**Fecha:** 2026-12-30 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209110000_sec69_branch_scope_internal_scope.sql` · **Edge:** ninguna · **Base:** ADR-049 (alcance por sucursal), ADR-052 (`internal_scope()`), ADR-152 (guard ampliado)
+
+### Contexto
+
+Las policies RESTRICTIVE de lectura por sucursal `sales_branch_scope`, `cash_shifts_branch_scope`, `cash_movements_branch_scope` y `czc_branch_scope` (`cash_z_closures`), de `20261013110000_personal_por_sucursal.sql`, abren el filtro con `is_internal()`. ADR-052 las dejó así a propósito ("las RESTRICTIVE no cambian") y `rls_internal_scope_leaks()` filtraba `permissive = 'PERMISSIVE'`, así que el guard de CI nunca las podía marcar. En producción (`pg_policies`, sólo lectura) son las únicas cuatro policies de tablas de negocio con `is_internal()`; todas las demás `*_branch_scope` (payments, stock_transfers, warehouse_moves, dispatches, remitos, stock_adjustments, ...) ya usan `(select internal_scope())`. No hay fuga entre negocios: una RESTRICTIVE sólo recorta lo que abrió una PERMISSIVE, y las PERMISSIVE de esas tablas (`*_tenant_isolation`) sólo abren el negocio activo, sin camino interno. El `is_internal()` dejaba al staff saltear el recorte por sucursal dentro de su negocio activo sin el header del panel interno, en contra de la regla 1 de CLAUDE.md. Hoy el efecto práctico es nulo (`user_allowed_store_ids()` ya le devuelve todas las sucursales del negocio activo), pero era el único lugar de policies de negocio donde la regla no se cumplía y el guard no lo veía.
+
+### Decisión
+
+1. Se recrean las cuatro policies con `(select public.internal_scope())` en lugar de `is_internal()`. El resto de la expresión es idéntico a la definición vigente (la de ADR-049 envuelta en initplan por ADR-090); `tests/unit/sec69Migration.test.ts` lo compara.
+2. `rls_internal_scope_leaks()` deja de filtrar por `permissive`: marca `is_internal()` en **cualquier** policy (PERMISSIVE o RESTRICTIVE) de una tabla de negocio, con el mismo criterio de tabla de negocio que ADR-152 (expresión con `tenant_id`, tabla con columna `tenant_id` / `user_id`, o `users`). Sin allowlist: las policies con `is_internal()` que quedan son de tablas de plataforma (catálogo maestro, `features`, `plan_addons`, `platform_settings`, `system_*`), sin esas columnas.
+3. `rls_multiple_permissive_policies()` no cambia: las RESTRICTIVE no cuentan.
+
+### Riesgos
+
+- `user_allowed_store_ids()` (SECURITY DEFINER) sigue devolviendo todas las sucursales del negocio **activo** para `is_internal()`: el staff interno con negocio propio sigue viendo todas sus sucursales desde su panel. No abre otros negocios; si se quiere el mismo criterio, es un cambio de función aparte.
+- Las RPC `fis014` / `fis070` (devoluciones) tienen `is_internal()` en su lógica de sucursal dentro de la función, no en una policy: fuera de alcance.
+- Sin cambio de comportamiento visible: el staff interno sigue viendo las ventas de su negocio activo con y sin header, y no ve las de otro negocio en ningún caso (`tests/integration/rls-sec69-branch-scope.test.ts`).
+
+### Rollback
+
+Re-aplicar las cuatro policies de `20261013110000_personal_por_sucursal.sql` (sección C) y `rls_internal_scope_leaks()` de `20261220100000_aislamiento_cuentas.sql`; después correr `perf_initplan_wrap` como en `20261108500000` si se quiere el initplan.
+
+---
+
+## ADR-275: Los rangos de fecha bajo RLS se miden antes de reescribirse; `top_products` resuelve el negocio una vez (OPS-64)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada · **Migración:** `20270209130000_ops64_rangos_fecha.sql` · **Edge:** no · **Base:** ADR-083 (H118), OPS-44 (H3)
+
+### Contexto
+
+OPS-44 (H3, [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md)) vio que un listado de pagos con `created_at >= current_date - 30` bajo las policies de sucursal hacía estimar 1 fila al planner y elegir nested loops: 58 s con el cajero y 346 s con el dueño en `seed-perf`. Quedó la tarjeta de auditar las funciones SECURITY INVOKER que filtren ventas, pagos o caja con rangos de fecha así.
+
+### Decisión
+
+1. **Auditoría sobre la última definición de cada función** de `supabase/migrations`. La única INVOKER que filtra `sales`, `payments`, `cash_movements`, `cash_shifts` o `sale_items` con una expresión de fecha es `top_products` (venta rápida, `s.created_at > now() - interval '60 days'`). `close_cash_shift` y los triggers INVOKER usan `now()` sólo para escribir o por id. Las SECURITY DEFINER corren como `postgres` (BYPASSRLS) y quedan fuera.
+2. **Medir antes de reescribir.** Con `seed-perf` (+200k `sale_items`) la RPC tardaba 702 ms (cajero) y 773 ms (dueño). Con el límite como literal `timestamptz` la consulta tardaba lo mismo: `now() - interval` es `timestamptz` contra `timestamptz` y el planner lo estima bien. No se pasa a parámetros ni a plpgsql: no cambia el plan.
+3. **El costo real era `current_tenant_id()` por fila.** El cuerpo de la función lo llamaba sin subselect y se evaluaba en cada fila de `products` (20k llamadas con el `exists` de membresía). Pasa a `(select current_tenant_id())`, el mismo patrón que ya usan las policies (H118): un InitPlan por consulta. Mismo valor (la función es STABLE), misma firma, lenguaje, seguridad, rango y permisos. Resultado: 140 ms (cajero) y 223 ms (dueño).
+4. **Guard.** `tests/unit/ops64RangosFecha.test.ts` repite la auditoría y falla si aparece otra función INVOKER con un rango de fecha sobre esas tablas. La regla: medirla con un caso de `scripts/explain-hot.mjs` como cajero y como dueño, y si se reescribe, calcular el límite antes (variable plpgsql o parámetro `timestamptz`), sin cambiar la semántica.
+
+### Riesgos
+
+- El guard es estático (regex sobre el SQL): no ve consultas armadas con `EXECUTE format(...)` ni rangos que lleguen como `date` por parámetro. Para eso sigue `explain-hot`.
+- Lo que queda de `top_products` es lineal con las ventas de 60 días (seq scan de `sales` y `sale_items`). Con negocios de mucho volumen conviene un resumen por día o un índice `(tenant_id, created_at)` que incluya `status`; hoy no hace falta (prod tiene pocas ventas).
+
+### Rollback
+
+Re-aplicar `top_products` de `20260531090000_top_products.sql` con `create or replace`.
+
+---
+
+## ADR-276: `product_search` toma la página de `product_search_ids` (SECURITY DEFINER) para que entre el GIN trigram (OPS-65)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209140000_ops65_product_search_trgm.sql` · **Edge:** no · **Base:** PLT-49 (`product_search`), OPS-44 (H4), ADR-083 (`current_tenant_id()` con membresía)
+
+### Contexto
+
+OPS-44 (H4) midió `product_search('coca', 50)` en 177 ms con 20k artículos: recorría `products_tenant_name_idx` y descartaba 14k filas. Pensamos que era un problema de estimación, pero la causa era otra: el GIN `products_search_text_trgm_idx` **nunca podía entrar** para la app. `product_search` es SECURITY INVOKER y `products` tiene RLS. `like` (`textlike`) no es LEAKPROOF, así que el planner no lo usa como condición de índice por delante de la policy. En CI, como `authenticated`, ni un CTE materializado ni subir el `COST` de `product_search_text` lo cambiaron (seq scan o recorrido por nombre). Marcar algo LEAKPROOF exige superusuario, que en Supabase no hay. Sin RLS, el GIN entra y las estadísticas de la expresión estiman bien (2.023 contra 2.000 reales). Pero con `limit` el planner igual prefiere el recorrido por nombre, porque supone que las coincidencias están repartidas en el orden alfabético.
+
+### Decisión
+
+1. Función nueva `product_search_ids(p_q, p_limit, p_for_sale) returns setof uuid`, **SECURITY DEFINER**, `search_path` fijo, ejecutable por `authenticated` y `service_role` (no `anon`/`public`). No recibe el negocio: usa `current_tenant_id()`, que ya exige membresía activa o `internal_scope()`. Sólo devuelve ids. El filtro se arma igual que en PLT-49: palabras, marcas, códigos alternativos (H163), `usage` y el límite 1–1000.
+2. Con palabras y con límite trabaja en dos pasos:
+   - **Paso 1:** recorre en orden `(name, id)` las primeras `greatest(500, 2 × límite)` filas del negocio y corta al juntar la página. Lo que junta es exactamente el principio del resultado.
+   - **Paso 2:** si no la juntó y quedan filas, los candidatos salen del GIN en un CTE `materialized`. Sin `limit` encima, el planner no puede elegir el recorrido por nombre. Después se ordenan y se corta la página.
+
+   Sin palabras o sin límite, corre la consulta de siempre.
+3. `product_search` mantiene la firma y el retorno y sigue SECURITY INVOKER. Lee las filas de esos ids **con la RLS del que llama** y las ordena por `(name, id)` con el mismo límite. Si la RLS esconde alguna fila de la página, pide todos los ids sin límite y corta sobre las visibles. Así el resultado es siempre el de PLT-49.
+4. Las marcas y los códigos alternativos se leen sin RLS dentro de la DEFINER. Es equivalente porque sus policies de lectura son `tenant_id = current_tenant_id()`, el mismo filtro que ya aplica la consulta. `tests/integration/rls-ops65-product-search.test.ts` vigila esas policies.
+5. El índice queda el de PLT-49 (se repite el `create index if not exists`). No se suma un GIN por negocio con `btree_gin`: hoy `products` es chica en prod y sería una extensión y un índice nuevos sin medición que los pida.
+
+### Resultado (CI, 20k artículos)
+
+`coca` pasa de 177 a 32 ms, `gaseosa coca` de 224 a 49 ms y un término sin resultados de 208 a 13,5 ms. `co` y la búsqueda sin texto quedan igual (7 y 6 ms). Un término que matchea todo (`perf`, por el SKU) pasa de 3 a 8 ms. Detalle en §6 de [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md).
+
+### Riesgos
+
+- Es una SECURITY DEFINER nueva que lee `products`, `brands` y `product_barcodes` sin RLS. Sólo expone ids de artículos del negocio activo del que llama, que ya puede leer con su RLS. Si alguna de esas policies de lectura se vuelve más estricta que "por negocio", el test de integración falla y hay que revisar la función.
+- El peor caso pasa de O(filas del negocio) a O(500 + coincidencias): un término presente en miles de artículos que no están entre los primeros 500 del orden por nombre.
+- La RPC suma un `select` por id con RLS (pocos ms).
+
+### Rollback
+
+`drop function public.product_search_ids(text, int, boolean);` y re-aplicar `product_search` de `20270207220000_plt49_busqueda_sin_acentos.sql` (sección 5) con `create or replace`. Sacar la entrada de `supabase/security/grants.expected.json`.
+
+
+## ADR-277: `payments_branch_scope` filtra por `payments.store_id`, denormalizada desde la venta por trigger (OPS-63)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270209150000_ops63_payments_store_id.sql` · **Edge:** no · **Base:** ADR-080 (RLS por sucursal de cobros), ADR-052 (`internal_scope()`), OPS-44 (H2)
+
+### Contexto
+
+`payments_branch_scope` (ADR-080) resolvía la sucursal del cobro con un `exists` sobre `sales`. El planner lo arma como un *hashed SubPlan*: en cada consulta de pagos lee todas las ventas visibles del negocio, sin importar el rango que se pida. En CI, con 100k ventas, el listado de pagos con tarjeta de 30 días tardaba 44 ms con el cajero y 73 ms con el dueño. El costo crece lineal con el historial.
+
+### Decisión
+
+1. `payments.store_id uuid` es una FK nullable a `stores` y se backfillea desde `sales` (misma venta, mismo negocio).
+2. El trigger `payments_store_id_sync` (BEFORE INSERT / UPDATE OF `sale_id`, `tenant_id`, `store_id`) es SECURITY DEFINER y siempre toma la sucursal de la venta, sólo si la venta es del mismo negocio que el cobro. Si no lo es, queda null. Nadie la fija a mano, ni por REST. Es DEFINER para leer la venta sin la RLS del que escribe: la policy evaluaba la venta con la RLS del lector, no con la del que escribió el cobro.
+3. `sales_store_id_propagate` (AFTER UPDATE OF `store_id`, `tenant_id` en `sales`) propaga los cambios a los cobros. Hoy ninguna RPC cambia la sucursal de una venta, pero `authenticated` tiene UPDATE sobre `sales` con la policy FOR ALL.
+4. La policy pasa a `(select public.internal_scope()) or store_id = any ((select public.user_allowed_store_ids())::uuid[])`. Por qué es equivalente:
+   - `payments.sale_id` y `sales.store_id` son NOT NULL;
+   - dentro del `exists`, la RLS de `sales` exigía `tenant_id = current_tenant_id()`, y eso se cumple porque el trigger exige que la venta sea del negocio del cobro y `payments_tenant_isolation` exige que el cobro sea del negocio activo;
+   - además exigía `sales_branch_scope`, que es la misma lista de sucursales.
+5. Índice `payments_store_created_idx (store_id, created_at desc)` en lugar del `(tenant_id, store_id, created_at)` de la tarjeta, porque cubre la FK (SEC-19).
+
+### Resultado (CI, 100k ventas, 300k cobros)
+
+El listado baja de 43,6 a 15,1 ms con el cajero y de 73,3 a 11,1 ms con el dueño, medido en la misma corrida. Ya no hay seq scan de `sales`. Detalle en §8 de [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md).
+
+### Riesgos
+
+- Un INSERT que apague los triggers (`disable trigger user`, como `seed-perf.sql`) deja `store_id` en null, y el cobro sólo se ve en el panel interno. El seed de perf lo carga explícito.
+- Suma un lookup por PK a `sales` en cada insert de cobro (despreciable frente a `create_sale`).
+
+### Rollback
+
+Recrear `payments_branch_scope` con la definición de `20261105100000_rls_sucursal_cobros_traslados.sql`. Después, `drop trigger payments_store_id_sync on payments; drop trigger sales_store_id_propagate on sales;`, borrar las dos funciones (y sacarlas de `supabase/security/grants.expected.json`), el índice y la columna.

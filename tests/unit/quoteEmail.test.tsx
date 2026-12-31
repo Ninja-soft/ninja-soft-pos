@@ -64,7 +64,6 @@ const Q: Quote = {
   discount_total: 0,
   total: 36000,
   show_signature: false,
-  public_token: null,
   sent_at: null,
   accepted_at: null,
   accepted_via: null,

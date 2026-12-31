@@ -206,8 +206,8 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [x] Índices de listas y FKs de las tablas operativas grandes.
   - [x] Policies sin llamadas por fila (initplan) y guardarraíl en CI.
   - [x] `create_sale` con `tenant_id` explícito. *Hecho (ADR-093, migración `20261108600000_perf_f4_create_sale_tenant` aplicada; test `tests/integration/perf-f4-create-sale.test.ts`).*
-  - [ ] Medir con volumen real el `exists` sobre `sales` de la policy de `payments` (ADR-080) y la búsqueda de `catalog_products` bajo RLS.
-  - [ ] FKs e índices redundantes del resto del esquema (`db-audit-perf.mjs --all-tables`) cuando crezca el volumen.
+  - [~] Medir con volumen real el `exists` sobre `sales` de la policy de `payments` (ADR-080) y la búsqueda de `catalog_products` bajo RLS. *Medido con volumen sintético (OPS-44, `scripts/explain-hot.mjs` + `supabase/seed-perf.sql`, job `explain-hot` de `perf.yml`): con 100k ventas y 300k pagos, el `exists` de `payments_branch_scope` sale como hashed SubPlan que recorre todas las ventas visibles del negocio (23–30 ms de 42–60 ms del listado de pagos; crece lineal con el historial). `catalog_search` con 1–2 caracteres hace seq scan del catálogo (372 ms con 200k productos; en prod, con ~1M, media 790 ms); con 3+ usa el trigram. Ventas del día y Z por índice (< 10 ms). Búsqueda corta por prefijo hecha en OPS-62 (ADR-274: btree `text_pattern_ops` sobre `lower(titulo)`, `co` de 372 a 146 ms en CI). `product_search` con el GIN trigram hecho en OPS-65 (ADR-276: la RLS impedía usar el índice; `coca` de 177 a 32 ms en CI). Falta: `payments.store_id` denormalizado (tarjetas de seguimiento en [`docs/perf/explain-rpc-calientes-2026-12-30.md`](perf/explain-rpc-calientes-2026-12-30.md)).*
+  - [~] FKs e índices redundantes del resto del esquema (`db-audit-perf.mjs --all-tables`) cuando crezca el volumen. *Auditoría de prod en sólo lectura (OPS-44, 2026-12-30): 0 policies sin initplan; 423 FKs sin índice, ninguna en una tabla de más de 10k filas; 17 índices redundantes (todos ≤ 16 kB); el estático `--all-tables` da 560 hallazgos sin ninguno alto. Hoy no hay volumen que lo justifique: se reabre cuando una tabla operativa pase de ~100k filas.*
 - [~] **Observabilidad avanzada:** *Webhooks de cobro con log propio (ADR-070); sin Sentry por decisión de ADR-070.*
   - [ ] Sentry para errores frontend.
   - [~] Logs estructurados centralizados. *`webhook_events` y log JSON en las Edge de cobro (ADR-070). Incidentes de operación en `ops_incidents` con recolector cada 5 min (crons, webhooks, dead-letter de ARCA) y errores repetidos del front (OPS-35, ADR-229; `tests/integration/ops35-ops-incidents.test.ts`); faltan las corridas de las Edges de cron (OPS-38).*
@@ -1905,7 +1905,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F1.5** | 14/17 | 3 | 0 | 82% | 91% |
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 24/29 | 4 | 1 | 83% | 90% |
-| **F4** | 14/29 | 11 | 4 | 48% | 67% |
+| **F4** | 14/29 | 13 | 2 | 48% | 71% |
 | **F5** | 38/70 | 12 | 20 | 54% | 63% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 742/1351 | 320 | 289 | 55% | 67% |
+| **Total** | 742/1351 | 322 | 287 | 55% | 67% |
 <!-- roadmap-progress:end -->
 
 ---

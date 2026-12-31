@@ -54,7 +54,6 @@ const QUOTE: Quote = {
   discount_total: 1000,
   total: 36000,
   show_signature: true,
-  public_token: null,
   sent_at: "2026-10-14T13:00:00Z",
   accepted_at: null,
   accepted_via: null,

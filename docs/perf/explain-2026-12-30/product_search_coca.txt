@@ -1,0 +1,9 @@
+-- product_search('coca', 50) · RPC (como cashier)
+select * from product_search('coca', 50, true)
+
+Function Scan on product_search  (cost=0.25..10.25 rows=1000 width=1370) (actual time=177.249..177.252 rows=50 loops=1)
+  Buffers: shared hit=15922
+Planning:
+  Buffers: shared hit=27
+Planning Time: 0.084 ms
+Execution Time: 177.316 ms

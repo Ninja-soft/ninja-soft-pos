@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 const DIR = join(__dirname, "..", "..", "supabase", "migrations");
 const MIG = "20270208150000_sec53_presupuesto_token_hash.sql";
+const SEC53B = "20270209100000_sec53b_presupuesto_token_contract.sql";
 const read = (f: string) => readFileSync(join(DIR, f), "utf8").replace(/\r\n/g, "\n");
 const sql = read(MIG);
 
@@ -67,7 +68,9 @@ describe("migración SEC-53", () => {
     });
 
     it(`${fn}: no hay definición posterior`, () => {
-      const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > MIG);
+      // SEC-53b (20270209100000, ADR-271) recrea quote_share / quote_email_prepare
+      // sin el camino legacy; tests/unit/sec53bMigration.test.ts compara esa copia.
+      const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > MIG && f !== SEC53B);
       for (const f of later) expect(read(f), f).not.toMatch(FNS[fn].re);
       const between = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > FNS[fn].base && f < MIG);
       for (const f of between) expect(read(f), f).not.toMatch(new RegExp(`function (public\\.)?${fn}\\(`));

@@ -1,0 +1,30 @@
+-- Ventas del día · cajero (como cashier)
+select s.*, count(*) over () as total_count
+  from sales s
+ where s.created_at >= '2026-12-31T00:00:00Z'
+   and s.created_at < '2027-01-01T00:00:00Z'
+ order by s.created_at desc
+ limit 50
+
+Limit  (cost=1292.74..1292.84 rows=50 width=651) (actual time=6.805..6.821 rows=50 loops=1)
+  Buffers: shared hit=2415
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.235..0.235 rows=1 loops=1)
+          Buffers: shared hit=17
+  InitPlan 2
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=4.378..4.378 rows=1 loops=1)
+          Buffers: shared hit=1149
+  InitPlan 3
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.994..0.994 rows=1 loops=1)
+          Buffers: shared hit=240
+  ->  WindowAgg  (cost=1291.96..1293.58 rows=797 width=651) (actual time=6.804..6.817 rows=50 loops=1)
+        Buffers: shared hit=2415
+        ->  Index Scan using sales_tenant_created_idx on sales s  (cost=0.42..1283.62 rows=797 width=643) (actual time=5.670..6.644 rows=334 loops=1)
+              Index Cond: ((tenant_id = (InitPlan 3).col1) AND (created_at >= '2026-12-31 00:00:00+00'::timestamp with time zone) AND (created_at < '2027-01-01 00:00:00+00'::timestamp with time zone))
+              Filter: ((InitPlan 1).col1 OR (store_id = ANY ((InitPlan 2).col1)))
+              Rows Removed by Filter: 668
+              Buffers: shared hit=2415
+Planning:
+  Buffers: shared hit=638
+Planning Time: 1.212 ms
+Execution Time: 6.944 ms

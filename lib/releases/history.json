@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.2.14",
+    "date": "2026-12-31",
+    "time": "02:45",
+    "title": "Búsquedas más rápidas y más seguridad",
+    "changes": [
+      "La búsqueda del catálogo con una o dos letras responde mucho más rápido y muestra los productos cuyo nombre empieza con esas letras.",
+      "La búsqueda de productos de tu negocio es más rápida en catálogos grandes.",
+      "El reporte de productos más vendidos carga más rápido.",
+      "El listado de pagos por sucursal carga más rápido.",
+      "Los links de presupuestos se guardan solo cifrados: los links que ya enviaste siguen funcionando.",
+      "Al borrar un presupuesto, sus links públicos dejan de funcionar.",
+      "Más controles de acceso por sucursal para el personal de soporte."
+    ]
+  },
+  {
     "version": "0.2.13",
     "date": "2026-12-30",
     "time": "20:59",

@@ -1,0 +1,38 @@
+-- Z · totales de ventas del turno (como cashier)
+select count(*) filter (where status = 'completed'),
+       coalesce(sum(total) filter (where status = 'completed'), 0),
+       coalesce(sum(discount_total) filter (where status = 'completed'), 0),
+       count(*) filter (where status = 'voided'),
+       coalesce(sum(total) filter (where status = 'voided'), 0)
+  from sales
+ where cash_shift_id = '10ad0000-0000-4000-8005-000000000011' and tenant_id = (select current_tenant_id())
+
+Aggregate  (cost=544.34..544.35 rows=1 width=112) (actual time=7.383..7.384 rows=1 loops=1)
+  Buffers: shared hit=1582
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=0.365..0.365 rows=1 loops=1)
+          Buffers: shared hit=3
+  InitPlan 2
+    ->  Result  (cost=0.00..0.26 rows=1 width=1) (actual time=0.280..0.280 rows=1 loops=1)
+          Buffers: shared hit=17
+  InitPlan 3
+    ->  Result  (cost=0.00..0.26 rows=1 width=32) (actual time=4.944..4.945 rows=1 loops=1)
+          Buffers: shared hit=1153
+  InitPlan 4
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=1.004..1.004 rows=1 loops=1)
+          Buffers: shared hit=240
+  ->  Result  (cost=5.58..539.17 rows=165 width=17) (actual time=6.640..7.341 rows=167 loops=1)
+        One-Time Filter: ((InitPlan 4).col1 = (InitPlan 1).col1)
+        Buffers: shared hit=1582
+        ->  Bitmap Heap Scan on sales  (cost=5.58..539.17 rows=165 width=17) (actual time=5.268..5.956 rows=167 loops=1)
+              Recheck Cond: (cash_shift_id = '10ad0000-0000-4000-8005-000000000011'::uuid)
+              Filter: ((tenant_id = (InitPlan 1).col1) AND ((InitPlan 2).col1 OR (store_id = ANY ((InitPlan 3).col1))))
+              Heap Blocks: exact=167
+              Buffers: shared hit=1339
+              ->  Bitmap Index Scan on sales_shift_idx  (cost=0.00..5.54 rows=166 width=0) (actual time=0.015..0.015 rows=167 loops=1)
+                    Index Cond: (cash_shift_id = '10ad0000-0000-4000-8005-000000000011'::uuid)
+                    Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=477
+Planning Time: 1.101 ms
+Execution Time: 7.486 ms

@@ -1,0 +1,32 @@
+-- product_search('coca', 50) · consulta interna (como definer)
+with cand as materialized (
+select p.id, p.name from public.products p
+ where p.tenant_id = '10ad0000-0000-4000-8000-000000000001'
+   and p.deleted_at is null
+   and p.usage <> 'purchase' and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like '%coca%')
+)
+select c.id from cand c
+ order by c.name, c.id
+ limit 50
+
+Limit  (cost=2035.98..2036.10 rows=50 width=48) (actual time=22.190..22.195 rows=50 loops=1)
+  Buffers: shared hit=912
+  CTE cand
+    ->  Bitmap Heap Scan on products p  (cost=695.16..1928.31 rows=2023 width=43) (actual time=1.636..21.409 rows=2000 loops=1)
+          Recheck Cond: (product_search_text(name, sku, barcode, plu, tags) ~~ '%coca%'::text)
+          Filter: ((deleted_at IS NULL) AND (usage <> 'purchase'::text) AND (tenant_id = '10ad0000-0000-4000-8000-000000000001'::uuid))
+          Heap Blocks: exact=690
+          Buffers: shared hit=906
+          ->  Bitmap Index Scan on products_search_text_trgm_idx  (cost=0.00..694.66 rows=2023 width=0) (actual time=0.813..0.813 rows=2000 loops=1)
+                Index Cond: (product_search_text(name, sku, barcode, plu, tags) ~~ '%coca%'::text)
+                Buffers: shared hit=159
+  ->  Sort  (cost=107.66..112.72 rows=2023 width=48) (actual time=22.189..22.190 rows=50 loops=1)
+        Sort Key: c.name, c.id
+        Sort Method: top-N heapsort  Memory: 30kB
+        Buffers: shared hit=912
+        ->  CTE Scan on cand c  (cost=0.00..40.46 rows=2023 width=48) (actual time=1.637..21.793 rows=2000 loops=1)
+              Buffers: shared hit=906
+Planning:
+  Buffers: shared hit=364
+Planning Time: 1.864 ms
+Execution Time: 22.357 ms

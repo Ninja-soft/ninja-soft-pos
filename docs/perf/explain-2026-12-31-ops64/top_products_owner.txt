@@ -1,0 +1,9 @@
+-- top_products(12) · RPC · dueño (como owner)
+select * from top_products(12)
+
+Function Scan on top_products  (cost=0.25..10.25 rows=1000 width=1370) (actual time=222.520..222.521 rows=12 loops=1)
+  Buffers: shared hit=9861, temp read=997 written=998
+Planning:
+  Buffers: shared hit=24
+Planning Time: 0.077 ms
+Execution Time: 222.633 ms

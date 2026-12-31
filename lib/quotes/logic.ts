@@ -74,12 +74,6 @@ export interface Quote {
   discount_total: number;
   total: number;
   show_signature: boolean;
-  /**
-   * Obsoleta (SEC-53, ADR-260): token en claro de links anteriores a SEC-53;
-   * los nuevos la dejan en null. El link sale siempre de quote_share.
-   * Se borra en el paso de contracción: no leerla.
-   */
-  public_token?: string | null;
   sent_at: string | null;
   accepted_at: string | null;
   accepted_via: "staff" | "link" | null;

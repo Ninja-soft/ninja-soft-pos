@@ -2294,7 +2294,7 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
-      "sig": "_quote_link_issue(p_tenant uuid, p_quote uuid, p_legacy text)"
+      "sig": "_quote_link_issue(p_tenant uuid, p_quote uuid)"
     },
     {
       "anon": false,
@@ -10893,6 +10893,13 @@
       "sig": "product_search(p_q text, p_limit integer, p_for_sale boolean)"
     },
     {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "product_search_ids(p_q text, p_limit integer, p_for_sale boolean)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -11283,13 +11290,6 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "quote_public_get(p_token text)"
-    },
-    {
-      "anon": false,
-      "authenticated": false,
-      "config": "search_path=public, pg_temp",
-      "secdef": false,
-      "sig": "quote_public_links_backfill()"
     },
     {
       "anon": true,
@@ -14152,6 +14152,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_payments_store_id()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_payments_terminal_tx()"
     },
     {
@@ -14510,6 +14517,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_sales_non_fiscal_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_store_id_propagate()"
     },
     {
       "anon": false,

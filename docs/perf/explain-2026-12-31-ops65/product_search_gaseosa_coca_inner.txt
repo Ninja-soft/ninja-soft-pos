@@ -1,0 +1,32 @@
+-- product_search('gaseosa coca', 50) · consulta interna (como definer)
+with cand as materialized (
+select p.id, p.name from public.products p
+ where p.tenant_id = '10ad0000-0000-4000-8000-000000000001'
+   and p.deleted_at is null
+   and p.usage <> 'purchase' and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like '%gaseosa%') and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like '%coca%')
+)
+select c.id from cand c
+ order by c.name, c.id
+ limit 50
+
+Limit  (cost=1308.52..1308.65 rows=50 width=48) (actual time=36.452..36.456 rows=50 loops=1)
+  Buffers: shared hit=923
+  CTE cand
+    ->  Bitmap Heap Scan on products p  (cost=750.42..1297.67 rows=204 width=43) (actual time=2.120..35.746 rows=2000 loops=1)
+          Recheck Cond: ((product_search_text(name, sku, barcode, plu, tags) ~~ '%gaseosa%'::text) AND (product_search_text(name, sku, barcode, plu, tags) ~~ '%coca%'::text))
+          Filter: ((deleted_at IS NULL) AND (usage <> 'purchase'::text) AND (tenant_id = '10ad0000-0000-4000-8000-000000000001'::uuid))
+          Heap Blocks: exact=690
+          Buffers: shared hit=917
+          ->  Bitmap Index Scan on products_search_text_trgm_idx  (cost=0.00..750.37 rows=204 width=0) (actual time=1.275..1.275 rows=2000 loops=1)
+                Index Cond: ((product_search_text(name, sku, barcode, plu, tags) ~~ '%gaseosa%'::text) AND (product_search_text(name, sku, barcode, plu, tags) ~~ '%coca%'::text))
+                Buffers: shared hit=170
+  ->  Sort  (cost=10.86..11.37 rows=204 width=48) (actual time=36.451..36.452 rows=50 loops=1)
+        Sort Key: c.name, c.id
+        Sort Method: top-N heapsort  Memory: 30kB
+        Buffers: shared hit=923
+        ->  CTE Scan on cand c  (cost=0.00..4.08 rows=204 width=48) (actual time=2.121..36.086 rows=2000 loops=1)
+              Buffers: shared hit=917
+Planning:
+  Buffers: shared hit=364
+Planning Time: 1.835 ms
+Execution Time: 36.700 ms

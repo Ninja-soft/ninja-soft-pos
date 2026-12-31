@@ -364,8 +364,41 @@ describe.skipIf(!enabled)("ADR-077 · venta offline: sync_offline_sale, revisió
         },
       });
 
+    // OPS-51: create_sale acepta la promo calculada hasta 5 minutos antes (borde
+    // de franja / cambio de día). Con la hora real del servidor el test no puede
+    // fijar el reloj, así que la venta offline (sold_at manda) pinea medianoche AR.
+    it("cambio de día: promo de ayer vale hasta 00:05 AR y desde ahí queda promo_changed", async () => {
+      // Medianoche AR de un día ya pasado (Argentina es UTC-3 fijo, sin horario de verano).
+      const midnight = Date.parse(`${arDate(new Date(Date.now() - 24 * 3_600_000))}T00:00:00-03:00`);
+      const promoId = await makePromo({
+        name: `Medianoche ${STAMP}`,
+        action_value: 10,
+        valid_to: arDate(new Date(midnight - 3_600_000)),
+      });
+      try {
+        const inGrace = await sync(ctx.cashier, randomUUID(), promoSale(10, promoId, `Medianoche ${STAMP}`), {
+          sold_at: new Date(midnight + 3 * 60_000).toISOString(),
+        });
+        expect(inGrace.error).toBeNull();
+        expect((inGrace.data as OfflineResult).status).toBe("synced");
+        expect((inGrace.data as OfflineResult).conflicts).toEqual([]);
+
+        const late = await sync(ctx.cashier, randomUUID(), promoSale(10, promoId, `Medianoche ${STAMP}`), {
+          sold_at: new Date(midnight + 6 * 60_000).toISOString(),
+        });
+        expect(late.error).toBeNull();
+        expect((late.data as OfflineResult).conflicts).toEqual([
+          expect.objectContaining({ kind: "promo_changed", promo_id: promoId, charged: 10, expected: 0 }),
+        ]);
+      } finally {
+        await ctx.admin.from("promotions").update({ is_active: false } as never).eq("id", promoId);
+      }
+    });
+
     it("promo vigente a la hora de la venta (y vencida al sincronizar): sin conflicto", async () => {
-      const soldAt = new Date(Date.now() - 24 * 3_600_000);
+      // OPS-51: 24 h + 10 min atrás. Así "ahora - 5 min" (la gracia de create_sale)
+      // cae siempre en un día AR posterior a valid_to, aunque corra a las 00:03.
+      const soldAt = new Date(Date.now() - (24 * 60 + 10) * 60_000);
       const promoId = await makePromo({ name: `Ayer ${STAMP}`, action_value: 10, valid_to: arDate(soldAt) });
       const r = await sync(ctx.cashier, randomUUID(), promoSale(10, promoId, `Ayer ${STAMP}`), {
         sold_at: soldAt.toISOString(),

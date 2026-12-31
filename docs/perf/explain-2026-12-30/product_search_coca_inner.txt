@@ -1,0 +1,30 @@
+-- product_search('coca', 50) · consulta interna (como cashier)
+select p.* from public.products p
+ where p.tenant_id = '10ad0000-0000-4000-8000-000000000001'
+   and p.deleted_at is null
+   and p.usage <> 'purchase' and (public.product_search_text(p.name, p.sku, p.barcode, p.plu, p.tags) like '%coca%')
+ order by p.name, p.id
+ limit 50
+
+Limit  (cost=51.36..2571.55 rows=50 width=946) (actual time=178.931..179.181 rows=50 loops=1)
+  Buffers: shared hit=14579
+  InitPlan 1
+    ->  Result  (cost=0.00..0.26 rows=1 width=16) (actual time=1.220..1.220 rows=1 loops=1)
+          Buffers: shared hit=230
+  ->  Incremental Sort  (cost=51.10..8115.72 rows=160 width=946) (actual time=178.928..179.175 rows=50 loops=1)
+        Sort Key: p.name, p.id
+        Presorted Key: p.name
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 41kB  Peak Memory: 41kB
+        Buffers: shared hit=14579
+        ->  Result  (cost=0.41..8108.52 rows=160 width=946) (actual time=178.389..179.059 rows=51 loops=1)
+              One-Time Filter: ((InitPlan 1).col1 = '10ad0000-0000-4000-8000-000000000001'::uuid)
+              Buffers: shared hit=14573
+              ->  Index Scan using products_tenant_name_idx on products p  (cost=0.41..8108.52 rows=160 width=946) (actual time=177.166..177.825 rows=51 loops=1)
+                    Index Cond: (tenant_id = '10ad0000-0000-4000-8000-000000000001'::uuid)
+                    Filter: ((deleted_at IS NULL) AND (usage <> 'purchase'::text) AND (product_search_text(name, sku, barcode, plu, tags) ~~ '%coca%'::text))
+                    Rows Removed by Filter: 14030
+                    Buffers: shared hit=14343
+Planning:
+  Buffers: shared hit=570
+Planning Time: 1.412 ms
+Execution Time: 179.839 ms

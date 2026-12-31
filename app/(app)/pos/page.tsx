@@ -63,6 +63,7 @@ import { useReconciled } from "@/hooks/useReconciled";
 import { PosBootSkeleton } from "@/components/pos/screen/PosBootSkeleton";
 import { useScanner } from "@/modules/pos/useScanner";
 import { useFeature } from "@/modules/saas/gating";
+import { usePointsBalance } from "@/modules/loyalty/hooks";
 import { useAppointmentDeposits } from "@/modules/agenda/hooks";
 import { depositAvailable } from "@/modules/agenda/deposits";
 import { useFeatureGate } from "@/components/saas/GatedAction";
@@ -181,6 +182,7 @@ const loadVariantPicker = () => import("@/components/pos/VariantPickerModal");
 const loadModifierPicker = () => import("@/components/pos/ModifierPickerModal");
 const loadTicketModal = () => import("@/components/sales/TicketModal");
 const loadVoucherRedeem = () => import("@/components/pos/VoucherRedeemModal");
+const loadRedeemPoints = () => import("@/components/loyalty/RedeemPointsModal");
 const loadSellPack = () => import("@/components/pos/SellPackModal");
 const loadBarcodeScanner = () => import("@/components/pos/BarcodeScanner");
 const loadDniScan = () => import("@/components/customers/DniScanModal");
@@ -200,6 +202,7 @@ const VariantPickerModal = dynamic(() => loadVariantPicker().then((m) => m.Varia
 const ModifierPickerModal = dynamic(() => loadModifierPicker().then((m) => m.ModifierPickerModal), { ssr: false });
 const TicketModal = dynamic(() => loadTicketModal().then((m) => m.TicketModal), { ssr: false });
 const VoucherRedeemModal = dynamic(() => loadVoucherRedeem().then((m) => m.VoucherRedeemModal), { ssr: false });
+const RedeemPointsModal = dynamic(() => loadRedeemPoints().then((m) => m.RedeemPointsModal), { ssr: false });
 const SellPackModal = dynamic(() => loadSellPack().then((m) => m.SellPackModal), { ssr: false });
 const BarcodeScanner = dynamic(() => loadBarcodeScanner().then((m) => m.BarcodeScanner), { ssr: false });
 const DniScanModal = dynamic(() => loadDniScan().then((m) => m.DniScanModal), { ssr: false });
@@ -559,6 +562,19 @@ function PosPageInner() {
     }
   }
   const { data: scBalance } = useStoreCreditBalance(customer?.id);
+  // Fidelización (PRD-07 · ADR-298): chip con los puntos del cliente y canje a
+  // saldo a favor. Sin la feature o con el programa pausado no se muestra.
+  const loyaltyFeature = useFeature("fidelizacion");
+  const { data: pointsBal } = usePointsBalance(customer?.id, loyaltyFeature === true);
+  const [pointsOpen, setPointsOpen] = useState(false);
+  const pointsChip =
+    loyaltyFeature === true && pointsBal?.program?.is_active
+      ? {
+          available: pointsBal.available,
+          tier: pointsBal.tier?.name ?? null,
+          canRedeem: pointsBal.available >= Math.max(1, pointsBal.program.min_redeem_points),
+        }
+      : null;
   // Packs / sesiones (H41).
   const packsFeature = useFeature("packs");
   const packsEnabled = packsFeature !== false;
@@ -2006,6 +2022,8 @@ function PosPageInner() {
       storeCredit={scBalance ?? 0}
       onCustomer={() => setCustOpen(true)}
       onVoucher={() => setVoucherOpen(true)}
+      points={pointsChip}
+      onRedeemPoints={() => setPointsOpen(true)}
       packsEnabled={packsEnabled}
       onSellPack={() => {
         if (!customer) {
@@ -2795,6 +2813,17 @@ function PosPageInner() {
       <MountWhenOpened open={voucherOpen}>
         <VoucherRedeemModal open={voucherOpen} onOpenChange={setVoucherOpen} customer={customer} storeId={register?.store_id ?? null} />
       </MountWhenOpened>
+      {customer && pointsBal && (
+        <MountWhenOpened open={pointsOpen}>
+          <RedeemPointsModal
+            open={pointsOpen}
+            onOpenChange={setPointsOpen}
+            customer={customer}
+            balance={pointsBal}
+            ctaLabel="Canjear y usar como saldo"
+          />
+        </MountWhenOpened>
+      )}
       <MountWhenOpened open={sellPackOpen}>
         <SellPackModal
           open={sellPackOpen}

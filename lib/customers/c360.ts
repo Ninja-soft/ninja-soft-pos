@@ -22,7 +22,8 @@ export type TimelineKind =
   | "dispute"
   | "note"
   | "change"
-  | "attachment";
+  | "attachment"
+  | "points";
 
 export const TIMELINE_KINDS: TimelineKind[] = [
   "sale",
@@ -36,6 +37,7 @@ export const TIMELINE_KINDS: TimelineKind[] = [
   "note",
   "change",
   "attachment",
+  "points",
 ];
 
 export interface C360Kpis {
@@ -212,6 +214,15 @@ export const KIND_LABEL: Record<TimelineKind, string> = {
   note: "Notas",
   change: "Cambios de la ficha",
   attachment: "Adjuntos",
+  points: "Puntos",
+};
+
+const POINTS_SUB: Record<string, string> = {
+  earn: "ganados",
+  redeem: "canjeados por saldo a favor",
+  expire: "vencidos",
+  reverse: "revertidos",
+  adjust: "por ajuste manual",
 };
 
 const CHANGE_SUB: Record<string, string> = {
@@ -350,12 +361,25 @@ export function describeItem(it: TimelineItem): { title: string; detail: string 
         detail: [it.detail, it.ref ? `Por ${it.ref}` : null].filter(Boolean).join(" · ") || null,
         tone: it.sub === "deleted" ? "neutral" : "brand",
       };
+    case "points": {
+      // PRD-07 (ADR-298): amount = puntos con signo; extra.amount = pesos.
+      const pesos = Number((it.extra as { amount?: unknown } | null | undefined)?.amount);
+      const pts = Math.abs(it.amount).toLocaleString("es-AR");
+      return {
+        title: `${it.amount > 0 ? "+" : "−"}${pts} puntos ${POINTS_SUB[it.sub ?? ""] ?? ""}`.trim(),
+        detail:
+          it.sub === "redeem" && pesos > 0
+            ? `${pesos.toLocaleString("es-AR", { style: "currency", currency: "ARS" })} de saldo a favor`
+            : it.detail,
+        tone: it.amount > 0 ? "success" : it.sub === "redeem" ? "brand" : "neutral",
+      };
+    }
   }
 }
 
 /** ¿El monto se muestra? (las notas y gestiones sin promesa no tienen monto) */
 export function showsAmount(it: TimelineItem): boolean {
-  if (it.kind === "note" || it.kind === "change" || it.kind === "attachment") return false;
+  if (it.kind === "note" || it.kind === "change" || it.kind === "attachment" || it.kind === "points") return false;
   if (it.kind === "collection") return it.sub === "promise" && Math.abs(it.amount) > 0;
   return true;
 }

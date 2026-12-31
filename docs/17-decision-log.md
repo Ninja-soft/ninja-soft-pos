@@ -10676,3 +10676,34 @@ Redeploy de la Edge `settlements` (`verify_jwt = true`, sin cambio). `_shared/ua
 ### Rollback
 
 Revertir el PR y redeployar `settlements`. Las líneas de Ualá Bis ya importadas quedan como si vinieran de un archivo.
+
+---
+
+## ADR-298: Canje de puntos a saldo a favor con bloqueo por cliente e idempotencia por clave (PRD-07 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212140000_prd07_canje_puntos.sql` · **Edge:** no · **Base:** ADR-294 (PRD-06, libro de puntos), ADR-067/169 (ficha 360), ADR-267 (OPS-27b, permiso antes del lookup), ADR-052 (internal_scope)
+
+### Contexto
+
+PRD-06 dejó el libro de puntos y la acumulación por venta; el canje, el canje mínimo, los niveles en pantalla y la UI quedaron para PRD-07. ADR-294 marcó el riesgo de saldo negativo si el canje no exige saldo ≥ puntos. El saldo a favor (`store_credit_movements`) ya es un medio de pago validado en `create_sale` (`store_credit`).
+
+### Decisión
+
+1. **RPC `loyalty_redeem(cliente, puntos, clave)`** (SECURITY DEFINER, `search_path = public, pg_temp`), todo en una transacción: valida permiso, cuenta activa y feature; **bloquea la fila del cliente** (`FOR UPDATE`, mismo patrón que la cuenta corriente) para que dos canjes del mismo cliente se ordenen; exige **disponible ≥ puntos** (disponible = saldo − lo vencido que el job diario todavía no escribió, mismo FIFO que `loyalty_expire_points`); escribe un `store_credit_movements` por `round(puntos × point_value, 2)` y la fila `redeem` del libro con `store_credit_movement_id`; audita `loyalty_points_redeemed` en `audit_logs`. Sin medio de pago nuevo y **sin tocar `create_sale`**: la venta siguiente usa el saldo con el medio `store_credit` de siempre, y la acumulación de ADR-294 ya excluye lo cobrado con saldo a favor (el canje no vuelve a sumar puntos).
+2. **Idempotencia por clave del cliente**: `customer_points_ledger.client_request_id` con único parcial `(tenant_id, client_request_id)`. Se consulta **después** del bloqueo: un reintento concurrente espera y devuelve el canje ya grabado (`replayed: true`). La misma clave con otro cliente u otros puntos → `idempotency_key_mismatch`. La UI genera una clave por intento (se conserva en los reintentos tras un error).
+3. **Permisos**: `sales.create` + `customers.view`. El cajero canjea desde el POS; el Vendedor (no cobra) y Solo lectura no. Es un canje del saldo del propio cliente, no un ajuste: por eso no pide `config.edit` como `loyalty_points_adjust`. El permiso se valida antes de leer filas (OPS-27b). Manifiesto de roles: mínimo `cashier`.
+4. **Canje mínimo** `loyalty_programs.min_redeem_points` (default 1; card: "el canje mínimo y el valor del punto los define el dueño", default 1 punto = $1). `loyalty_program_save` se recrea sólo para aceptar la clave. Con el programa pausado no se canjea (`loyalty_program_inactive`); los puntos se conservan.
+5. **Niveles**: siguen siendo informativos (por puntos ganados netos de reversas; canjear no baja de nivel). Se configuran en Configuración → Fidelización y se ven en la ficha 360 (nivel, avance al siguiente) y en el chip del POS. `customer_points_balance` se recrea para devolver `available`, `tier_points` y `program.min_redeem_points`.
+6. **UI**: Configuración → Fidelización (sección gateada por `fidelizacion`: candado + planes); ficha 360 con panel de puntos (saldo, nivel, "Canjear", movimientos) y el tipo `points` en la línea de tiempo (`customer_360_timeline` recreada con una rama más, el resto idéntico a la definición viva de `20270108100000`); POS con chip de puntos y "Canjear y usar como saldo" (sólo con la feature y el programa activo: al cajero no se le muestra la venta del plan).
+7. **Feature `fidelizacion`** ya existe (ADR-294, OPTIONAL desde Pro): el gating real es `tenant_has_feature_for` en la RPC; `featureInfo.ts` y la comparación de planes ya la cubren.
+
+### Riesgos
+
+- `customer_360_timeline` se recrea entera: una migración posterior que la recree sin la rama `points` la pierde (el test unitario de PRD-07 lo marca sólo para esta migración).
+- El bloqueo es por fila de `customers`: un canje espera a una edición del cliente en curso (milisegundos).
+- Las reversas y vencimientos (triggers de PRD-06) no toman el bloqueo: una devolución posterior a un canje todavía puede dejar el saldo de puntos negativo (riesgo heredado de ADR-294); el saldo a favor ya entregado no se recupera solo.
+- No hay e2e Playwright del canje en este PR (la card lo pide): quedan cubiertos por integración (RPC), componentes y unitarios.
+
+### Rollback
+
+`drop function loyalty_redeem(uuid, integer, uuid)`; las columnas nuevas pueden quedar. Los saldos a favor ya acreditados quedan como movimientos normales.

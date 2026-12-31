@@ -44,6 +44,13 @@ const BASES: Record<string, { base: string; guard: string; grants: string[] }> =
   stock_adjustment_decide_many: { base: "20261204100300_ajustes_stock_aprobacion.sql", guard: "if not _stock_can_approve(current_tenant_id()", grants: ["grant execute on function stock_adjustment_decide_many(uuid[], boolean, text) to authenticated;"] },
 };
 
+// Redefiniciones posteriores conocidas: la copia de OPS-27b deja de ser la
+// última, pero la nueva conserva el guard (lo verifica su propio test).
+// PRD-08 (ADR-296): redeem_store_credit_voucher pasa a SECURITY DEFINER.
+const SUPERSEDED: Record<string, string> = {
+  redeem_store_credit_voucher: "20270212120000_prd08_gift_cards.sql",
+};
+
 const fnRe = (name: string, flags = "i") => new RegExp(`create or replace function (public\\.)?${name}\\s*\\(`, flags);
 /** Texto de la ÚLTIMA definición de `name` en `s` (de create a su delimitador de cierre). */
 const body = (s: string, name: string) => {
@@ -109,7 +116,7 @@ describe("migración OPS-27b", () => {
     const files = readdirSync(DIR).filter((f) => f.endsWith(".sql")).sort();
     for (const [name, { base }] of Object.entries(BASES)) {
       for (const f of files) {
-        if (f <= base || f === MIG) continue;
+        if (f <= base || f === MIG || f === SUPERSEDED[name]) continue;
         expect(fnRe(name).test(read(f)), `${name} redefinida en ${f}`).toBe(false);
       }
     }

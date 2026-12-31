@@ -3,6 +3,7 @@ import {
   CASES,
   claimsFor,
   executionMs,
+  isoDay,
   explainSql,
   likePattern,
   lit,
@@ -25,10 +26,11 @@ describe("explain-hot (OPS-44): helpers", () => {
     expect(c).toMatchObject({ sub: "u1", role: "authenticated", app_metadata: { current_tenant_id: "t1" } });
   });
 
-  it("cada caso corre como authenticated, con explain analyze y rollback", () => {
+  it("cada caso corre como authenticated (salvo la consulta interna de una RPC definer), con explain analyze y rollback", () => {
     for (const c of CASES) {
       const sql = explainSql(c);
-      expect(sql).toMatch(/^begin;\nset local role authenticated;/);
+      if (c.as === "definer") expect(sql).not.toContain("set local role");
+      else expect(sql).toMatch(/^begin;\nset local role authenticated;/);
       expect(sql).toContain("explain (analyze, buffers");
       expect(sql.trimEnd().endsWith("rollback;")).toBe(true);
     }
@@ -49,5 +51,16 @@ describe("explain-hot (OPS-44): helpers", () => {
     expect(executionMs(plan)).toBe(12.345);
     expect(seqScans(plan)).toEqual(["catalog_items"]);
     expect(executionMs("nada")).toBeNull();
+  });
+
+  it("isoDay da la fecha UTC desplazada", () => {
+    const now = new Date("2026-12-31T23:30:00Z");
+    expect(isoDay(0, now)).toBe("2026-12-31");
+    expect(isoDay(1, now)).toBe("2027-01-01");
+    expect(isoDay(-30, now)).toBe("2026-12-01");
+  });
+
+  it("los rangos de fecha van como literales timestamptz, no current_date", () => {
+    for (const c of CASES) expect(c.sql).not.toMatch(/current_date/);
   });
 });

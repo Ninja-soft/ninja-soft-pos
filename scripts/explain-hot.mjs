@@ -39,6 +39,17 @@ export const STORE_1 = "10ad0000-0000-4000-8000-0000000000b1";
 export const SHIFT_YESTERDAY = "10ad0000-0000-4000-8005-000000000011";
 const STORES = "{PERF_A,PERF_B,PERF_C,PERF_D,PERF_E}";
 
+/** Fecha UTC (YYYY-MM-DD) desplazada `days` días; la base local corre en UTC. */
+export function isoDay(days = 0, now = new Date()) {
+  return new Date(now.getTime() + days * 86_400_000).toISOString().slice(0, 10);
+}
+// Como el front: PostgREST manda los límites del rango como literales
+// timestamptz (con `current_date - 30` el planner no estima el rango y elige
+// planes que en la app no salen).
+const DAY_0 = `${isoDay(0)}T00:00:00Z`;
+const DAY_1 = `${isoDay(1)}T00:00:00Z`;
+const DAY_M30 = `${isoDay(-30)}T00:00:00Z`;
+
 /** Literal SQL de texto (comillas simples duplicadas). */
 export function lit(s) {
   return `'${String(s).replace(/'/g, "''")}'`;
@@ -115,23 +126,27 @@ function productSearchInner(q, limit = 50) {
 }
 
 // Pagos con tarjeta del período (modules/reports/cardReconciliation.ts):
-// payments + sales!inner, como lo arma PostgREST. Bajo RLS: tenant +
-// payments_branch_scope (exists sobre sales) + sales_branch_scope.
-const PAYMENTS_LIST = `select p.id, p.method, p.amount, p.created_at, s.number, s.store_id
+// payments + sales!inner con la forma que arma PostgREST (inner join lateral
+// sobre la venta). Bajo RLS: tenant + payments_branch_scope (exists sobre
+// sales) + sales_branch_scope.
+const PAYMENTS_LIST = `select p.id, p.method, p.amount, p.created_at, row_to_json(ps.*) as sales
   from payments p
-  join sales s on s.id = p.sale_id
+ inner join lateral (
+   select s.number, s.status, s.store_id
+     from sales s
+    where s.id = p.sale_id and s.status <> 'voided'
+ ) ps on true
  where p.method = any (array['debit', 'credit'])
-   and p.created_at >= current_date - 30
-   and p.created_at < current_date + 1
-   and s.status <> 'voided'
+   and p.created_at >= ${lit(DAY_M30)}
+   and p.created_at < ${lit(DAY_1)}
  order by p.created_at, p.id
- limit 1000`;
+ limit 1000 offset 0`;
 
 // Ventas del día (modules/sales/api.ts listPaged): página 1 + count exact.
 const SALES_TODAY = `select s.*, count(*) over () as total_count
   from sales s
- where s.created_at >= current_date
-   and s.created_at <= current_date + time '23:59:59.999'
+ where s.created_at >= ${lit(DAY_0)}
+   and s.created_at < ${lit(DAY_1)}
  order by s.created_at desc
  limit 50`;
 
@@ -150,14 +165,16 @@ const Z_MOVES = `select payment_method, sum(amount)
 
 /**
  * Casos: id (nombre del archivo), título, quién corre (cajero/dueño) y SQL.
- * @type {{ id: string, title: string, as: "cashier" | "owner", sql: string }[]}
+ * "definer": como postgres (dueño de las funciones SECURITY DEFINER, sin RLS),
+ * para la consulta interna de catalog_search tal como corre dentro de la RPC.
+ * @type {{ id: string, title: string, as: "cashier" | "owner" | "definer", sql: string }[]}
  */
 export const CASES = [
   ...["", "co", "coca"].flatMap((q) => {
     const slug = q || "vacio";
     return [
       { id: `catalog_search_${slug}`, title: `catalog_search('${q}') · RPC`, as: "cashier", sql: `select * from catalog_search(${lit(CATALOG)}::uuid, ${lit(q)}, 30, 0)` },
-      { id: `catalog_search_${slug}_inner`, title: `catalog_search('${q}') · consulta interna`, as: "cashier", sql: catalogSearchInner(q) },
+      { id: `catalog_search_${slug}_inner`, title: `catalog_search('${q}') · consulta interna`, as: "definer", sql: catalogSearchInner(q) },
     ];
   }),
   ...["", "co", "coca"].flatMap((q) => {
@@ -175,13 +192,17 @@ export const CASES = [
   { id: "z_cash_movements", title: "Z · movimientos por medio", as: "cashier", sql: Z_MOVES },
 ];
 
-/** SQL que corre un caso: rol authenticated + claims, explain, rollback. */
+/** SQL que corre un caso: rol authenticated + claims (o definer), explain, rollback. */
 export function explainSql(c) {
   const user = c.as === "owner" ? OWNER : CASHIER;
-  return `begin;
-set local role authenticated;
+  const role =
+    c.as === "definer"
+      ? ""
+      : `set local role authenticated;
 select set_config('request.jwt.claims', ${lit(claimsFor(user))}, true) \\g /dev/null
-explain (analyze, buffers, verbose off, costs on, timing on, summary on)
+`;
+  return `begin;
+${role}explain (analyze, buffers, verbose off, costs on, timing on, summary on)
 ${c.sql};
 rollback;
 `;

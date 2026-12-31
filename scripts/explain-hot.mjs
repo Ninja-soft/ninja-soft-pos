@@ -301,10 +301,12 @@ export function syncCloseSql({ full, limit }) {
 /**
  * Cierre realista de una completa: casi todas las ofertas de PERF_A vinieron
  * en la corrida (feed_seen_at = started_at, now() de la transacción) y sólo
- * 1 de cada 100 quedó vieja y se marca faltante.
+ * las de los productos con item_id múltiplo de 100 (~2,5 % de las de PERF_A)
+ * quedaron viejas y se marcan faltantes. Por item_id y no por id: con la carga
+ * de seed-perf, los id de PERF_A nunca son múltiplos de 100.
  */
 export const SYNC_CLOSE_MOSTLY_SEEN = `update public.catalog_offers set feed_seen_at = now()
- where store_key = 'PERF_A' and id % 100 <> 0;
+ where store_key = 'PERF_A' and item_id % 100 <> 0;
 analyze public.catalog_offers;`;
 
 /**
@@ -408,8 +410,8 @@ export const CASES = [
     ["_any", "id = any(array(...))", syncCloseAnyArraySetup()],
   ].flatMap(([suffix, label, fn]) =>
     [5000, 20000].map((limit) => ({
-      id: `sync_close_${limit}_full_1pct${suffix}`,
-      title: `catalog_sync_close_store_batch(PERF_A, ${limit}, completa, 1 % faltantes) · ${label}`,
+      id: `sync_close_${limit}_full_few${suffix}`,
+      title: `catalog_sync_close_store_batch(PERF_A, ${limit}, completa, ~2,5 % faltantes) · ${label}`,
       as: "definer",
       sql: syncCloseSql({ full: true, limit }),
       setup: [syncRunSetup(true), SYNC_CLOSE_MOSTLY_SEEN, fn].filter(Boolean).join("\n"),

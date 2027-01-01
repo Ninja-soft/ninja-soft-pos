@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Clock, Hourglass, Pause, Pencil, Play, Trash2, UserRound } from "lucide-react";
+import { ChevronDown, Clock, Hourglass, Pause, Pencil, Play, QrCode, Trash2, UserRound } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -23,6 +23,7 @@ import {
   type PausedSale,
 } from "@/modules/paused-sales/logic";
 import { DiscardPausedDialog } from "./PausedSaleDialogs";
+import { PosCodeTicketModal, pausedTicketData, type PosCodeTicketData } from "@/components/pos/PosCodeTicket";
 
 // Lista de ventas pausadas (ADR-106, rediseño de ADR-108): cada pausada es una
 // tarjeta con su cliente, lo que lleva (fotos, cantidades y subtotales), el
@@ -259,6 +260,8 @@ export function PausedSalesPanel({
   onDiscard: (s: PausedSale, reason: string | null, refundConfirmed: boolean) => Promise<boolean>;
 }) {
   const [discarding, setDiscarding] = useState<PausedSale | null>(null);
+  // HW-06: comprobante con el QR interno para retomarla escaneando.
+  const [codeTicket, setCodeTicket] = useState<PosCodeTicketData | null>(null);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const t = window.setInterval(() => setNow(new Date()), 30_000);
@@ -367,7 +370,7 @@ export function PausedSalesPanel({
               )}
 
               {/* Acciones */}
-              <div className="mt-3 grid grid-cols-[auto_1fr] gap-2">
+              <div className="mt-3 grid grid-cols-[auto_auto_1fr] gap-2">
                 <Button
                   variant="ghost"
                   onClick={() => setDiscarding(s)}
@@ -376,6 +379,15 @@ export function PausedSalesPanel({
                   className="text-muted-foreground hover:text-danger"
                 >
                   <Trash2 size={16} aria-hidden /> Descartar
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => setCodeTicket(pausedTicketData(s))}
+                  aria-label={`Comprobante con QR de ${pausedTitle(s)}`}
+                  title="Imprimir el comprobante con QR para retomarla escaneando"
+                  className="text-muted-foreground"
+                >
+                  <QrCode size={16} aria-hidden /> <span className="hidden sm:inline">QR</span>
                 </Button>
                 <Button
                   onClick={() => onResume(s)}
@@ -390,6 +402,7 @@ export function PausedSalesPanel({
           );
         })}
       </ul>
+      <PosCodeTicketModal data={codeTicket} onOpenChange={(o) => !o && setCodeTicket(null)} />
       <DiscardPausedDialog
         sale={discarding}
         role={role}

@@ -138,6 +138,26 @@ export const pausedSalesApi = {
     return ((data ?? []) as Row[]).map((r) => normalizePaused(r));
   },
 
+  /**
+   * Una abierta por id (QR del comprobante, HW-06). Siempre del negocio
+   * activo: la RLS ya filtra y además se pide el `tenant_id` explícito, así un
+   * QR de otro negocio no aparece. null = no existe, no es de este negocio o
+   * ya no está abierta.
+   */
+  getOpen: async (id: string): Promise<PausedSale | null> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return null;
+    const { data, error } = await createClient()
+      .from("paused_sales" as never)
+      .select(LEGACY_COLS)
+      .eq("id", id)
+      .eq("tenant_id", tenantId)
+      .in("status", ["paused", "resumed"])
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data ? normalizePaused(data as Row) : null;
+  },
+
   pause: (a: PauseArgs) =>
     rpc<{ id: string; version: number; status: string; paid_amount: number; label: string | null }>("pause_sale", {
       p_id: a.id,

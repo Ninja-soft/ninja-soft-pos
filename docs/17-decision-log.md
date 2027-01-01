@@ -11449,3 +11449,38 @@ El ítem de H34 "Importar stock inicial y transferencias por XLSX" estaba en `[~
 ### Rollback
 
 Migración nueva que recree `_import_revert_other` desde 20270214100000 (sin el bloque), borre `import_stock_transfers`, `_import_stock_transfers_run`, `_import_revert_transfer`, `_import_track_transfer`, `_import_transfer_image` y `_import_transfer_endpoint` (y sus entradas de `grants.expected.json` y del manifiesto) y restaure el check de `import_batches` (sólo si no quedan lotes `stock_transfers`). Los traslados creados son traslados normales y quedan.
+
+## ADR-315: QR interno de cobro: escanear el comprobante de un cobro en espera o de una venta pausada (HW-06 · H23 / F10)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-048 (cobros en espera), ADR-052 (filtro explícito por negocio), ADR-063 (etiquetas de balanza en el escáner), ADR-106 / ADR-108 (ventas pausadas)
+
+### Contexto
+
+H23 tenía "QR de pago" en `[ ]`. El escáner del POS (`useScanner`) ya intercepta las etiquetas de balanza antes de la búsqueda de producto. Existen `pending_charges` y `paused_sales`, pero nada impreso los identificaba: para retomarlos había que buscarlos en su lista.
+
+### Decisión
+
+1. **"QR de pago" = identificador interno del cobro**, no el QR de un proveedor (ese ya se muestra en la pantalla del cliente y en la hoja de cobro). Decisión por defecto de la tarjeta.
+2. **Formato `NSP1:<tipo>:<uuid>`** (`lib/barcode/posCodes.ts`): `pc` = cobro en espera, `ps` = venta pausada; el id es el UUID v4 de la fila (`gen_random_uuid()` para los cobros, `crypto.randomUUID()` para las pausadas): 122 bits al azar, no se adivina ni se enumera. El parser rechaza otro prefijo, otra versión, otro tipo o un id que no es UUID, y tolera lo que teclea un lector HID con el teclado en español (`Ñ` por `:`, `'` por `-`, mayúsculas). Lo que empieza con `NSP<n>:` y no es válido avisa y **no** se busca como producto.
+3. **Nunca se confía en el id escaneado:** el POS busca la fila con la RLS del negocio activo **y** el `tenant_id` explícito (`pendingChargesApi.get`, nuevo `pausedSalesApi.getOpen`, sólo estados `paused`/`resumed`). Un QR de otro negocio no aparece ("no existe o no es de este negocio"); uno de otra sucursal del mismo negocio avisa y no se abre. Abrir el cobro y retomar la pausada siguen yendo por el circuito de siempre (`resume_paused_sale` revalida en el servidor). Por eso **no hace falta migración**: no hay tabla, columna ni RPC nueva.
+4. **Dónde se intercepta:** al principio de `addByCode` del POS (lo usan el lector y el Enter de Caja rápida), antes de la etiqueta de balanza (`modules/pos/screen/posCodeScan.ts`, puro con dependencias inyectadas). Cobro → abre "Cobros en espera" con ese cobro. Pausada → retoma (si hay una venta en curso, el diálogo de siempre ofrece pausarla). Las pausadas guardadas en el equipo sin conexión se retoman desde la lista local; sin conexión no se consulta el servidor.
+5. **Comprobante impreso:** plantilla nueva `PosCodePrintable` / `PosCodeTicketModal` (58/80 mm, impresión del navegador) con la variable nueva `posCode` dibujada como QR local (`LocalQr`, sin servicios externos). Se abre con "Comprobante con QR" en el detalle del cobro en espera (esperando o vencido) y en cada tarjeta de Ventas pausadas. "No válido como factura".
+6. **Sin gating de plan:** el escáner es FLAG-OPERATIVO (`pos_settings`) y los cobros en espera / pausadas ya tienen su propio gating server-side; el QR sólo los encuentra.
+
+### Alternativas descartadas
+
+- **Token firmado (HMAC) o columna de token aparte:** suma migración y secreto sin ganar seguridad: el UUID v4 ya no se adivina y la autorización la da la RLS, no el código.
+- **Buscar sólo en la lista cargada:** no encuentra cobros de la sucursal que todavía no se cargaron ni pausadas de otro cajero que la RLS sí deja ver.
+
+### Consecuencias
+
+- El ESC/POS (ADR-101) todavía no dibuja QR: el comprobante sale por el navegador. Cuando el driver imprima imágenes, el mismo `posCode` sirve.
+- Un comprobante de una pausada ya cobrada o descartada avisa "ya se cobró, se descartó o no es de este negocio".
+
+### Verificación
+
+`tests/unit/posCodes.test.ts` (formato, ida y vuelta, teclado en español, rechazo de otro prefijo/versión/tipo/id, diagnóstico), `tests/unit/posCodeScan.test.ts` (abrir cobro, retomar pausada, otro negocio, otra sucursal, sin conexión, error), `tests/components/QrCobroScan.test.tsx` (del comprobante de la pausada al escaneo que la retoma; QR de otro negocio no retoma). `tests/unit/scanner-format.test.ts` sigue verde.
+
+### Rollback
+
+Revertir el PR: no hay migración ni Edge.

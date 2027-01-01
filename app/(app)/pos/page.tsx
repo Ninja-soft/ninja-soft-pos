@@ -131,6 +131,8 @@ import { cartToSaleLines, usePosSale } from "@/modules/pos/screen/usePosSale";
 import { formatCurrency } from "@/lib/utils/format";
 import { usePosPark, type EditingCharge } from "@/modules/pos/screen/usePosPark";
 import { usePosPause } from "@/modules/pos/screen/usePosPause";
+import { handlePosCodeScan } from "@/modules/pos/screen/posCodeScan";
+import { pausedSalesApi } from "@/modules/paused-sales/api";
 import { usePriceRefresh } from "@/modules/pos/screen/usePriceRefresh";
 import { SaleActions } from "@/components/pos/screen/SaleActions";
 import { PausedSalesBar } from "@/components/paused-sales/PausedSalesBar";
@@ -376,6 +378,8 @@ function PosPageInner() {
   // Cobros en espera (ADR-048): hoja de la pestaña y cobro en edición.
   const [pendingOpen, setPendingOpen] = useState(false);
   const [pendingInitialId, setPendingInitialId] = useState<string | null>(null);
+  // HW-06: cada escaneo del QR de un cobro vuelve a montar el panel con ese cobro abierto.
+  const [pendingScanNonce, setPendingScanNonce] = useState(0);
   const [editingCharge, setEditingCharge] = useState<EditingCharge | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
   // Preferencia por dispositivo: auto-imprimir el ticket al cobrar.
@@ -1308,6 +1312,25 @@ function PosPageInner() {
   // Código encontrado (escáner, Enter en Caja rápida): variante directo; el
   // resto pasa por pickProduct. Devuelve false si no hay producto.
   async function addByCode(code: string): Promise<boolean> {
+    // QR interno de un cobro en espera o una venta pausada (HW-06, ADR-315).
+    const posCode = await handlePosCodeScan(code, {
+      storeId: register?.store_id ?? null,
+      offline: offline.isOffline,
+      pausedList: pauseRef.current?.all ?? [],
+      getPendingCharge: (id) => pendingChargesApi.get(id),
+      getPausedSale: (id) => pausedSalesApi.getOpen(id),
+      openPendingCharge: (id) => {
+        setPendingInitialId(id);
+        setPendingScanNonce((n) => n + 1);
+        setPendingOpen(true);
+      },
+      resumePaused: (sale) => {
+        setPausedOpen(false);
+        void pauseRef.current.resume(sale);
+      },
+      notify: (title, variant) => toast({ title, variant }),
+    });
+    if (posCode) return true;
     // Etiqueta de balanza (H23, ADR-063): EAN-13 con prefijo 20-29 y precio o
     // peso embebido según el formato de la sucursal.
     const scan = await posHw.scanScaleLabel(code);
@@ -2608,6 +2631,7 @@ function PosPageInner() {
       <MountWhenOpened open={pendingOpen}>
         <Modal open={pendingOpen} onOpenChange={setPendingOpen} title="Cobros en espera" className="sm:max-w-2xl">
           <PendingChargesPanel
+            key={pendingScanNonce}
             storeId={register?.store_id ?? null}
             initialId={pendingInitialId}
             onEditInPos={editPendingCharge}

@@ -729,10 +729,10 @@ Objetivo: que negocios con pocos productos o servicios puedan vender en minutos 
 
 - [x] **Roles propios y editor de permisos (ADR-138).** — *Hecho (2026-10-15, `feat/permisos-inventario`, que integra `feat/permisos-modelo`, `feat/permisos-editor` e Inventario con un solo modelo de capacidades; migraciones `20261203100000` y `20261204100000` a `20261204100300` aplicadas). Capacidades por módulo con dependencias y riesgo, roles de sistema idénticos a los de hoy más Vendedor y Auditor, roles a medida (crear, duplicar, color e ícono, borrar con reasignación), rol por sucursal y permisos puntuales con la feature `roles_permisos` (Business+), enforcement en la base con `has_capability`, editor simple por módulos y matriz avanzada con comparación de roles. Deuda: `is_tenant_manager()` y varias RPC siguen por nivel base; `*.view` no corta la lectura por REST.*
 
-- [~] **H35 — Onboarding por rubro de catálogo chico.** — *Core entregado (PR #269, 2026-06-08): wizard de "configuración rápida por rubro" (3 pasos) + RPC `apply_industry_preset(p_preset, p_sells)` SECURITY DEFINER tenant-scoped, idempotente y auditada (migración `20260608530000_industry_presets.sql`) que siembra categorías + productos/servicios de muestra (favoritos · H36), servicios sin stock y defaults sensatos de `pos_settings`. Reachable desde el onboarding (`OnboardingChecklist`) y Configuración → Rubro (`RubroCard`). Verificado por SQL (alta limpia siembra; re-aplicar NO duplica). La automatización de impuestos/ticket/medios de pago/roles se apoya en sus propios pasos del onboarding y queda fuera de este PR.*
+- [x] **H35 — Onboarding por rubro de catálogo chico.** — *Cerrado con PRD-19 (ADR-314, 2027-01-01): paso opcional de roles mínimos por rubro. Core entregado (PR #269, 2026-06-08): wizard de "configuración rápida por rubro" (3 pasos) + RPC `apply_industry_preset(p_preset, p_sells)` SECURITY DEFINER tenant-scoped, idempotente y auditada (migración `20260608530000_industry_presets.sql`) que siembra categorías + productos/servicios de muestra (favoritos · H36), servicios sin stock y defaults sensatos de `pos_settings`. Reachable desde el onboarding (`OnboardingChecklist`) y Configuración → Rubro (`RubroCard`). Verificado por SQL (alta limpia siembra; re-aplicar NO duplica). La automatización de impuestos/ticket/medios de pago/roles se apoya en sus propios pasos del onboarding y queda fuera de este PR.*
   - [x] Wizard inicial con pregunta operativa: "vendo productos", "vendo servicios", "vendo ambos". — *Paso 1 del `IndustryPresetWizard`; filtra qué presets/ítems se siembran y los defaults del POS.*
   - [x] Presets de rubro: heladería, cafetería/take away, panadería simple, peluquería/barbería, estética/uñas/spa, lavadero, taller liviano, servicios profesionales. — *8 presets en `modules/onboarding/presets.ts` + la RPC; cada uno con categorías y un puñado de ítems de muestra marcados favorito.*
-  - [~] Creación automática de categorías, botones rápidos, impuestos/ticket, medios de pago y roles mínimos. — *Categorías + botones rápidos (favoritos H36) + defaults de `pos_settings` (servicios: sin exigir cliente/documento, venta libre on) sembrados por el preset. Impuestos/ticket/medios de pago/roles los cubren sus secciones del onboarding (cruza con F3/H8/H30) — no se rehacen acá. *Auditoría 2026-10-13:* el checklist de onboarding (`components/dashboard/OnboardingChecklist.tsx`, pasos `fiscal`, `mp`, `producto`, `ticket`, `venta`) cubre datos fiscales, medios de pago y ticket; **los roles mínimos por rubro siguen abiertos** (no hay paso ni preset de roles), por eso queda en [~].*
+  - [x] Creación automática de categorías, botones rápidos, impuestos/ticket, medios de pago y roles mínimos. — *Categorías + botones rápidos (favoritos H36) + defaults de `pos_settings` (servicios: sin exigir cliente/documento, venta libre on) sembrados por el preset. Impuestos/ticket/medios de pago/roles los cubren sus secciones del onboarding (cruza con F3/H8/H30) — no se rehacen acá. *Auditoría 2026-10-13:* el checklist de onboarding (`components/dashboard/OnboardingChecklist.tsx`, pasos `fiscal`, `mp`, `producto`, `ticket`, `venta`) cubre datos fiscales, medios de pago y ticket; **los roles mínimos por rubro siguen abiertos** (no hay paso ni preset de roles), por eso queda en [~].* *PRD-19 (ADR-314):* paso opcional "Roles del equipo" en el wizard: el preset sugiere roles propios de nivel Cajero (peluquería y estética: Profesional; restaurante y resto-bar: Mozo y Cocina; rotisería y dark kitchen: Cocina; kiosco, minimarket y retail: Repositor, Cajero ya de sistema) y el dueño confirma; RPC `apply_industry_preset_roles` idempotente por nombre, sólo el dueño y con `roles_permisos` (sin ella no crea nada y siguen los roles de sistema). Migración `20270215120000_prd19_roles_rubro`.
   - [x] Modo "sin stock" para servicios y comercios donde el inventario no importa al inicio. — *Los ítems de servicio se crean con `track_stock=false` (no descuentan inventario en `create_sale`); en modo "servicios" los defaults arrancan sin inventario ni cliente obligatorio.*
   - [x] *Criterio:* una heladería o peluquería queda lista para cobrar una primera venta en menos de 10 minutos, sin importar Excel ni tocar SQL. — *Un preset deja categorías + botones rápidos + defaults en un par de clics; el cajero abre el POS y cobra.*
 
@@ -1913,7 +1913,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F9** | 20/20 | 0 | 0 | 100% | 100% |
 | **F10** | 33/48 | 13 | 2 | 69% | 82% |
 | **F11** | 85/93 | 7 | 1 | 91% | 95% |
-| **F12** | 47/58 | 7 | 4 | 81% | 87% |
+| **F12** | 49/58 | 5 | 4 | 84% | 89% |
 | **F13** | 41/74 | 25 | 8 | 55% | 72% |
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 762/1351 | 308 | 281 | 56% | 68% |
+| **Total** | 764/1351 | 306 | 281 | 57% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

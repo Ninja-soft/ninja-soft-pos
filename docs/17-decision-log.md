@@ -11450,6 +11450,49 @@ El ítem de H34 "Importar stock inicial y transferencias por XLSX" estaba en `[~
 
 Migración nueva que recree `_import_revert_other` desde 20270214100000 (sin el bloque), borre `import_stock_transfers`, `_import_stock_transfers_run`, `_import_revert_transfer`, `_import_track_transfer`, `_import_transfer_image` y `_import_transfer_endpoint` (y sus entradas de `grants.expected.json` y del manifiesto) y restaure el check de `import_batches` (sólo si no quedan lotes `stock_transfers`). Los traslados creados son traslados normales y quedan.
 
+## ADR-314: Roles mínimos por rubro en los presets (PRD-19 · H35 / F12)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270215120000_prd19_roles_rubro.sql` · **Edge:** no · **Base:** ADR-138 (roles propios y capacidades), H35 (`apply_industry_preset`, `20260608530000` → `20260710130000`)
+
+### Contexto
+
+H35 quedaba en `[~]` sólo por "roles mínimos por rubro": el wizard de configuración rápida sembraba catálogo y defaults pero no sugería roles. Los roles propios existen desde ADR-138 (`permission_role_save`, sólo el dueño, feature `roles_permisos`).
+
+### Decisión
+
+1. **Roles sugeridos en `modules/onboarding/presets.ts`** (`PRESET_ROLE_DEFS`, `PRESET_ROLES`, `suggestedRolesFor`), con permisos del catálogo existente y **siempre nivel Cajero** (no escalan a nadie):
+   - peluquería y estética → **Profesional** (vende y cobra en su turno, clientes; no anula, no devuelve ni retira plata);
+   - restaurante y resto-bar → **Mozo** (toma pedidos, no cobra) y **Cocina** (ve pedidos y stock); rotisería y dark kitchen → **Cocina**;
+   - kiosco, minimarket y retail → **Cajero** (ya es rol de sistema: no se crea) y **Repositor** (ve y cuenta stock).
+2. **RPC nueva `apply_industry_preset_roles(p_preset, p_roles)`** (SECURITY DEFINER, `search_path = public, pg_temp`, sólo `authenticated`, manifiesto `min: owner`) en vez de recrear `apply_industry_preset`:
+   - `apply_industry_preset` es de nivel Encargado y crear roles es sólo del dueño (ADR-138): meterlo adentro obligaba a subir el mínimo del preset o a dejar que un encargado creara roles. Separada, el preset sigue igual y el paso de roles es opcional.
+   - Sólo el dueño (`_perm_owner_tenant`). `p_roles` = los que el dueño confirmó (null = todos los sugeridos); un rol que el rubro no sugiere da `invalid_role`.
+   - **Sin `roles_permisos` no crea nada** y devuelve `available = false`: siguen los roles de sistema (decisión por defecto de la tarjeta).
+   - **Idempotente por nombre:** un rol propio vivo o uno de sistema con el mismo nombre (sin distinguir mayúsculas) queda en `existing` y no se toca. Respeta el tope de 30 roles propios (`skipped_limit`) en vez de fallar.
+   - Cada rol se crea llamando a `permission_role_save` (normaliza dependencias y nivel, audita `permission_role_created`, `template_key = preset:<rubro>`). Si creó alguno, además `industry_preset_roles_applied` en `audit_logs`. **No asigna el rol a ninguna persona.**
+   - La semilla de la RPC es un JSON igual a la de `presets.ts`; `tests/unit/prd19RolesRubro.test.ts` falla si se separan.
+3. **UI:** paso opcional "Roles del equipo" en la pantalla final del `IndustryPresetWizard` (`components/onboarding/PresetRolesStep.tsx`): lista los roles sugeridos con su descripción, el dueño destilda los que no quiere y toca "Crear roles" o "Ahora no". El rol de sistema aparece como "Ya incluido". Sin la feature o sin ser dueño se explica y no se ofrece crear. Mobile-first (filas de 44 px, botones apilados).
+4. **Clasificación:** sin feature nueva. Reusa `roles_permisos` (OPTIONAL, Business+), que ya está en `features`, `plans.limits.modules`, `featureInfo.ts` y la comparación de planes; el gating real está en la RPC (y en `permission_role_save`).
+
+### Alternativas descartadas
+
+- **Recrear `apply_industry_preset` con un parámetro de roles:** cambia la firma de una función de 400 líneas y mezcla un permiso de dueño en una RPC de encargado.
+- **Crear los roles sin `roles_permisos`:** contradice ADR-138 (los roles propios son de Business+).
+- **Asignar el rol a las personas del equipo:** el preset sugiere; asignar es del editor de permisos.
+
+### Deuda y riesgos
+
+- Los roles no tienen capacidad propia de agenda ni de KDS: Profesional y Cocina acceden por su nivel base (Cajero), como hoy.
+- El paso sólo aparece en el wizard por rubro, no en "Cambiar perfil" (ADR-075).
+
+### Verificación
+
+`tests/unit/prd19RolesRubro.test.ts` (semilla SQL = TS, todos los presets, permisos del catálogo ya normalizados, nivel Cajero sin permisos de encargado, nombres que no chocan con los de sistema, migración con SECURITY DEFINER, grants, gating antes de crear, auditoría, sin recrear funciones), `tests/components/PresetRolesStep.test.tsx` (crear sólo los elegidos, Cajero ya incluido, sin feature, encargado, "Ahora no"), `tests/integration/rls-prd19-roles-rubro.test.ts` (encargado `forbidden`, preset y rol inválidos, aplicar dos veces no duplica ni toca, rol propio con el mismo nombre intacto, sin la feature no crea nada).
+
+### Rollback
+
+Revertir el PR y una migración con `drop function apply_industry_preset_roles(text, text[])`. Los roles creados son roles propios comunes: el dueño los borra desde el editor.
+
 ## ADR-315: QR interno de cobro: escanear el comprobante de un cobro en espera o de una venta pausada (HW-06 · H23 / F10)
 
 **Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-048 (cobros en espera), ADR-052 (filtro explícito por negocio), ADR-063 (etiquetas de balanza en el escáner), ADR-106 / ADR-108 (ventas pausadas)

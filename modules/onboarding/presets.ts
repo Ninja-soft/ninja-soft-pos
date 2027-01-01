@@ -273,3 +273,112 @@ export interface ApplyPresetResult {
   skipped: number;
   settings_applied: boolean;
 }
+
+// -----------------------------------------------------------------------------
+// PRD-19 · H35 — Roles mínimos sugeridos por rubro (ADR-314).
+// El preset SUGIERE y el dueño confirma en el paso opcional "Roles" del wizard.
+// Se crean como roles propios (ADR-138, feature `roles_permisos`) con permisos
+// del catálogo existente (lib/permissions/capabilities.ts), siempre de nivel
+// Cajero: nunca suben a nadie de nivel. La RPC `apply_industry_preset_roles`
+// (migración 20270215120000_prd19_roles_rubro) tiene la MISMA semilla en JSON;
+// tests/unit/prd19RolesRubro.test.ts falla si se separan.
+// Un rol sugerido con `system` no se crea: ya existe como rol de sistema.
+// -----------------------------------------------------------------------------
+
+export type PresetRoleKey = "profesional" | "mozo" | "cocina" | "cajero" | "repositor";
+
+export interface PresetRoleDef {
+  name: string;
+  description: string;
+  /** Nivel base del rol propio (siempre cajero: no escala). */
+  base: "cashier";
+  color: "pink" | "green" | "gold" | "teal" | "blue";
+  icon: "user" | "tag" | "wrench" | "truck" | "store";
+  capabilities: string[];
+  /** Si está, el rol ya existe como rol de sistema y no se crea. */
+  system?: "cashier";
+}
+
+export const PRESET_ROLE_DEFS: Record<PresetRoleKey, PresetRoleDef> = {
+  profesional: {
+    name: "Profesional",
+    description: "Atiende sus turnos, cobra sus servicios y carga clientes. No anula, no devuelve ni retira plata.",
+    base: "cashier",
+    color: "pink",
+    icon: "user",
+    capabilities: [
+      "sales.view", "sales.create",
+      "cash.view", "cash.open", "cash.close",
+      "products.view",
+      "customers.view", "customers.create", "customers.edit",
+      "team.view",
+    ],
+  },
+  mozo: {
+    name: "Mozo",
+    description: "Toma pedidos en las mesas y carga clientes. No cobra, no abre caja ni anula.",
+    base: "cashier",
+    color: "green",
+    icon: "tag",
+    capabilities: ["sales.view", "products.view", "stock.view", "customers.view", "customers.create", "team.view"],
+  },
+  cocina: {
+    name: "Cocina",
+    description: "Ve los pedidos y el stock para preparar. No vende, no cobra ni ve la caja.",
+    base: "cashier",
+    color: "gold",
+    icon: "wrench",
+    capabilities: ["sales.view", "products.view", "stock.view", "team.view"],
+  },
+  cajero: {
+    name: "Cajero",
+    description: "Ya viene como rol de sistema: vende y cobra en su turno.",
+    base: "cashier",
+    color: "blue",
+    icon: "store",
+    capabilities: [],
+    system: "cashier",
+  },
+  repositor: {
+    name: "Repositor",
+    description: "Repone y cuenta el stock. No vende, no cobra ni cambia precios.",
+    base: "cashier",
+    color: "teal",
+    icon: "truck",
+    capabilities: ["products.view", "stock.view", "stock.count", "team.view"],
+  },
+};
+
+/** Roles sugeridos por preset (vacío = el preset no sugiere roles). */
+export const PRESET_ROLES: Record<PresetKey, PresetRoleKey[]> = {
+  kiosco: ["cajero", "repositor"],
+  minimarket: ["cajero", "repositor"],
+  retail: ["cajero", "repositor"],
+  heladeria: [],
+  cafeteria: [],
+  panaderia: [],
+  peluqueria: ["profesional"],
+  estetica: ["profesional"],
+  lavadero: [],
+  taller: [],
+  servicios: [],
+  restaurante: ["mozo", "cocina"],
+  resto_bar: ["mozo", "cocina"],
+  rotiseria: ["cocina"],
+  dark_kitchen: ["cocina"],
+};
+
+export function suggestedRolesFor(preset: PresetKey): { key: PresetRoleKey; def: PresetRoleDef }[] {
+  return (PRESET_ROLES[preset] ?? []).map((key) => ({ key, def: PRESET_ROLE_DEFS[key] }));
+}
+
+// Resultado de la RPC apply_industry_preset_roles.
+export interface ApplyPresetRolesResult {
+  /** false = el plan no tiene `roles_permisos`: no se creó nada. */
+  available: boolean;
+  created: { key: PresetRoleKey; name: string; id: string }[];
+  /** Ya existían (por nombre): propios del negocio o de sistema. No se tocan. */
+  existing: { key: PresetRoleKey; name: string; kind: "custom" | "system" }[];
+  /** No se crearon por el tope de roles propios del negocio. */
+  skipped_limit: { key: PresetRoleKey; name: string }[];
+}

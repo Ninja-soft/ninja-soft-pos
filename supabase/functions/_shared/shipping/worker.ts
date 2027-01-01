@@ -269,15 +269,25 @@ async function runCreate(
     const created = await adapter.create(ctx, createRequest(s, sender, ctx.config));
     await deps.updateShipment(s.id, {
       external_id: created.external_id,
-      tracking_number: created.tracking_number,
+      // MiCorreo no devuelve seguimiento al importar (LOG-01): queda null.
+      tracking_number: created.tracking_number || null,
       status: "created",
       carrier_status: created.carrier_status ?? null,
       status_detail: null,
-      next_track_at: new Date(now.getTime() + 15 * 60_000).toISOString(),
+      next_track_at: adapter.capabilities.track ? new Date(now.getTime() + 15 * 60_000).toISOString() : null,
     });
     await deps.recordEvents(
       s.id,
-      [sysEvent("created", `Envío creado en ${adapter.name}. Seguimiento ${created.tracking_number}.`, now, created.carrier_status ?? "CREATED")],
+      [
+        sysEvent(
+          "created",
+          created.tracking_number
+            ? `Envío creado en ${adapter.name}. Seguimiento ${created.tracking_number}.`
+            : `Envío creado en ${adapter.name}. El número de seguimiento lo asigna la logística en su web.`,
+          now,
+          created.carrier_status ?? "CREATED",
+        ),
+      ],
       "system",
     );
     if (adapter.capabilities.label) await deps.enqueue(s, "label", 0);

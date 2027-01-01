@@ -11283,3 +11283,43 @@ El catálogo de perfiles de ADR-075 tenía 11 perfiles. `profileForVertical` man
 ### Rollback
 
 Migración nueva que ponga `is_active = false` en `heladeria`, `estetica` y `mayorista` (no se borran: `tenant_business_profiles` las referencia) y revertir el JSON y `profileForVertical`.
+
+## ADR-310: Correo Argentino por la API MiCorreo: cotizar e importar el envío, detrás del flag de piloto `shipping_correo_argentino` (LOG-01 · H122 / F19)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270214120000_log01_correo_argentino.sql` · **Edge:** `shipping` · **Base:** ADR-103 (envíos y logística)
+
+### Contexto
+
+`_shared/shipping/correoArgentino.ts` era un `skeletonAdapter` (todo `not_implemented`) con endpoints "A CONFIRMAR". La única fuente pública y oficial es el manual **"Correo Argentino: API MiCorreo"** (8/8/2022): https://www.correoargentino.com.ar/MiCorreo/public/img/pag/apiMiCorreo.pdf. Documenta la base QA `https://apitest.correoargentino.com.ar/micorreo/v1`, la de producción `https://api.correoargentino.com.ar/micorreo/v1` y cinco recursos además del token: `/register`, `/users/validate`, `/agencies`, `/rates` y `/shipping/import`. No documenta seguimiento, etiqueta ni cancelación. No tenemos credenciales para probar contra la API real.
+
+### Decisión
+
+1. **Adaptador real según el manual, sin endpoints inventados:** `POST /token` (HTTP Basic con la credencial de API que da Correo por ambiente, JWT con caché en el isolate y renovación ante un 401), `POST /users/validate` (email y contraseña de la cuenta MiCorreo → `customerId`, o `customer_id` cargado en la config), `POST /rates` (CP de 4 dígitos, un bulto, gramos y cm enteros con los topes del manual de 25 kg y 150 cm; sin `deliveredType` trae domicilio y sucursal), `GET /agencies` (por provincia: código de una letra de la tabla del manual, desde la provincia del destino o el CPA; sólo activas con `pickupAvailability`, las más cercanas al CP primero) y `POST /shipping/import` (`extOrderId` = id del envío de NinjaSoft, email del destinatario obligatorio, `agency` a sucursal, `address` a domicilio). `/register` no se usa: el dueño crea su cuenta en la web.
+2. **Capacidades del manual:** `quote` y `points`; `label`, `track` y `cancel` en false. La migración corrige la fila de `shipping_providers` (`track` estaba en true) y deja `label_formats` vacío, así `shipping_track_schedule` no encola seguimientos. El aviso "la etiqueta se paga e imprime en la web de MiCorreo" queda en la guía de conexión.
+3. **Importación idempotente:** un 402 "La orden ya fue importada con anterioridad." se toma como alta hecha (el reintento manual de un alta en duda no duplica). 5xx, corte o un 2xx sin `createdAt` quedan **en duda** (`uncertain`), igual que Andreani. Los POST de lectura (`/users/validate`, `/rates`) con 5xx se pueden reintentar.
+4. **Sin número de seguimiento:** MiCorreo no lo devuelve al importar. El worker guarda `tracking_number = null` cuando el adaptador lo devuelve vacío, no agenda `next_track_at` si el carrier no tiene `track` y el evento de alta lo explica.
+5. **Rollout apagado:** nada se validó con una cuenta real, así que `correo_argentino` **sigue en `skeleton`**, la advertencia "Próximamente" se mantiene hasta LOG-H01 y el registro lo marca `ADAPTER_VERIFIED.correo_argentino = false`. Flag per_tenant **`shipping_correo_argentino`** (default false, FLAG de rollout, no feature de plan): `shipping_pilot_flag_on(tenant, provider)` (SECURITY DEFINER, sólo service_role) y `_shipping_feature_check` acepta un esqueleto si el negocio tiene el flag. La key de plan `correo_argentino` (OPTIONAL, ADR-103) se sigue exigiendo. La Edge `shipping` no llama al carrier en `test_connection` sin el flag (las credenciales igual se guardan). Así un negocio piloto puede validar en QA sin habilitarlo para todos.
+6. **Credenciales en `shipping_secrets`** (mecanismo existente, nunca en config ni en logs): `api_user` / `api_password` (credencial de API) y `username` / `password` (cuenta MiCorreo). Se quitan los campos de PAQ.AR del formulario; `config.api = 'paqar'` responde `not_supported`.
+7. **Puntos de retiro por provincia:** `PointsQuery.province` (opcional) y la Edge `points` la reenvía; el formulario de envío manda la provincia del destino.
+8. **Estados:** `mapCorreoArgentinoStatus` mapea los textos del seguimiento público de Correo Argentino a los estados de `status.ts` (A CONFIRMAR, no hay seguimiento por API).
+
+### Alternativas descartadas
+
+- **PAQ.AR:** requiere acuerdo corporativo y su documentación no es pública; queda fuera hasta que un negocio la consiga (decisión por defecto de la tarjeta).
+- **Rutas del wrapper comunitario (`YamilEzequiel/correo-argentino`) o de plugins de WooCommerce:** no son fuente oficial; se usó sólo el manual.
+- **Pasar `correo_argentino` a `active`:** habilitaría un adaptador no probado para todos los negocios con la key de plan.
+
+### Deuda y riesgos
+
+- **LOG-H01:** validar con una cuenta MiCorreo real (token, validate, rates, agencies, import) y recién ahí pasar a `active`, sacar "Próximamente" y marcar `verified: true`.
+- Los fixtures son los ejemplos textuales del manual, no respuestas capturadas.
+- La UI de Configuración > Envíos sigue tratando `skeleton` como "Próximamente" aun con el flag prendido: el piloto opera igual (cotizar, importar), pero la pantalla de conexión no exige los obligatorios.
+- MiCorreo acepta un bulto por envío: los envíos con varios bultos dan error de validación.
+
+### Verificación
+
+`tests/unit/shippingCorreo.test.ts` (43 casos: payloads del manual, CP inválido, topes, provincias, sucursales, estados, token y renovación ante 401, usuario inexistente, 402 de tarifa, importar OK, duplicado, sucursal inválida, en duda, sin etiqueta/seguimiento/cancelación, PAQ.AR, guía y migración), `tests/unit/shippingCatalog.test.ts` (capacidades de la semilla con el update de LOG-01), `tests/unit/shippingWorker.test.ts` (alta sin número ni seguimiento). Todo con fetch falso: nunca se llama a Correo Argentino.
+
+### Rollback
+
+Migración nueva que recree `_shipping_feature_check` desde `20261110300200`, borre `shipping_pilot_flag_on` y la fila `shipping_correo_argentino` de `feature_flags` (cascadea los overrides) y vuelva las capacidades a las de `20261110300100`; revertir el adaptador al esqueleto y redeployar `shipping`.

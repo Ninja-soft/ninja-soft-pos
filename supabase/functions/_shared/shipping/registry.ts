@@ -17,6 +17,18 @@ export const ADAPTERS: Record<string, CarrierAdapter> = {
   enviopack: enviopackAdapter,
 };
 
+/**
+ * false = el adaptador sigue el manual público pero NO se probó contra la API
+ * real (LOG-01: Correo Argentino hasta LOG-H01). Los esqueletos tampoco.
+ */
+export const ADAPTER_VERIFIED: Record<string, boolean> = {
+  simulador: true,
+  andreani: true,
+  correo_argentino: false,
+  oca: false,
+  enviopack: false,
+};
+
 /** Adaptadores que operan de verdad (status 'active' en shipping_providers). */
 export const ACTIVE_ADAPTERS = ["simulador", "andreani"] as const;
 

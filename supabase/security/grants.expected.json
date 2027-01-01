@@ -12727,6 +12727,13 @@
       "sig": "shipping_jobs_claim(p_limit integer, p_worker text, p_shipment uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "shipping_pilot_flag_on(p_tenant uuid, p_provider text)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",

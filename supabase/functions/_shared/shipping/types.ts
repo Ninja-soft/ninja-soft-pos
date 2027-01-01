@@ -117,6 +117,8 @@ export interface PickupPoint {
 
 export interface PointsQuery {
   postal_code: string;
+  /** Provincia del destino (nombre o código); Correo Argentino busca por provincia. */
+  province?: string;
 }
 
 export interface CreateShipmentRequest {

@@ -201,7 +201,7 @@ export function ShipmentFormModal({
     setPoints(null);
     if (q.service_type === "branch") {
       try {
-        const r = await shippingApi.points(form.store_id, q.provider_key, form.destination.postal_code);
+        const r = await shippingApi.points(form.store_id, q.provider_key, form.destination.postal_code, form.destination.province);
         setPoints(r.points);
       } catch (e) {
         setPoints([]);

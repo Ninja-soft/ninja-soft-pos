@@ -67,6 +67,8 @@ Lo que no tiene capacidad propia (otras tablas `manage`, `is_tenant_manager()`, 
 
 Nadie se cambia a sí mismo. Roles de sistema en todo plan; propios con la feature. Todo queda en `audit_logs` (`permission_role_created`, `_updated` con lo sumado y lo quitado, `_deleted`, `permission_role_assigned`, `permission_branch_role_set`, `permission_override_set`).
 
+**Roles sugeridos por rubro (PRD-19 · ADR-314):** el wizard de configuración rápida por rubro ofrece, en un paso opcional, crear roles propios mínimos del rubro (peluquería y estética: Profesional; restaurante y resto-bar: Mozo y Cocina; rotisería y dark kitchen: Cocina; kiosco, minimarket y retail: Repositor, con Cajero ya de sistema). Los define `modules/onboarding/presets.ts` y los crea `apply_industry_preset_roles(p_preset, p_roles)`: sólo el dueño, con `roles_permisos` (sin ella no crea nada y lo informa), siempre de nivel Cajero, idempotente por nombre (no toca un rol que ya existe) y por `permission_role_save` (misma normalización y auditoría). No asigna el rol a nadie.
+
 ## 3. Roles internos NinjaSoft
 
 Definidos por la combinación `is_internal = true` + `internal_level` en `app_metadata` y espejo `users.internal_level`.

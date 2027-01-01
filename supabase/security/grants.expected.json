@@ -4765,6 +4765,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "apply_industry_preset_roles(p_preset text, p_roles text[])"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "appointment_deposit_refund(p_deposit_id uuid, p_reason text, p_cash_shift_id uuid)"
     },
     {

@@ -417,6 +417,7 @@ const NAMED: Record<string, string> = {
   flag_changed: "Función del negocio cambiada",
   industry_changed: "Rubro cambiado",
   industry_preset_applied: "Preset de rubro aplicado",
+  industry_preset_roles_applied: "Roles sugeridos por el rubro creados",
   business_profile_applied: "Perfil de negocio aplicado",
   invite_code_created: "Código de invitación creado",
   invite_code_deleted: "Código de invitación eliminado",

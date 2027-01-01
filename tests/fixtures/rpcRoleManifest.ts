@@ -103,6 +103,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "api_docs_send_email(p_recipient text, p_note text)": { min: "owner" },
   "apply_business_profile(p_key text, p_create_categories boolean)": { min: "cashier" },
   "apply_industry_preset(p_preset text, p_sells text, p_seed_catalog boolean)": { min: "manager" },
+  "apply_industry_preset_roles(p_preset text, p_roles text[])": { min: "owner" },
   "appointment_deposit_refund(p_deposit_id uuid, p_reason text, p_cash_shift_id uuid)": { min: "cashier" },
   "appointment_deposit_register(p_appointment_id uuid, p_amount numeric, p_method text, p_reference text, p_cash_shift_id uuid)": { min: "cashier" },
   "arca_certificate_delete(p_id uuid)": { min: "cashier" },

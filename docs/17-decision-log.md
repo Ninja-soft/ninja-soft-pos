@@ -11528,6 +11528,42 @@ H23 tenía "QR de pago" en `[ ]`. El escáner del POS (`useScanner`) ya intercep
 
 Revertir el PR: no hay migración ni Edge.
 
+## ADR-316: N° de despacho del lote impreso en el comprobante de venta (FIS-019 · H102 / H107)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-050 (n° de despacho en el lote), ADR-059 (consumo por lote y vista `lot_sales`), ADR-101 (ESC/POS), ADR-112 / ADR-119 (motor de comprobantes), ADR-139 (renglones de detalle de la garantía)
+
+### Contexto
+
+El consumo por lote (ADR-059) ya guarda qué lotes se llevó cada venta y la vista `lot_sales` expone el `dispatch_number` del lote por producto y variante. El comprobante no lo mostraba: H102 decía "falta imprimirlo en el comprobante".
+
+**Norma:** no se encontró en el texto vigente de la RG AFIP 1415/2003 (régimen de emisión de comprobantes, [texto en Infoleg / argentina.gob.ar](https://www.argentina.gob.ar/normativa/nacional/norma-81316/texto), Anexo II "datos de los comprobantes") una exigencia de consignar el n° de despacho de importación en la factura de venta local. Por eso esta ADR **no afirma una obligación legal**: es trazabilidad (ADR-059) y el dato queda disponible para cuando el negocio o su contador lo necesiten (por ejemplo, reclamos de origen o controles de mercadería importada). Validar con un contador si algún régimen particular lo exige; no cambia el comportamiento.
+
+### Decisión
+
+1. **Módulo puro `lib/purchases/lotDispatch.ts`:** `dispatchNumbersFor` / `dispatchOfItem` cruzan cada renglón con las filas de `lot_sales` por `product_id` y `variant_id` (el mismo criterio con que el trigger `trg_stock_movement_lots` atribuye el consumo), normalizan a mayúsculas sin espacios y deduplican. `dispatchLabel` arma "Despacho N° X" o "Despachos N° X, Y".
+2. **Lectura:** `purchasesV2Api.saleLotDispatches(saleId)` lee `lot_sales` (RLS del que consulta + `tenant_id` explícito, ADR-052) sólo con despacho. Es tolerante: si falla, el comprobante sale sin la línea. Hook `useSaleLotDispatches`; la impresión automática al cobrar espera la respuesta para que el ticket la lleve.
+3. **Dónde se imprime:** como renglón de detalle debajo del producto en el motor de comprobantes (`invoiceFromTicket` → `detailLines`, después de la garantía), o sea en el ticket de rollo, el A4, el PDF y el email; y en el ESC/POS (`saleTicketLines`) como texto sangrado debajo del renglón.
+4. **Siempre que el lote tenga despacho** (decisión por defecto de la tarjeta): sin opción para ocultarlo. Si el mismo producto aparece en más de un renglón, el despacho se muestra en todos.
+5. **Sin feature nueva ni migración:** imprime un dato que ya existe; los lotes están detrás del gating de compras (`compras_importacion` / compras v2). No se recrea ninguna función SQL.
+
+### Alternativas descartadas
+
+- **Leer `lot_allocations` por `sale_item_id`:** el trigger siempre atribuye al primer renglón del producto, así que no da más precisión que producto + variante y obliga a otro join.
+- **Snapshot del despacho en `sale_items`:** suma migración y recrear `create_sale`; el lote no cambia de despacho una vez recibido.
+
+### Consecuencias
+
+- El comprobante offline (`OfflineTicketModal`) y la devolución no lo muestran (no hay consumo de lote hasta sincronizar).
+- Un renglón vendido sin lote con saldo no tiene despacho.
+
+### Verificación
+
+`tests/unit/despachoLoteTicket.test.ts` (cruce por producto y variante, normalización, singular/plural, orden con la garantía, snapshot de los renglones ESC/POS), `tests/components/DespachoLoteComprobante.test.tsx` (todos los modelos de ticket y A4 dibujan la línea) y `tests/components/TicketModal.test.tsx` (la ventana lleva el despacho al comprobante).
+
+### Rollback
+
+Revertir el PR: no hay migración ni Edge.
+
 ## ADR-317: ZPL directo a una Zebra por el puente local: etiquetas de envío y de Mercado Libre en lote, sin diálogo (HW-04 · H124 / F19 y H22 / F10)
 
 **Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** sí (`20270216110000_hw04_zpl_zebra.sql`, sólo el CHECK de `printers.kind`) · **Edge:** no · **Base:** ADR-049 (impresoras por sucursal), ADR-053 / ADR-101 (puente local y cola de impresión), ADR-103 (Envíos), ADR-104 (etiquetas ML)

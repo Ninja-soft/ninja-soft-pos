@@ -22,6 +22,7 @@ import type {
 import type { OrderStatus, ReceiptDifferenceReason } from "@/lib/purchases/orders";
 import type { SupplierIvaCondition } from "@/lib/purchases/suppliers";
 import { formatInvoiceNumber } from "@/lib/purchases/invoices";
+import type { LotDispatchRow } from "@/lib/purchases/lotDispatch";
 import type { ReturnReason } from "@/lib/purchases/returns";
 import type {
   AllocationDraft,
@@ -1222,6 +1223,23 @@ export const purchasesV2Api = {
       .limit(1000);
     if (error) throw error;
     return ((data ?? []) as unknown as LotSaleRow[]).map((r) => num(r, ["qty", "sale_number"]));
+  },
+
+  // FIS-019 · ADR-316: n° de despacho de los lotes que se llevó una venta, para
+  // imprimirlo por renglón. Tolerante: si falla, el comprobante sale sin él.
+  saleLotDispatches: async (saleId: string): Promise<LotDispatchRow[]> => {
+    try {
+      const { data, error } = await from("lot_sales")
+        .select("product_id, variant_id, dispatch_number")
+        .eq("tenant_id", await tenantId())
+        .eq("sale_id", saleId)
+        .not("dispatch_number", "is", null)
+        .limit(500);
+      if (error) return [];
+      return (data ?? []) as unknown as LotDispatchRow[];
+    } catch {
+      return [];
+    }
   },
 
   // Listas de precios del proveedor

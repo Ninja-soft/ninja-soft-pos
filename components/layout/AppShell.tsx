@@ -19,6 +19,7 @@ import {
   ChevronDown,
   CreditCard,
   HandCoins,
+  Gift,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -442,6 +443,8 @@ const NAV: { groups: Group[] } = {
         { href: "/clientes", label: "Clientes", icon: Users },
         // Cuenta corriente v2: tablero de cobranza. Con candado si el plan no la incluye.
         { href: "/clientes/cuentas", label: "Cuentas corrientes", icon: HandCoins, feature: "cuenta_corriente" },
+        // PRD-09 (ADR-301): gift cards vendidas, consulta por código y export.
+        { href: "/clientes/gift-cards", label: "Gift cards", icon: Gift, feature: "gift_cards" },
         { href: "/reportes", label: "Reportes", icon: BarChart3 },
         // Cockpit de comercio unificado y riesgo operativo (F16 · H76, H82, ADR-091).
         { href: "/cockpit", label: "Cockpit", icon: Radar, feature: "cockpit_comercio", managersOnly: true },

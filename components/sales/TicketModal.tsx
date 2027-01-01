@@ -9,6 +9,8 @@ import { tenantScoped } from "@/lib/supabase/tenantScoped";
 import { getCurrentTenantId } from "@/lib/supabase/currentUser";
 import { useSaleDetail, useSaleNumberFormat } from "@/modules/sales/hooks";
 import { ExchangeTicketModal } from "@/components/sales/ExchangeTicketModal";
+import { GiftCardTicketModal } from "@/components/giftCards/GiftCardTicketModal";
+import { useSaleGiftCardCount } from "@/modules/giftCards/hooks";
 import { brandDisplayName } from "@/lib/branding/businessName";
 import {
   SendReceiptEmail,
@@ -90,6 +92,12 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
   const { data } = useSaleDetail(saleId, open);
   // H159: ticket de cambio sin precios.
   const [exchangeOpen, setExchangeOpen] = useState(false);
+  // PRD-09 (ADR-301): gift cards emitidas por la venta (sólo la cuenta; los
+  // códigos se piden al abrir la tarjeta imprimible).
+  const [giftOpen, setGiftOpen] = useState(false);
+  const giftCount = useSaleGiftCardCount(saleId, open);
+  const giftCountRef = useRef(0);
+  giftCountRef.current = giftCount.data ?? 0;
   // ADR-068: percepciones como líneas aparte y transparencia fiscal (B).
   const taxLines = useSaleTaxLines(open ? saleId : null);
   // F3 · ADR-072: factura electrónica de la venta (CAE + QR en el ticket).
@@ -273,7 +281,8 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
   // Auto-imprimir y auto-email, una sola vez por apertura y recién con el
   // comprobante listo: si la venta es fiscal, con el CAE (ADR-111). Nunca
   // bloquean ni molestan el flujo de venta: el email falla en silencio.
-  const prefsReady = printProfilesQ.isFetched && !autoEmailQ.isPending;
+  // PRD-09: también espera saber si la venta emitió gift cards (modo silencioso).
+  const prefsReady = printProfilesQ.isFetched && !autoEmailQ.isPending && (giftCount.isFetched || !saleId);
   const ready = open && phase.kind === "ready" && Boolean(data) && prefsReady;
   useEffect(() => {
     if (!open) {
@@ -316,7 +325,9 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
       }
       if (cancelled) return;
       if (silent && !shownRef.current) {
-        if (printOk) onOpenChange(false);
+        // PRD-09: con gift cards la ventana queda abierta para imprimir la tarjeta.
+        if (printOk && giftCountRef.current > 0) setShown(true);
+        else if (printOk) onOpenChange(false);
         else toast({ title: "No se pudo imprimir el ticket", variant: "error" });
       }
     }, 300);
@@ -543,6 +554,16 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
           items={data.items}
         />
       )}
+      {data && (giftCount.data ?? 0) > 0 && (
+        <GiftCardTicketModal
+          open={giftOpen}
+          onOpenChange={setGiftOpen}
+          saleId={data.sale.id}
+          saleLabel={formatSaleNumber(data.sale.number, numFmt)}
+          businessName={brandDisplayName(brand ?? null)}
+          paper={rollPaper}
+        />
+      )}
       <TicketSheet
         open={open && shown}
         onOpenChange={close}
@@ -601,6 +622,11 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
         pdfBusy={downloading}
         onShare={canShare ? handleShare : undefined}
         onExchangeTicket={data && data.sale.status !== "voided" ? () => setExchangeOpen(true) : undefined}
+        giftCards={
+          data && data.sale.status !== "voided" && (giftCount.data ?? 0) > 0
+            ? { count: giftCount.data ?? 0, onOpen: () => setGiftOpen(true) }
+            : null
+        }
         shareBusy={sharing}
         emailButton={
           <SendReceiptEmailButton

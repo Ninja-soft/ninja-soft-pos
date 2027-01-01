@@ -10985,3 +10985,42 @@ El roadmap tenía pendiente "cupón para deuda de cuenta corriente desde la fich
 ### Rollback
 
 Revertir el PR y redeployar `mp_cupon`. Para la parte SQL, una migración nueva vuelve a poner el guard de PAY-25 y `_account_link_collect` de PAY-23. Los cupones ya imputados quedan como recibos normales.
+
+---
+
+## ADR-301: Gift cards en el POS: vender, imprimir, consultar saldo por código y listado (PRD-09 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212170000_prd09_gift_card_lookup.sql` · **Edge:** no · **Base:** ADR-296 (PRD-08, gift cards como producto que emite un vale), ADR-112/119 (motor de comprobantes), ADR-151 (precio libre), H159 (ticket de cambio), ADR-267 (guard de rol antes de buscar)
+
+### Contexto
+
+PRD-08 dejó la emisión en la base (un `store_credit_vouchers` `origin = 'gift_card'` por unidad vendida, código `GC-XXXX-XXXX-XXXX-XXXX` de 80 bits) pero sin UI: no se podía marcar el producto, el ticket no mostraba el código y no había forma de consultar el saldo de una tarjeta sin canjearla. La tarjeta pide botón en el POS, tarjeta imprimible con Code 128 y vencimiento, consulta por código (`gift_card_lookup`, de miembro del negocio), listado en Clientes con XLSX y e2e.
+
+### Decisión
+
+1. **Producto:** switch "Es una gift card" en la ficha (pestaña Más → Tipo de producto) dentro de `FeatureGate("gift_cards")`: sin la feature se ve bloqueado y abre el upgrade. Es excluyente con kit y variantes (igual que el trigger `products_gift_card`) y apaga el stock. `is_gift_card` sólo viaja si el form lo tocó (como `price_mode`, ADR-151).
+2. **POS:** botón "Gift card" junto a "Canjear vale" (sólo con la feature). Pestaña **Vender**: elige entre los productos gift card del negocio, monto (precio fijo, o libre con mínimo y máximo), cantidad, y opcionales "Para" y "Mensaje"; suma la línea al carrito por el camino normal (`addProduct` / `addOpenPrice`), así el precio lo valida `create_sale` como cualquier otro. Pestaña **Consultar saldo**: por código, y con cliente en la venta "Pasar a saldo de X" con el canje de siempre (`redeem_store_credit_voucher`, ADR-296). El canje de vales existente también acepta códigos GC-.
+3. **Tarjeta imprimible:** al cobrar, la ventana del ticket muestra "La venta emitió N gift cards · Imprimir gift card" y abre `GiftCardTicketModal`: una tarjeta por unidad (monto, Code 128 con `lib/barcode/code128`, código en texto, vencimiento, dedicatoria, "No válido como factura"), en el rollo del perfil (58/80 mm). Sale por la impresión del navegador (`printTicketIsolated`, que también imprime en la térmica con su driver) o en PDF (`downloadInvoicePdf`, mismo export del motor de comprobantes). En modo silencioso ("Imprimir ticket al cobrar") la ventana queda abierta si hubo gift cards.
+4. **El código sólo se ve en la tarjeta imprimible.** Se pide al abrirla (`store_credit_vouchers` por `sale_id`, RLS del negocio) sin caché (`gcTime: 0`), no se escribe en consola ni en logs, y **no va por la cola ESC/POS**: esa cola persiste el trabajo (bytes) en el almacenamiento del equipo, y una gift card es un secreto al portador. El ticket de venta no lleva el código. Listados, consulta y XLSX muestran `GC-····-····-····-XXXX` (últimos 4).
+5. **Dedicatoria sin persistir:** "Para" y "Mensaje" se anotan en memoria de la pestaña al sumar la gift card y la ventana de impresión los toma una vez (editables antes de imprimir). No se guardan en la base: no hay columna y no se recrea `create_sale`. Reimprimir desde Ventas pide escribirla de nuevo.
+6. **RPC `gift_card_lookup(p_code)`** (SECURITY DEFINER, `search_path = public, extensions, pg_temp`, sólo `authenticated`): rol dueño, encargado o cajero (no solo lectura ni repartidor), cortado antes de mirar la tabla (ADR-267); normaliza el código (minúsculas, espacios, sin guiones) y rechaza otro formato con `gift_card_invalid_code`; busca **por código exacto** de una gift card del negocio (sin `like`: no hay nada que enumerar con 80 bits); **tope de 20 consultas por minuto por usuario y negocio** (`rate_limited`), contado sobre su propia auditoría con un advisory lock por usuario; **audita cada consulta** (`gift_card_lookup` con `code_hash`, `code_last4`, `found`), nunca el código; devuelve monto, estado efectivo (activa vencida = `expired`), vence, vendida, usada y anulada, **sin el código**. Sin feature gate (como el canje: una gift card vendida se honra aunque el negocio baje de plan). En `grants.expected.json` y en `rpcRoleManifest` (`min: cashier`).
+7. **Clientes → Gift cards** (`/clientes/gift-cards`, menú Gestión con la feature y botón en Clientes): KPIs de emitidas, disponibles, usadas y vencidas; filtro por estado; consulta por código; export XLSX (código enmascarado). El dueño o el encargado editan los días de validez de las nuevas (`pos_settings.gift_card_validity_days`, 365 por defecto, 1 a 3650 o "Sin vencimiento"); las ya vendidas conservan su vencimiento.
+
+### Fiscal (sin cambios · ADR-296 pregunta abierta 1 · PRD-10)
+
+No se toca el comportamiento fiscal. El form del producto (al marcarlo) y el POS (al vender) avisan la doble facturación: la gift card se factura como cualquier producto y la compra pagada con su saldo también. Sugieren cobrarla con **"Sólo ticket"** (venta no fiscal, ADR-155) o cargar el producto con alícuota **"No gravado"**, hasta que el contador decida (PRD-10).
+
+### Riesgos
+
+- La dedicatoria se pierde si se recarga la página antes de imprimir (se escribe de nuevo en la ventana).
+- Sin ESC/POS directo para la tarjeta: con un perfil en ESC/POS sale por el diálogo del navegador. Si hace falta, un trabajo ESC/POS que no se persista (o se borre al imprimir) es otra tarjeta.
+- El tope se cuenta sobre `audit_logs` (índice por actor y fecha): 20 consultas por minuto alcanzan para el mostrador; si molesta, se sube en la función.
+- La lectura de `store_credit_vouchers` (con el código) sigue abierta a todo miembro del negocio por la RLS de siempre (deuda previa, ADR-296); la RPC nueva no la amplía.
+
+### Rollback
+
+`drop function gift_card_lookup(text)`; sacar la entrada de `grants.expected.json` y del manifiesto. La UI se revierte con el PR (sin la RPC, la consulta contesta error y el resto sigue andando).
+
+### Verificación
+
+`tests/unit/prd09GiftCards.test.ts` (normalizar y enmascarar el código, estado efectivo, errores, dedicatoria de una vez, aviso fiscal, monto del precio libre, resumen y XLSX sin el código, y guard estático de la migración: DEFINER + search_path, rol antes de buscar, código exacto, tope con lock, auditoría con hash, sin el código en la respuesta, grants y manifiesto), `tests/components/GiftCardsPos.test.tsx` (tarjeta con Code 128, ventana de impresión una por unidad con la dedicatoria, consulta enmascarada y canje al cliente, tope, botón del POS con aviso fiscal y monto) y `tests/integration/rls-gift-card-lookup.test.ts` (dueño y cajero consultan, solo lectura `forbidden`, otro negocio null, formato inválido, auditoría sin el código, usada tras el canje, 21ª consulta `rate_limited`). E2E `tests/e2e/gift-cards.spec.ts` (sólo stack local): marca el producto, vende, imprime (snapshot de texto de la tarjeta) y en otra venta consulta y canjea al cliente.

@@ -321,6 +321,8 @@ export interface CartSummaryProps {
   storeCredit: number;
   onCustomer: () => void;
   onVoucher: () => void;
+  /** PRD-09 (ADR-301): vender o consultar una gift card (sólo con la feature). */
+  onGiftCard?: () => void;
   /**
    * PRD-07 (ADR-298): puntos del cliente elegido (sólo con la feature y el
    * programa activo). null = no se muestra el chip.
@@ -428,6 +430,17 @@ export function CartSummary(p: CartSummaryProps) {
         >
           <Ticket size={18} aria-hidden />
         </button>
+        {p.onGiftCard && (
+          <button
+            type="button"
+            onClick={p.onGiftCard}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-fg-4 text-muted-foreground transition-colors hover:bg-fg-6 hover:text-foreground"
+            aria-label="Gift card"
+            title="Gift card"
+          >
+            <CreditCard size={18} aria-hidden />
+          </button>
+        )}
         {p.packsEnabled && (
           <button
             type="button"

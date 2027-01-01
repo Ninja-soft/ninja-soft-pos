@@ -55,7 +55,14 @@ describe("migración PAY-21", () => {
   });
 
   it.each([...FNS, "provider_refund_partial"])("es la última definición de %s", (name) => {
-    const later = readdirSync(DIR).filter((f) => f.endsWith(".sql") && f > MIG);
+    // PRD-15 (ADR-312) recrea return_sale_v2 copiando ésta con bloques marcados
+    // (tests/unit/prd15DepositoMotivo.test.ts compara la copia).
+    const later = readdirSync(DIR).filter(
+      (f) =>
+        f.endsWith(".sql") &&
+        f > MIG &&
+        !(name === "return_sale_v2" && f === "20270215100000_prd15_deposito_motivo.sql"),
+    );
     for (const f of later) expect(read(f)).not.toMatch(new RegExp(`function (public\\.)?${name}\\(`));
   });
 

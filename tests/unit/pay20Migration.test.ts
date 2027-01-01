@@ -54,7 +54,10 @@ describe("migración PAY-20", () => {
     // PAY-21 la recrea (copia + 'payway'); tests/unit/pay21Migration.test.ts
     // compara esa copia contra esta.
     const later = readdirSync(DIR).filter(
-      (f) => f.endsWith(".sql") && f > MIG && f !== "20270207210000_pay21_devolucion_payway.sql",
+      (f) => f.endsWith(".sql") && f > MIG &&
+        f !== "20270207210000_pay21_devolucion_payway.sql" &&
+        // PRD-15 (ADR-312): copia marcada de la de PAY-21.
+        f !== "20270215100000_prd15_deposito_motivo.sql",
     );
     for (const f of later) expect(read(f)).not.toMatch(/function (public\.)?return_sale_v2\(/);
   });

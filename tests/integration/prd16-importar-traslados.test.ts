@@ -153,8 +153,8 @@ describe.skipIf(!enabled)("PRD-16 · importar traslados de stock por XLSX", () =
       .from("stores")
       .insert([
         { tenant_id: ctx.tenantA, name: `Centro ${STAMP}`, is_default: true },
-        { tenant_id: ctx.tenantA, name: `Norte ${STAMP}` },
-        { tenant_id: ctx.tenantA, name: `Sur ${STAMP}` },
+        { tenant_id: ctx.tenantA, name: `Norte ${STAMP}`, is_default: false },
+        { tenant_id: ctx.tenantA, name: `Sur ${STAMP}`, is_default: false },
       ] as never)
       .select("id, name");
     if (sErr || !stores) throw sErr ?? new Error("stores");
@@ -171,7 +171,7 @@ describe.skipIf(!enabled)("PRD-16 · importar traslados de stock por XLSX", () =
     const { data: prods, error: pErr } = await admin
       .from("products")
       .insert([
-        { tenant_id: ctx.tenantA, name: `Yerba ${STAMP}`, sku: YERBA, price: 100, cost: 50 },
+        { tenant_id: ctx.tenantA, name: `Yerba ${STAMP}`, sku: YERBA, price: 100, cost: 50, unit: "un" },
         { tenant_id: ctx.tenantA, name: `Azúcar ${STAMP}`, sku: AZUCAR, price: 50, cost: 20, unit: "kg" },
       ] as never)
       .select("id, sku");

@@ -319,6 +319,16 @@ export function useLotSales(lotId: string | null) {
   });
 }
 
+/** FIS-019 · ADR-316: despachos de los lotes de una venta (ticket y A4). */
+export function useSaleLotDispatches(saleId: string | null) {
+  return useQuery({
+    queryKey: ["lot-sales", "sale", saleId],
+    queryFn: () => purchasesV2Api.saleLotDispatches(saleId!),
+    enabled: Boolean(saleId),
+    staleTime: 60_000,
+  });
+}
+
 export function useCatalogLookup(enabled: boolean) {
   return useQuery({
     queryKey: ["products", "catalog-lookup"],

@@ -72,6 +72,8 @@ export interface SampleTicketData {
     /** ADR-139: garantía extendida (vencimiento y condiciones guardados al vender). */
     warranty_expires_on?: string | null;
     warranty_terms?: string | null;
+    /** FIS-019 · ADR-316: n° de despacho de los lotes que se llevó el renglón. */
+    dispatch_numbers?: string[] | null;
     /** ADR-119: foto del producto (data URL precargada) y su versión en monocromo. */
     image_url?: string | null;
     image_mono?: string | null;

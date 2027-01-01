@@ -54,6 +54,8 @@ import { InvoicePreview, ticketStyle } from "@/components/invoices/InvoicePrevie
 import { docOptions, invoiceFromTicket } from "@/lib/invoices/fromTicket";
 import { serviceOfItem, serviceOfSale } from "@/lib/invoices/serviceFields";
 import { warrantyOfItem } from "@/lib/warranty/ticket";
+import { dispatchOfItem } from "@/lib/purchases/lotDispatch";
+import { useSaleLotDispatches } from "@/modules/purchases/hooks";
 import {
   CAE_REPRINT_EVENT,
   getProvisionalMark,
@@ -107,6 +109,8 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
   const saleFiscalDoc = fiscalDocs.doc;
   // ADR-074: promociones aplicadas, una línea por promo en el ticket.
   const salePromos = useSalePromotions(open ? saleId : null);
+  // FIS-019 · ADR-316: n° de despacho del lote por renglón.
+  const lotDispatches = useSaleLotDispatches(open ? saleId : null);
   // Marca efectiva de la sucursal de la venta (logo y datos propios, ADR-049).
   const { data: brand } = useTicketBranding(
     open,
@@ -282,7 +286,12 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
   // comprobante listo: si la venta es fiscal, con el CAE (ADR-111). Nunca
   // bloquean ni molestan el flujo de venta: el email falla en silencio.
   // PRD-09: también espera saber si la venta emitió gift cards (modo silencioso).
-  const prefsReady = printProfilesQ.isFetched && !autoEmailQ.isPending && (giftCount.isFetched || !saleId);
+  // FIS-019: y los despachos de los lotes, para que el ticket automático los lleve.
+  const prefsReady =
+    printProfilesQ.isFetched &&
+    !autoEmailQ.isPending &&
+    (giftCount.isFetched || !saleId) &&
+    (lotDispatches.isFetched || !saleId);
   const ready = open && phase.kind === "ready" && Boolean(data) && prefsReady;
   useEffect(() => {
     if (!open) {
@@ -382,6 +391,7 @@ export function TicketModal({ open, onOpenChange, saleId, autoPrint, initialTab,
             subtotal: it.subtotal,
             ...serviceOfItem(it),
             ...warrantyOfItem(it),
+            ...dispatchOfItem(it, lotDispatches.data),
           })),
           photos.data,
         ),

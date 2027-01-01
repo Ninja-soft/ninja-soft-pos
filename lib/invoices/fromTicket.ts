@@ -14,6 +14,7 @@ import { PAYMENT_METHOD_LABELS } from "@/lib/utils/paymentMethods";
 import { formatCurrency } from "@/lib/utils/format";
 import { serviceLineBlocks, unitLabel } from "@/lib/catalog/mode";
 import { warrantyDetailLines } from "@/lib/warranty/ticket";
+import { dispatchDetailLines } from "@/lib/purchases/lotDispatch";
 import { discriminatesIva, docTypeLabel } from "./legal";
 import type { ResolvedInvoiceStyle } from "./style";
 import type { InvoiceAmountRow, InvoiceClass, InvoiceCopy, InvoiceDoc, InvoiceLetter, InvoiceLine } from "./types";
@@ -104,6 +105,8 @@ export function invoiceFromTicket(data: TicketData, opts: FromTicketOptions = {}
       }),
       // ADR-139: garantía extendida, hasta cuándo cubre y sus condiciones.
       ...warrantyDetailLines(it),
+      // FIS-019 · ADR-316: n° de despacho del lote, siempre que lo tenga.
+      ...dispatchDetailLines(it),
     ];
     return {
       code: String(i + 1).padStart(3, "0"),

@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.2.20",
+    "date": "2027-01-01",
+    "time": "09:14",
+    "title": "Historial de importaciones, perfiles de rubro y medio de respaldo",
+    "changes": [
+      "Nuevo historial de importaciones: simulá y deshacé importaciones de productos, clientes, stock, listas de precios, sucursales, garantías y motivos.",
+      "Perfiles nuevos para heladería, estética y mayorista al elegir el rubro.",
+      "Elegí un medio de respaldo por proveedor: si el cobro con QR o Point falla, la caja te lo sugiere primero.",
+      "Correo Argentino (MiCorreo): cotización e importación de envíos en etapa de prueba, activable por negocio."
+    ]
+  },
+  {
     "version": "0.2.19",
     "date": "2027-01-01",
     "time": "06:34",

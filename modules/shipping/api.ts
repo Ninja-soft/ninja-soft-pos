@@ -307,8 +307,14 @@ export const shippingApi = {
   // Edge
   quote: (body: { store_id: string; destination: Record<string, unknown>; packages: unknown[]; declared_value: number; service_type?: string }) =>
     edge<{ quotes: QuoteChoice[]; errors: { provider_key: string; error: string }[] }>({ action: "quote", ...body }),
-  points: (storeId: string, provider: string, postalCode: string) =>
-    edge<{ points: PickupPointView[] }>({ action: "points", store_id: storeId, provider_key: provider, postal_code: postalCode }),
+  points: (storeId: string, provider: string, postalCode: string, province?: string) =>
+    edge<{ points: PickupPointView[] }>({
+      action: "points",
+      store_id: storeId,
+      provider_key: provider,
+      postal_code: postalCode,
+      ...(province ? { province } : {}),
+    }),
   process: (id: string) => edge<{ shipment: Shipment | null }>({ action: "process", shipment_id: id }),
   track: (id: string) => edge<{ shipment: Shipment | null }>({ action: "track", shipment_id: id }),
   label: (id: string, format?: "pdf" | "zpl") =>

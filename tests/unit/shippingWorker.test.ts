@@ -117,6 +117,20 @@ describe("worker · alta idempotente", () => {
     expect(h.events[0]!.source).toBe("system");
   });
 
+  it("LOG-01: carrier sin seguimiento ni etiqueta (MiCorreo) deja el número en null y no agenda seguimiento", async () => {
+    const a = fakeAdapter({
+      capabilities: { quote: true, label: false, points: true, track: false, cancel: false, webhooks: false, pickup: false },
+      create: vi.fn(async () => ({ external_id: "EXT-2", tracking_number: "", status: "created" as const, carrier_status: "Importado en MiCorreo" })),
+    });
+    const h = harness(shipment(), a);
+    const out = await processJob(job("create"), h.deps);
+    expect(out.outcome).toBe("done");
+    expect(h.state.row).toMatchObject({ external_id: "EXT-2", tracking_number: null, status: "created" });
+    expect((h.state.row as unknown as { next_track_at: string | null }).next_track_at).toBeNull();
+    expect(h.enqueued).toEqual([]);
+    expect(h.events[0]!.events[0]!.description).toMatch(/lo asigna la logística/);
+  });
+
   it("el mismo trabajo dos veces NO crea dos envíos en el carrier", async () => {
     const a = fakeAdapter();
     const h = harness(shipment(), a);

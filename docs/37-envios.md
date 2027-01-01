@@ -29,10 +29,10 @@ Limitaciones: Andreani **no permite cancelar por API**. Si cancelás un envío y
 
 ### Correo Argentino (próximamente)
 
-- **MiCorreo** (pymes): creá la cuenta en MiCorreo con tu CUIT y pedí las credenciales de la API por el formulario de contacto de MiCorreo. Ojo: con MiCorreo el envío se **importa** a tu cuenta y la etiqueta se paga e imprime en la web de MiCorreo (la API no la devuelve).
-- **PAQ.AR** (empresas): acuerdo comercial corporativo; el ejecutivo de cuentas te da un **Agreement** y una **API key**.
+- **MiCorreo** (pymes): creá la cuenta en MiCorreo con tu CUIT y pedile a Correo Argentino la **credencial de la API** (usuario y contraseña, una por ambiente). En NinjaSoft cargás esa credencial y el email y la contraseña de tu cuenta MiCorreo (con ellos obtenemos tu número de cliente). Ojo: con MiCorreo el envío se **importa** a tu cuenta y la etiqueta se paga e imprime en la web de MiCorreo; tampoco hay seguimiento ni cancelación por API. Un bulto por envío, hasta 25 kg y 150 cm por lado.
+- **PAQ.AR** (empresas): acuerdo comercial corporativo; todavía no está integrado.
 
-Podés dejar las credenciales cargadas desde ya; los envíos con Correo se habilitan cuando terminemos el adaptador.
+El adaptador ya sigue el manual público de la API MiCorreo (ADR-310), pero no se validó con una cuenta real: se habilita por negocio con el flag `shipping_correo_argentino` (LOG-H01). Podés dejar las credenciales cargadas desde ya.
 
 ### OCA (próximamente)
 
@@ -61,7 +61,8 @@ No publican su API: la documentación la entrega un comercial después del alta.
 | Andreani | Login, sucursales por CP, alta a domicilio y a sucursal (202), consulta de la orden, etiqueta PDF, trazas de un envío | QA público `apisqa.andreani.com` con las credenciales de prueba publicadas; respuestas guardadas como fixtures en `tests/fixtures/shipping/andreani.ts` |
 | Andreani | Tarifa (`/v1/tarifas`) | **No verificada**: el contrato de prueba responde "No se pudo obtener la tarifa". Hay que probar con un contrato real |
 | Andreani | Estados intermedios del seguimiento | Verificados "Ingreso al circuito operativo" y "Entregado"; el resto se mapea por texto, a confirmar con envíos reales |
-| Correo Argentino, OCA, Envíopack | Nada | Esqueletos documentados, endpoints A CONFIRMAR con la documentación de cada carrier |
+| Correo Argentino (MiCorreo) | Nada contra la API real | Adaptador según el [manual público de la API MiCorreo](https://www.correoargentino.com.ar/MiCorreo/public/img/pag/apiMiCorreo.pdf) (ADR-310); fixtures con sus ejemplos en `tests/fixtures/shipping/correoArgentino.ts`. Se valida con una cuenta real en LOG-H01 |
+| OCA, Envíopack | Nada | Esqueletos documentados, endpoints A CONFIRMAR con la documentación de cada carrier |
 
 ## 5. Próximas fases
 

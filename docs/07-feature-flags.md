@@ -80,6 +80,7 @@ Lista canónica vive en `lib/feature-flags/catalog.ts` y se siembra vía migraci
 | `recipes_bom` | `false` | `per_plan` | Activa recetas/escandallo y descuento de insumos. |
 | `arca_debit_notes` | `false` | `per_tenant` | Notas de débito ARCA (FIS-012, ADR-288). Apagada hasta validar en homologación; la exige `arca_enqueue_debit_note` (migración `20270211140000`). Se prende por negocio desde internal (Negocios → el negocio → Feature flags). |
 | `arca_fce` | `false` | `per_tenant` | FCE MiPyME ARCA, tipos 201 a 213 (FIS-015, ADR-307). Apagada hasta validar en homologación (FIS-018); la exigen `arca_fce_settings_save`, `customer_set_fce_obligado` y el trigger `fiscal_documents_fce` que decide el tipo (migración `20270213130000`). Además el negocio prende `arca_settings.fce_enabled`. Se prende por negocio desde internal (Negocios → el negocio → Feature flags). |
+| `shipping_correo_argentino` | `false` | `per_tenant` | Piloto de Correo Argentino MiCorreo (LOG-01, ADR-310). La logística sigue `skeleton` hasta validar con una cuenta real (LOG-H01); con el flag, `_shipping_feature_check` la deja operar (vía `shipping_pilot_flag_on`) y la Edge `shipping` prueba la conexión contra MiCorreo (migración `20270214120000`). Se prende por negocio desde internal (Negocios → el negocio → Feature flags). |
 
 ## 5. Estrategias de rollout
 

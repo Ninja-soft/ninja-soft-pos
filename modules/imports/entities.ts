@@ -286,6 +286,10 @@ export interface ReturnReasonImportRow {
   stock_destination: string | null;
   sort: number | null;
   is_active: boolean | null;
+  /** PRD-15: depósito por defecto (código o nombre; "Ninguno" lo quita). */
+  warehouse: string | null;
+  /** PRD-15: sucursal del depósito (vacía = la principal). */
+  warehouse_store: string | null;
 }
 
 const DEST_BY_LABEL = new Map<string, string>();
@@ -324,8 +328,11 @@ export const returnReasonImportDefinition: ImportDefinition<ReturnReasonImportRo
     },
     { header: "Orden", key: "sort", type: "number", aliases: ["sort"], help: "Orden en la lista (número entero).", transform: intOrNull("El orden") },
     { header: "Activo", key: "is_active", type: "boolean", aliases: ["is_active", "activa"], options: ["Sí", "No"], help: "Sí o No. Vacío al crear = Sí." },
+    // PRD-15 (ADR-312): depósito por defecto del motivo (pide los depósitos internos).
+    { header: "Depósito", key: "warehouse", type: "text", aliases: ["warehouse", "deposito", "depósito por defecto"], help: "Código o nombre del depósito donde entra lo devuelto (pide los depósitos internos). Vacío = no cambia; \"Ninguno\" lo quita.", width: 20 },
+    { header: "Sucursal del depósito", key: "warehouse_store", type: "text", aliases: ["warehouse_store", "sucursal deposito"], help: "Sucursal del depósito si lo indicás por nombre. Vacía = la principal.", width: 18 },
   ],
-  example: () => [{ label: "Producto fallado", code: "fallado", stock_destination: "Pérdida / merma", sort: 30, is_active: "Sí" }],
+  example: () => [{ label: "Producto fallado", code: "fallado", stock_destination: "Pérdida / merma", sort: 30, is_active: "Sí", warehouse: "Devoluciones", warehouse_store: "" }],
   schema: () => z.object({ label: z.string().max(80, "El nombre es demasiado largo (máx. 80).") }).passthrough(),
   dedupeKey: "label",
   preview: [
@@ -333,6 +340,7 @@ export const returnReasonImportDefinition: ImportDefinition<ReturnReasonImportRo
     { header: "Código", cell: (r) => r.code ?? "" },
     { header: "Destino", cell: (r) => STOCK_DESTINATIONS.find((d) => d.value === r.stock_destination)?.label ?? "" },
     { header: "Activo", cell: (r) => (r.is_active === false ? "No" : "Sí") },
+    { header: "Depósito", cell: (r) => [r.warehouse, r.warehouse_store].filter(Boolean).join(" · ") },
   ],
   invalidate: [["return-reasons"]],
 };

@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Devoluciones · depósito por defecto según el motivo (PRD-15 · ADR-312).** En Configuración → Motivos de devolución, con los depósitos internos, cada motivo puede llevar un **depósito donde entra** lo devuelto (por ejemplo "Producto fallado" → Devoluciones). Al devolver con ese motivo la unidad reingresa a la sucursal y queda en ese depósito, fuera del salón de ventas; en otra sucursal se usa el depósito del mismo tipo si hay uno solo. Sin depósito todo sigue como hoy (el destino de stock decide). Elegir un depósito pide la feature `depositos` en el servidor y queda auditado. La importación de motivos suma las columnas **Depósito** y **Sucursal del depósito** ("Ninguno" lo quita). Migración `20270215100000_prd15_deposito_motivo.sql` (recrea `return_sale_v2` y `_import_return_reasons_run`). Sin Edges.
+
 ---
 
 ## [0.2.20] - 2027-01-01

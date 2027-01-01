@@ -193,6 +193,8 @@ type PanelProps = {
   deletingConversationId: string | null;
   onOpenConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
+  /** PLT-03: aplica una propuesta de diseño de comprobante (click explícito). */
+  onApplyInvoiceStyle?: (action: PendingInvoiceStyleAction) => Promise<unknown>;
 };
 
 export function AssistantPanel(props: PanelProps) {
@@ -499,6 +501,7 @@ function ChatBody({
   onSend,
   panelRef,
   loadingConversation,
+  onApplyInvoiceStyle,
 }: PanelProps & { panelRef: React.RefObject<HTMLElement> }) {
   const [input, setInput] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
@@ -616,7 +619,10 @@ function ChatBody({
                       </span>
                     )}
                     {m.invoiceStyleProposal && (
-                      <InvoiceStyleProposalPreview action={m.invoiceStyleProposal} />
+                      <InvoiceStyleProposalPreview
+                        action={m.invoiceStyleProposal}
+                        onApply={onApplyInvoiceStyle}
+                      />
                     )}
                   </div>
                 </div>

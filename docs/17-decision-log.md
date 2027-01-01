@@ -11787,6 +11787,50 @@ El Asistente IA (addon `asistente_ia`) sólo podía guiar para cambiar el diseñ
 
 Redeploy de `ai_assistant` sin el cambio (el front ignora la ausencia de `pending_action`). Sin migración que revertir.
 
+## ADR-322: Aplicar desde el chat el diseño de comprobante que propuso la IA (PLT-03 · H88 / F5)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** sí (`ai_assistant`) · **Base:** ADR-321 (PLT-02, `pending_action` firmado), ADR-112 / ADR-119 (`tenant_branding.invoice_style`), ADR-204 (auditoría desde Edges)
+
+### Contexto
+
+PLT-02 deja en la respuesta del chat un `pending_action` firmado con HMAC (clave HKDF de la service role key) que vence a los 10 minutos, y registra la propuesta en `ai_messages.tool_summary` con `applied: false`. La firma sólo se puede verificar en el servidor, así que aplicar no puede ser un `update` directo desde el navegador: nada impediría mandar un patch que la IA nunca propuso, reusar la propuesta o aplicarla vencida.
+
+### Decisión
+
+1. **Acción nueva `apply_pending_action` en la Edge `ai_assistant`** (no una Edge nueva: comparte auth, membresía y guard del addon; no toca `supabase/config.toml`). Cuerpo: `{action, pending_action: {kind, proposal_id, patch, expires_at, sig}}`; la vista previa no viaja. Va después del guard del addon y antes del toggle/cuota: no llama al proveedor ni gasta tokens.
+2. **Núcleo en `_shared/aiApplyInvoiceStyle.ts`** (sin `Deno.*`, con dependencias inyectadas para testearlo en Vitest). Orden, todo falla cerrado:
+   1. Forma (kind, `proposal_id` uuid, claves del patch dentro de `invoice_style`) → 400.
+   2. Firma sobre `{kind, proposal_id, tenant_id, user_id, patch, expires_at}` con tenant y usuario **de la sesión** (`pendingActionStatus`, nuevo en `_shared/aiPendingAction.ts`; mira la firma antes que el vencimiento). De otro negocio, de otra persona o con el patch cambiado → 403 `invalid_signature`; vencida → 410 `proposal_expired`.
+   3. `config.edit` con `user_has_capability` → 403.
+   4. La propuesta está en el historial propio: se lee con el **cliente del usuario** (RLS `ai_messages_select_own`) y tiene que coincidir con lo firmado (patch canónico y vencimiento) → 404 / 409.
+   5. **Un solo uso:** compare-and-swap sobre esa fila (`update … where tool_summary->invoice_style_proposal->>applied = 'false'`), que marca `applied: true, applied_at, applied_by`. Dos clicks simultáneos: uno gana, el otro recibe 409 `already_applied`. Se usa service_role sólo acá porque `ai_messages` no tiene grants de escritura para `authenticated` (la escribe sólo la Edge, ADR de historial).
+   6. **Escritura con el cliente del usuario:** `update` (o `insert` si no hay fila, igual que la pantalla de Comprobantes) de `tenant_branding.invoice_style` = `normalizeInvoiceStyle({...guardado, ...patch})`. RLS dueño/encargado y el trigger `tenant_branding_assert_invoice_style` (`tenant_has_feature_for`) siguen siendo la barrera del plan; service_role nunca decide el gating. Si falla (plan → 403 `feature_not_in_plan`; RLS / 0 filas → 403), se devuelve la marca a `applied: false`.
+   7. `audit_logs` con `invoice_style_applied_by_ai` (antes / después / patch / `proposal_id`) antes de responder (`edgeAuditRow` + `writeEdgeAudit`).
+3. **Cliente:** `InvoiceStyleProposalPreview` suma Aplicar / Descartar cuando recibe `onApply`. Descartar sólo oculta los botones (no escribe). Vencida → Aplicar deshabilitado (un timer la marca al vencer); sin patch aplicable, también. `AssistantBubble` llama a la Edge con `applyInvoiceStyleRequest` (`lib/invoices/aiProposal.ts`), muestra el error amigable y, si sale bien, invalida `invoice-settings`, `ticket-branding` y `my-tenant`.
+4. **Sin migración ni feature nueva:** es parte del addon `asistente_ia` (ADDON, ADR-321) y el gating de lo Pro ya está en el trigger.
+
+### Alternativas descartadas
+
+- **`update` directo desde el navegador** (lo que decía la tarjeta): la firma no sirve de nada y cualquiera con `config.edit` podría mandar otro patch; además no hay un solo uso. El resultado para el usuario es el mismo, pero la escritura sigue pasando por su JWT.
+- **RPC SECURITY DEFINER que verifique la firma:** la clave deriva de la service role key, que no vive en la base; habría que guardar otro secreto.
+- **Edge nueva:** duplicaría auth/membresía/addon y sumaría una entrada en `config.toml`.
+- **Marcar aplicado después de escribir:** deja una ventana de doble aplicación; el CAS previo con liberación ante error la cierra.
+
+### Deuda y riesgos
+
+- Si la Edge se corta entre el CAS y la escritura, la propuesta queda `applied: true` sin aplicarse (falla cerrado: se pide otra).
+- Si `persistTurn` falló (es best-effort), la propuesta no está en el historial y no se puede aplicar (404).
+- Al reabrir una conversación del historial la tarjeta no vuelve (el historial sólo guarda texto).
+- La búsqueda por `proposal_id` filtra por jsonb sin índice, acotada al tenant (`ai_messages_tenant_id_fk_idx`) y a 15 días de retención.
+
+### Verificación
+
+`tests/unit/plt03ApplyInvoiceStyle.test.ts` (firma ok / mala / vencida / repetida / carrera del CAS / de otro negocio y de otra persona; sin `config.edit`; no está en el historial; trigger de plan y RLS liberan la marca; auditoría; el adaptador lee con el cliente del usuario, hace el CAS y nunca escribe `tenant_branding` con service_role; el cliente manda sólo lo firmado), `tests/components/InvoiceStyleProposalPreview.test.tsx` (Aplicar llama con el patch; error deja reintentar; Descartar no aplica; vencida deshabilitada), `tests/e2e/ai-invoice-style.spec.ts` (Edge mockeada, capturas antes / después como adjuntos). `deno check` de `ai_assistant`. Sin llamadas reales a un LLM.
+
+### Rollback
+
+Revert del front (sin botones vuelve a ser sólo vista previa) y redeploy de `ai_assistant` sin la acción. Sin migración que revertir.
+
 ## ADR-323: OCA e-Pak por su web service SOAP público: tarifa, centros por CP, orden de retiro, etiqueta PDF, tracking y anulación, detrás del flag de piloto `shipping_oca` (LOG-02 · H122 / F19)
 
 **Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270216170000_log02_oca_epak.sql` · **Edge:** `shipping` · **Base:** ADR-103 (envíos y logística), ADR-310 (LOG-01, flag de piloto por logística), ADR-320 (LOG-03, esqueleto con flag aparece para cotizar)

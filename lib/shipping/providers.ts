@@ -149,16 +149,50 @@ export const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
   oca: {
     steps: [
       "Pedí a OCA (0800-999-7700 o tu ejecutivo) una cuenta e-Pak con tu CUIT.",
-      "Te tienen que habilitar una operativa por servicio (puerta a puerta, puerta a sucursal, etc.) y darte usuario y contraseña de e-Pak.",
+      "Te tienen que habilitar una operativa por servicio (puerta a puerta, puerta a sucursal, etc.) y darte usuario y contraseña de e-Pak y el número de cuenta.",
+      "Al crear un envío, OCA agenda el retiro en tu dirección de despacho el próximo día hábil (o lo llevás a la sucursal OCA de origen que cargues).",
+      "La etiqueta sale en PDF (A4 o 10x15). Se puede anular mientras OCA no empezó a procesar la orden.",
+      "OCA tiene ambiente de prueba (QA): probá primero ahí con los datos de prueba que publica OCA y después pasá a producción.",
     ],
     fields: [
-      { key: "username", label: "Usuario e-Pak", secret: true },
-      { key: "password", label: "Contraseña e-Pak", secret: true },
-      { key: "cuit", label: "CUIT", placeholder: "30-12345678-9" },
-      { key: "operativa_door", label: "Operativa a domicilio" },
-      { key: "operativa_branch", label: "Operativa a sucursal" },
+      { key: "username", label: "Usuario e-Pak", secret: true, required: true },
+      { key: "password", label: "Contraseña e-Pak", secret: true, required: true },
+      { key: "cuit", label: "CUIT", placeholder: "30-12345678-9", required: true },
+      { key: "account_number", label: "Número de cuenta OCA", placeholder: "111757/001", required: true },
+      { key: "operativa_door", label: "Operativa a domicilio", placeholder: "64665" },
+      { key: "operativa_branch", label: "Operativa a sucursal", placeholder: "62342" },
+      { key: "cost_center", label: "Centro de costo (opcional)", placeholder: "0" },
+      {
+        key: "pickup_slot",
+        label: "Franja horaria del retiro",
+        type: "select",
+        options: [
+          { value: "1", label: "8 a 17 h" },
+          { value: "2", label: "8 a 12 h" },
+          { value: "3", label: "14 a 17 h" },
+        ],
+      },
+      {
+        key: "origin_branch_id",
+        label: "Sucursal OCA de origen (opcional)",
+        hint: "Sólo si llevás los paquetes a una sucursal en vez de pedir el retiro: el número de centro de imposición.",
+        placeholder: "2",
+      },
+      {
+        key: "label_size",
+        label: "Tamaño de etiqueta",
+        type: "select",
+        options: [
+          { value: "a4", label: "Hoja A4" },
+          { value: "10x15", label: "Etiquetadora 10x15 cm" },
+        ],
+      },
+      ...SENDER_FIELDS,
+      ...ORIGIN_FIELDS,
     ],
+    // LOG-02: se mantiene hasta validar con una cuenta real (LOG-H01).
     warning: "Próximamente: podés dejar cargadas las credenciales; todavía no se crean envíos con OCA.",
+    sandboxLabel: "Prueba (QA de OCA)",
   },
   enviopack: {
     steps: [

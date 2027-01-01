@@ -335,6 +335,14 @@ export interface BridgePrintDriverOptions {
   wsFactory?: WsFactory;
   statusTimeoutMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * HW-04: el puente atiende una conexión por vez y la suelta cuando se cierra
+   * el WebSocket anterior; en un lote (50 etiquetas a la Zebra) el trabajo
+   * siguiente llega antes y recibe "busy". Se reintenta acá unas veces con una
+   * espera corta en lugar de gastar un intento de la cola (2 s de espera).
+   */
+  busyRetries?: number;
+  busyDelayMs?: number;
 }
 
 export class BridgePrintDriver implements PrintDriver {
@@ -355,14 +363,24 @@ export class BridgePrintDriver implements PrintDriver {
       token: auth.token,
       target,
     };
-    const transport = this.opts.transport
-      ? this.opts.transport(cfg)
-      : new BridgeTransport(cfg, this.opts.wsFactory);
-    await printOverTransport(transport, bytes, {
-      statusQuery: wantsStatusQuery(job.doc),
-      statusTimeoutMs: this.opts.statusTimeoutMs,
-      drainMs: drainMs(target, bytes.length),
-      sleep: this.opts.sleep,
-    });
+    const retries = Math.max(0, this.opts.busyRetries ?? 10);
+    const sleep = this.opts.sleep ?? defaultSleep;
+    for (let attempt = 0; ; attempt++) {
+      const transport = this.opts.transport
+        ? this.opts.transport(cfg)
+        : new BridgeTransport(cfg, this.opts.wsFactory);
+      try {
+        await printOverTransport(transport, bytes, {
+          statusQuery: wantsStatusQuery(job.doc),
+          statusTimeoutMs: this.opts.statusTimeoutMs,
+          drainMs: drainMs(target, bytes.length),
+          sleep: this.opts.sleep,
+        });
+        return;
+      } catch (e) {
+        if (!(e instanceof PrintDriverError) || e.code !== "busy" || attempt >= retries) throw e;
+        await sleep(this.opts.busyDelayMs ?? 150);
+      }
+    }
   }
 }

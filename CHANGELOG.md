@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Importaciones · deshacer importaciones de stock, depósitos, listas, sucursales, garantías y motivos, y "Historial de importaciones" (PRD-18 · ADR-308).** Las importaciones de stock por sucursal y por depósito, listas de precios, sucursales, planes de garantía y motivos de devolución ahora también dejan un lote reversible 30 días. En **Importar y exportar → Historial de importaciones** el dueño o el encargado ven cada lote, su detalle fila por fila, **Simular deshacer** (no cambia nada: muestra qué vuelve atrás y qué se omite y por qué) y recién después **Deshacer**. En stock el deshacer **no reescribe el saldo**: registra un movimiento compensatorio (motivo "Importación deshecha") por lo que cargó la importación, así lo vendido después se respeta. Los precios vuelven al anterior, el precio de lista creado se borra y el programado se cancela; sucursales, garantías y motivos creados pasan a baja lógica (una sucursal que ya tiene ventas, turnos o stock no se archiva). Lo cambiado después de importar se omite. Migración `20270214100000_prd18_reversion_importaciones.sql` (antes de aplicar en prod, verificar el md5 de las funciones recreadas).
+
 ---
 
 ## [0.2.19] - 2027-01-01

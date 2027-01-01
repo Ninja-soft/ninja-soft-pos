@@ -16,6 +16,7 @@ export const STOCK_REASON_LABEL: Record<string, string> = {
   transfer_return: "Traslado (vuelve)",
   purchase_return: "Devolución a proveedor",
   purchase_void: "Anulación de compra",
+  import_revert: "Importación deshecha",
 };
 
 export function stockReasonLabel(r: string | null | undefined): string {

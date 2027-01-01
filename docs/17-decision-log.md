@@ -11210,3 +11210,35 @@ H107 pedía la Factura de Crédito Electrónica MiPyMEs (Ley 27.440, RG 4367 y m
 ### Rollback
 
 Apagar `arca_fce` en los negocios (o dejarlo apagado) alcanza para volver a la factura común. Rollback completo: redeploy de `arca_wsfe`, `platform_invoicing`, `platform_billing` y `arca_padron` sin el cambio; migración nueva que borre los triggers `fiscal_documents_fce` y `customers_fce_guard`, las funciones `arca_fce_settings_save`, `arca_fce_get`, `customer_set_fce_obligado`, `arca_fce_flag_on`, `arca_fce_cbte_tipo`, `_arca_fce_applies`, `_cbu_valid`, `trg_fiscal_documents_fce`, `trg_customers_fce_guard` (y sus entradas de `grants.expected.json` y del manifiesto), los checks y columnas `fce*` (sólo si no hay comprobantes FCE emitidos), la fila `fce_min_amount` de `tax_parameters` y la del flag (cascadea los overrides).
+
+---
+
+## ADR-308: Reversión de importaciones de stock, depósitos, listas, sucursales, garantías y motivos, y UI "Historial de importaciones" (PRD-18 · H34 / TX-4)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270214100000_prd18_reversion_importaciones` · **Edge:** no · **Base:** ADR-306 (PRD-17: lotes e `import_revert`), ADR-078 (motor de importación), ADR-085 (depósitos), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+PRD-17 dejó lotes reversibles sólo para productos y clientes. Las demás `import_*` (`import_stock`, `import_warehouse_stock`, `import_price_lists`, `import_stores`, `import_warranty_plans`, `import_return_reasons`) seguían sin lote y no había pantalla para deshacer.
+
+### Decisión
+
+1. **Las 6 importaciones pasan por `_import_with_batch`** (recreada desde 20270213120000 con la lista de entidades ampliada). Sus `_import_*_run` son copias de la última definición (20261104100100; `_import_warehouse_stock_run` de 20261107200300) con bloques `-- PRD-18` que registran cada fila con `_import_track_row` (imagen previa + `meta` + hash de la imagen aplicada, releída después de los triggers + `label` legible). `_import_track` (PRD-17) ahora también guarda `label`.
+2. **Stock: movimiento compensatorio, nunca reescribir el saldo** (decisión por defecto de la tarjeta). La fila (`action = adjust`) guarda la cantidad anterior y la diferencia aplicada (`meta.delta`, medida contra `product_stock` después de escribir). Deshacer inserta un `stock_movements` por `-delta` con motivo nuevo **`import_revert`** (`reference_id` = lote, nota "Deshacer importación") por `_import_stock_compensate`, que sigue el mismo camino que `adjust_store_stock` (total del producto o variante + movimiento; `product_stock` se mueve por trigger y la conciliación al commit sigue valiendo). Lo vendido o ajustado después se respeta; si el saldo no es el que dejó el lote se avisa `later_movements`. Mínimo, máximo y ubicación vuelven con `set_store_stock_settings` sólo si nadie los cambió después (si no: `settings_kept`). Depósitos: `warehouse_apply` por `-delta`, validando el disponible del salón (`insufficient_warehouse_stock` → error de la fila) y auditado (`warehouse_import_reverted`). `stock_movements_reason_check` se recrea (copia de 20261022100000 + `import_revert`, `not valid` como antes).
+3. **Listas de precios, igual que `price_bulk_revert`:** el precio (base, de variante o de lista) vuelve al anterior si sigue siendo el que dejó el lote; el precio de lista que creó el lote se borra de `price_list_items` (único DELETE físico: es configuración sin `deleted_at`, como en `price_bulk_revert`); el precio programado (`action = schedule`) se cancela si todavía no se aplicó y se omite (`schedule_applied`) si ya se aplicó.
+4. **Sucursales, garantías y motivos:** lo creado pasa a baja lógica (`deleted_at`; la sucursal con `archived_reason = 'Deshacer importación'`) y lo actualizado vuelve campo por campo. Una sucursal creada que ya tiene ventas, turnos o stock distinto de cero **no se archiva**: estado nuevo `skipped_in_use` (queda pendiente, como las omitidas). Plan de garantía creado que ya se vendió: se da de baja igual con aviso `had_sales`. `_import_warranty_plans_run` ahora busca sólo planes vivos (`deleted_at is null`) para que reimportar después de deshacer cree uno nuevo en vez de editar el borrado.
+5. **"Cambiado después" = hash distinto** (misma regla que ADR-306), con la imagen de `_import_row_image(entidad, negocio, id, meta)`.
+6. **`import_revert` recreado** (desde 20270213120000): feature por entidad con `_import_entity_feature` (stock → `stock`, depósitos → `depositos`, garantías → `garantias`, motivos → `devoluciones`; listas y sucursales sin feature propia, igual que al importar), conteo `skipped_in_use`, aviso = fila revertida con mensaje, y cada fila devuelve `row_id` y `label`. Resto igual: guardas antes de leer, dry-run NJDRY por defecto, 30 días, idempotente, `FOR UPDATE`, auditoría `import_reverted`.
+7. **UI `/importaciones` → "Historial de importaciones"** (`components/import/ImportHistory.tsx`, `modules/imports/history.ts`): los últimos 50 lotes del negocio (lectura por RLS, filtrada por `getCurrentTenantId()`), "Ver detalle" (filas con acción y estado), "Simular deshacer" (abre y corre el dry-run: qué vuelve, qué se omite y por qué) y recién ahí "Deshacer N filas". Sólo dueño o encargado (la página ya lo exige; la RLS restrictiva y `_import_guard` lo hacen cumplir). El asistente de importación avisa que el lote se puede deshacer desde el historial.
+8. **Sin feature nueva** (como ADR-306): deshacer es parte de importar.
+
+### Consecuencias
+
+- `import_warehouses`, `import_stock_adjustments` e `import_suppliers` siguen sin lote (la tarjeta no los pide; los ajustes ya tienen su propio circuito de aprobación).
+- El kardex, el reporte de gestión y el historial de stock muestran el motivo `import_revert` como "Importación deshecha".
+- **Antes de aplicar en prod:** verificar que el md5 de las funciones recreadas en prod coincide con su migración de origen (`_import_track`, `_import_with_batch`, `_import_revert_run`, `import_revert` de 20270213120000; `_import_stock_run`, `_import_price_lists_run`, `_import_stores_run`, `_import_warranty_plans_run`, `_import_return_reasons_run` y sus `import_*` de 20261104100100; `_import_warehouse_stock_run` e `import_warehouse_stock` de 20261107200300).
+- e2e `tests/e2e/importaciones.spec.ts` corre sólo con `E2E_IMPORTS=1` y stack local (escribe datos y necesita el addon `importacion_excel` en el tenant QA).
+
+### Rollback
+
+Migración nueva que vuelva las 6 `import_*` a llamar a `_import_exec` directo, restaure sus `_import_*_run` de 20261104100100 / 20261107200300 y `_import_track`, `_import_with_batch`, `_import_revert_run`, `import_revert` de 20270213120000, y borre las funciones nuevas (y sus entradas de `grants.expected.json`). Columnas `meta` / `label`, los checks ampliados y el motivo `import_revert` pueden quedar (sólo agregan valores).

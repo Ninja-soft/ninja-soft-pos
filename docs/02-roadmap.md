@@ -567,12 +567,12 @@ Objetivo: que el POS opere como sistema de mostrador profesional: impresoras con
   - [~] Cola de impresión con reintentos: pendiente, impreso, fallido, reimprimir, cancelar. — *F4 (documentado como límite del web print).* *ADR-101: motor `lib/print/queue.ts` (pendiente, imprimiendo, impreso, falló, cancelado; reintento con espera creciente, reintentar, reimprimir, cancelar, recuperación al reabrir), persistida por equipo (`lib/print/usePrintQueue.ts`) y operable en Diagnóstico de hardware, Mostrador simulado, con fallas simuladas. Tests `tests/unit/escposPrintQueue.test.ts`. Falta conectarla a la impresión de ventas por un driver real.*
   - [~] *Criterio:* un tenant configura ticket 80mm para caja principal, etiqueta 58mm para productos y cierre Z A4; cada documento sale por su destino correcto. — *Cumplido a nivel **tenant** (formato + copias + auto/manual por tipo, aplicado en venta/Z/devolución). "Por caja" queda para F4.* *Por caja: impresora y perfil por documento heredables (ADR-049); la salida sigue siendo web print, falta que salga sola a la impresora.*
 
-- [~] **H23 — Scanners y captura de códigos PRO.** — *Base (PR #80) + perfil/beep/anti-dup/diagnóstico (2026-06-07) + etiquetas de balanza (ADR-063, `feat/balanza-cajon`). Quedan: QR de pago/fidelización.*
+- [~] **H23 — Scanners y captura de códigos PRO.** — *Base (PR #80) + perfil/beep/anti-dup/diagnóstico (2026-06-07) + etiquetas de balanza (ADR-063, `feat/balanza-cajon`). QR de pago (HW-06, ADR-315). Queda: QR de fidelización.*
   - [x] Soporte para lector USB HID tipo teclado y Bluetooth (`useScanner`: captura global de teclado por velocidad de tipeo + Enter, sin foco previo), cámara (`BarcodeDetector`) y entrada manual (búsqueda).
   - [~] Perfiles de scanner por caja: prefijo/sufijo, Enter automático, delay entre caracteres, normalización de EAN/UPC/Code128/QR. — *Perfil por tenant hecho (prefijo/sufijo/anti-dup en Configuración → Escáner); por caja → F4. Formato inferido EAN/UPC/QR en diagnóstico.*
   - [x] Modo continuo en POS: lectura sin tocar mouse (escaneo en cualquier parte agrega al carrito), **beep de confirmación** y **anti-duplicado** configurable. — *useScanner v2 (2026-06-07).*
   - [x] Producto por SKU/barcode (`productsApi.findByCode`).
-  - [ ] QR de pago.
+  - [x] QR de pago. · *HW-06 · ADR-315: QR interno `NSP1:pc|ps:<uuid>` (`lib/barcode/posCodes.ts`) impreso en el comprobante del cobro en espera o de la venta pausada; el escáner del POS lo intercepta y abre ese cobro o retoma esa venta, buscándolo con la RLS y el `tenant_id` del negocio activo.*
   - [ ] QR de cliente/fidelización.
   - [x] Etiquetas internas de balanza/precio-peso. · *ADR-063: `lib/barcode/scaleLabel.ts` decodifica EAN-13 con prefijo 20-29, código de 4 a 6 dígitos, precio o peso embebido, decimales, DV del EAN y DV del valor (GS1); formato por negocio o sucursal (`pos_settings.scale_label`, heredable). El escáner del POS lo intercepta antes de la búsqueda común y agrega la línea pesada (PLU o SKU). Tests `tests/unit/scaleLabel.test.ts`.*
   - [x] Diagnóstico de scanner: pantalla de prueba que muestra caracteres recibidos, tiempos y formato detectado. — *Configuración → Escáner: últimas 10 capturas con código/crudo/largo/duración/gap/formato/duplicado (2026-06-07).*
@@ -1911,7 +1911,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
 | **F9** | 20/20 | 0 | 0 | 100% | 100% |
-| **F10** | 32/48 | 13 | 3 | 67% | 80% |
+| **F10** | 33/48 | 13 | 2 | 69% | 82% |
 | **F11** | 85/93 | 7 | 1 | 91% | 95% |
 | **F12** | 49/58 | 5 | 4 | 84% | 89% |
 | **F13** | 41/74 | 25 | 8 | 55% | 72% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 763/1351 | 306 | 282 | 56% | 68% |
+| **Total** | 764/1351 | 306 | 281 | 57% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

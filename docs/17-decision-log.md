@@ -10553,3 +10553,506 @@ PRD-04 (ADR-286) dejó el motor, las columnas de `promotions` y el gating server
 ### Rollback
 
 Revertir el PR: no hay migración. Las promos con segmento guardadas siguen funcionando con el motor de ADR-286.
+
+---
+
+## ADR-293: Alarma de proveedor de cobro caído por negocio, con incidente global sólo con 2+ negocios (PAY-17)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270211160000_pay17_alarma_proveedor` · **Edge:** no · **Base:** ADR-070 (webhook_events), ADR-195 (SEC-64, card_payment_attempts), ADR-229 (OPS-35, ops_incidents), ADR-278 / ADR-279 (403 de CI)
+
+### Contexto
+
+Un proveedor que fallaba de forma sostenida sólo se veía como tarjeta roja en Salud de webhooks o como incidente global `webhook/<proveedor>` de OPS-35, que cuenta errores de todos los negocios juntos (3 en una pasada) y no le avisa a nadie del negocio. No había regla de "N errores seguidos del mismo proveedor" ni de "cobros que no se pudieron crear". El motor de alertas programadas (H162, ADR-176) es otra cosa: reglas que arma el dueño, feature `alertas_programadas` (Pro+), frecuencia mínima de una hora.
+
+`provider_down` es una clasificación del front (`lib/payments/chargeOutcome.ts`): cuando el create falla no queda intent. La señal que sí se persiste es el intento de tarjeta de los checkouts propios con `outcome = 'gateway'` (`card_payment_attempts`: procesador caído o credenciales del comercio).
+
+### Decisión
+
+1. **Regla por negocio y proveedor**, ventana de 30 min: **5+** `webhook_events` `error` o **3+** intentos `gateway`. Abre **una** fila en `payment_provider_alerts` (índice único de alarma abierta por `tenant_id, provider`: dedupe) y **un** aviso en la campana del dueño (`notifications`, tipo `cobros`, `warning`, acción "Ver medios de pago"). Las pasadas siguientes sólo actualizan la alarma abierta (pico de errores, `last_seen`, último error con `ops_redact`).
+2. **No cuentan:** webhooks respondidos **401 / 403** (firma o secreto inválido: es quien llama —un tercero, una base de CI como en ADR-278— y no el proveedor), webhooks sin negocio, `mercadopago_billing` (suscripciones de NinjaSoft) y eventos anteriores a la última alarma resuelta del mismo negocio y proveedor (no reabre con la cola de la ventana). `mercadopago_orders` se cuenta como `mercadopago`.
+3. **Incidente global** `ops_incidents` `webhook / provider_down:<proveedor>` sólo con **2+ negocios** con alarma abierta del mismo proveedor (high; critical con 5+). Las credenciales malas de un solo negocio le avisan a ese dueño y nunca abren el global. El incidente de OPS-35 sigue igual.
+4. **Se resuelve sola:** `recovered` (un webhook `ok` o un intento `approved` después del último error y 10 min sin errores) o `quiet` (30 min sin errores). El aviso de la campana vence en ese momento (`expires_at = now()`) y el global se cierra cuando quedan menos de 2 negocios.
+5. **Sólo avisa; no apaga el medio** (decisión por defecto de la tarjeta).
+6. **Recolector** `payment_provider_alerts_collect()` (SECURITY DEFINER, `search_path = ''`, 5 s / 2 s, advisory lock) en el job `payment-provider-alerts` cada 5 min (`3-58/5`, desfasado de `ops-collector`). SQL puro, sin http: no usa `platform_secrets.internal_cron` ni URL. Lecturas por índice (`webhook_events_created_idx`, `card_payment_attempts_created_idx`, `(tenant_id, created_at)` para los éxitos).
+7. **Umbrales** en `payment_provider_alert_rules()` (JSON), espejo en `lib/payments/providerAlerts.ts` con test de paridad.
+8. **RLS:** dueño / encargado del negocio (`current_tenant_id()` + `is_tenant_manager()`) o staff con `internal_scope()`; nunca `is_internal()`. SELECT a `authenticated`, nada a anon, sin escritura por el Data API; el recolector y las funciones auxiliares sólo `service_role`.
+9. **Panel interno:** Salud de webhooks suma "Alarmas de proveedor caído" (abiertas, agrupadas por proveedor, marcando las que ya son incidente global).
+10. **No es una feature de plan:** es una guarda operativa de los medios ya conectados, como `webhook_health` u `ops_incidents`; no se agrega key en `features`.
+
+### Alternativas descartadas
+
+- **Sumar un tipo al catálogo de H162:** obliga a recrear `alert_catalog()` y `alert_evaluate()` (la tarjeta pide no recrear), lo deja detrás de un plan Pro+ y depende de que el dueño arme la regla; un proveedor caído tiene que avisar siempre.
+- **Sólo incidente global:** el dueño no se entera y no distingue un negocio con credenciales vencidas de una caída del proveedor.
+- **Global con un solo negocio:** las credenciales de un comercio abrirían incidentes de plataforma (ruido, como los 403 de ADR-278).
+- **Apagar el medio automáticamente:** riesgo de cortar cobros por un falso positivo; queda para PAY-18 (respaldo sugerido).
+
+### Riesgos y deuda
+
+- Los intentos `gateway` existen sólo en los checkouts propios (Getnet, Payway). Para el resto de los medios la señal es el webhook; los create fallidos del POS no se persisten (si hace falta, una tabla de intentos de create en otra tarjeta).
+- `gateway` también incluye credenciales malas del comercio: para el dueño es el mismo aviso ("revisá la conexión").
+- Un proveedor que alterna éxitos y errores puede cerrar y reabrir la alarma (como mínimo 10 min entre ciclos).
+
+### Verificación
+
+`tests/unit/providerAlerts.test.ts` (paridad de umbrales TS ↔ SQL, señales, 401/403, apertura, resolución, global con 2+ negocios, agrupado del panel; la migración sin http ni `is_internal()`) y `tests/integration/pay17-alarma-proveedor.test.ts` (psql: 5 errores → 1 alarma y 1 aviso, más errores no duplican, 401/403 y sin negocio no cuentan, global sólo con 2 negocios, recuperación que vence el aviso y cierra el global sin reabrir con la cola vieja, apertura por `gateway`, resolución por silencio, permisos, job y `rls_internal_scope_leaks`; supabase-js: el dueño ve sólo su negocio, el cajero / otro negocio / anon no, nadie escribe ni corre el recolector). `supabase/security/grants.expected.json` suma la tabla y las tres funciones.
+
+---
+
+## ADR-294: Fidelización con puntos: libro append-only y acumulación por venta en triggers diferidos (PRD-06 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212100000_prd06_puntos.sql` · **Edge:** no · **Base:** ADR-187 (clave de idempotencia de create_sale), ADR-077 (venta offline), ADR-052 (internal_scope)
+
+### Contexto
+
+No había tablas de puntos ni de niveles. El saldo a favor (`store_credit_movements`) ya existe y es un medio de pago validado en `create_sale` (`store_credit`). La card PRD-06 pide el schema y la acumulación; el canje, los niveles y la UI son PRD-07.
+
+### Decisión
+
+1. **Canje = saldo a favor.** Los puntos se canjean convirtiéndolos en saldo a favor (PRD-07: `loyalty_redeem` escribe `redeem` en el libro y un `store_credit_movements`). Sin medio de pago nuevo y **sin tocar `create_sale`**.
+2. **`loyalty_programs`**: uno vigente por negocio (único parcial `deleted_at is null`, baja lógica). Cada `amount_per_point` pesos da `points_per_step` puntos, `rounding` floor | round | ceil (default floor), `expiry_days` (null = no vencen), `point_value` (default 1 punto = $1, lo usa PRD-07) y `tiers` jsonb `[{name, min_points}]` (hasta 10, validado por CHECK). Escritura sólo por `loyalty_program_save` (`config.edit`, feature, auditado con antes/después).
+3. **`customer_points_ledger`**: append-only (trigger que rechaza UPDATE con `ledger_append_only`; sin grants de escritura; el DELETE sólo llega por cascada al purgar un negocio). `kind` earn | redeem | expire | reverse | adjust con signo por CHECK; `sale_id`, `return_id`, `amount` (base en pesos), `reason`, `expires_at`. Saldo = Σ points.
+4. **Acumulación en un constraint trigger DIFERIDO** (`AFTER INSERT` en `sales`, `deferrable initially deferred`, sólo `completed` con cliente): corre al commit, con los pagos ya grabados. Base = `total` − lo cobrado con `store_credit` (el saldo que viene de un canje no vuelve a sumar puntos). `AFTER UPDATE OF status` cubre `suspended → completed`. Gating real: `tenant_has_feature_for(tenant, 'fidelizacion')` en `_loyalty_accrue`. Un fallo de puntos **nunca rompe la venta** (se avisa con `raise warning` y se ajusta a mano).
+5. **Idempotencia**: índice único parcial de un `earn` por venta + `on conflict do nothing`. El reintento con la misma `p_client_request_id` (SEC-43) no inserta otra venta (el insert usa `on conflict do nothing`, que no dispara el AFTER INSERT) y `sync_offline_sale` es idempotente por `client_sale_id`; si algún camino lo repitiera, el índice lo frena. La venta offline acredita al sincronizar, sobre la venta real.
+6. **Reversa** (no depende del plan): al anular (`status → voided`) se revierte lo que quede de la venta (una sola reversa de anulación por venta, índice único). Cada devolución (`sale_returns`, trigger diferido: ya con sus renglones) revierte `round(earn × Σ devuelto / total) − lo ya revertido por devoluciones`, sin pasar de lo que queda (una reversa por devolución, índice único). El acumulado evita que el redondeo se sume: tres devoluciones de un tercio revierten el 100 %. La card hablaba de un trigger en `sale_return_items`; se usa `sale_returns` diferido porque ve todos los renglones de la devolución de una vez y da una sola fila idempotente por devolución.
+7. **Saldo y nivel**: `customer_points_balance(cliente)` (miembro con `customers.view`; el cliente tiene que ser del negocio) devuelve saldo, totales por tipo, nivel y siguiente nivel (por puntos ganados netos de reversas; informativos en este PR), si la feature está activa y el programa.
+8. **Ajuste manual**: `loyalty_points_adjust(cliente, puntos, motivo)` — `config.edit` (sólo el dueño; el encargado no), feature, motivo de 3 a 300 caracteres, auditado en `audit_logs` (`loyalty_points_adjusted`).
+9. **Vencimiento FIFO** diario: `loyalty_expire_points(límite)` (sólo service_role / pg_cron `loyalty-expire-daily`, 06:15 UTC). Los débitos (canje, vencimiento, reversa, ajuste negativo) consumen primero lo más viejo: vence `max(0, créditos con expires_at vencido − Σ débitos)`. Idempotente.
+10. **RLS**: `loyalty_programs` por negocio (`tenant_id = current_tenant_id() or internal_scope()`); el libro además exige `customers.view` (el Repartidor no lo ve). Nunca `is_internal()`. Sólo SELECT para `authenticated`; anon nada. Funciones en `grants.expected.json` (triggers y helpers internos sin grants).
+11. **Feature `fidelizacion`** OPTIONAL (`is_basic=false`, grupo clientes), **desde Pro** como dice la card: `true` en pro, business y enterprise, `false` en start; un plan global con otra clave copia `promociones`. **A confirmar por Lucas** (los planes). Copy en `lib/saas/featureInfo.ts`; la comparación de planes la deriva de la matriz. Espejo puro de las reglas en `lib/loyalty/points.ts`.
+
+### Riesgos
+
+- Una reversa posterior a un canje puede dejar el saldo negativo (el cliente canjeó puntos de una venta que después devolvió). PRD-07 debe exigir saldo ≥ puntos al canjear.
+- El vencimiento usa el `expires_at` grabado al ganar: si el dueño saca el vencimiento después, lo ya ganado igual vence.
+- El FIFO atribuye las reversas a lo más viejo, no a la venta revertida: favorece al cliente (vence menos).
+- Las ventas de canales (Mercado Libre, catálogo) con cliente también suman si el programa está activo.
+
+### Rollback
+
+Borrar los triggers `sales_loyalty_accrue`, `sales_loyalty_status` y `sale_returns_loyalty_reverse` (la venta vuelve a ser exactamente la de antes), desprogramar `loyalty-expire-daily`. Las tablas pueden quedar.
+
+---
+
+## ADR-295: Conciliación automática de las liquidaciones de Ualá Bis (PAY-19)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** no · **Edge:** `settlements` (redeploy)
+- **Relacionadas:** ADR-061 (conciliación de procesadores), ADR-143 (Ualá Bis), ADR-285 (PAY-11, `normalizeUalaOrder`), ADR-290 (PAY-15, `payment_transactions_v`), ADR-057 (credencial por sucursal), ADR-162 (T21, candidatos de Ualá Bis)
+
+### Contexto
+
+La Edge `settlements` sincronizaba por API sólo Mercado Pago; Ualá Bis entraba por archivo. ADR-285 dejó el pendiente ("el sync de Ualá Bis", mal rotulado PAY-14). La API Cobros Online v2 lista órdenes con `GET {checkout}/orders?limit&fromDate&toDate&status&last_search_key` (documentado en `docs/44-uala-bis.md` §2) con las mismas comisiones e impuestos que `GET /orders/{uuid}`.
+
+### Decisión
+
+1. **Mismo circuito que MP, sin tablas nuevas:** `{ action: "sync", provider: "ualabis", from, to }` y el cron diario (`{ mode: "cron" }`, el job `settlements-sync` existente, que ya lee la URL y el secreto de `platform_secrets`) guardan `settlement_imports` (`source = 'api'`), `settlement_lines` (upsert por `tenant_id, provider_key, line_key`) y `settlement_sync_state` por alcance de credencial, y cruzan con `runMatch` / `_settlement_apply_matches` (mismos `match_status`). El cruce por `external_reference` = id del intent ya existía (ADR-162).
+2. **Credencial:** `payment_secrets` provider `ualabis` por alcance (negocio o sucursal, `loadCredsScoped` de `_shared/ualabis_server.ts`); ambiente por el switch Sandbox del medio (`loadEnv`). Nunca viaja al navegador ni a los logs.
+3. **Paginado** (`listOrders` en `_shared/ualabis.ts`): `limit = 49` (la doc dice "must be less than 50"), sin filtro de estado, `fromDate` / `toDate` = fecha de creación de Argentina. Sigue mientras `has_more_items` y venga una `last_search_key` nueva; corta si la clave se repite, al tope de 3000 órdenes (`truncated`) o ante el primer error.
+4. **Qué es una línea** (`ualaSettlementLine` en `_shared/processorData.ts`, sobre `normalizeUalaOrder` de ADR-285): sólo **APPROVED** (pagada y desembolsada: bruto, comisión = `commissions[].amount`, impuestos = `taxes[].held_tax`, neto = bruto − ambos, `released = true`, fecha de acreditación = el cambio a APPROVED del `changelog`) y **REFUNDED** (devuelta: `refunded = bruto`, neto 0, sin comisiones porque Ualá no las informa fuera de APPROVED). PENDING, PROCESSED (desembolso pendiente y sin comisiones) y REJECTED no se importan; una PROCESSED entra cuando pasa a APPROVED. `line_key` = uuid de la orden (las líneas por archivo usan `f:<md5>`, no chocan). Sin titular, pagador ni PAN (sólo marca y últimos 4).
+5. **401 / 403:** se marca `settlement_sync_state.last_error = 'ualabis_unauthorized'` (`last_status = 'error'`), no se guarda nada y se sale; el cliente sólo renueva el token una vez y el cron vuelve a probar al día siguiente. El panel lo muestra como "Ualá Bis rechazó la credencial".
+6. **Gating:** conciliación por `conciliacion_procesadores` (como hoy) **y** la feature `ualabis` del medio (`tenant_has_feature_for`) en la acción y en el cron. Sin feature nueva. La automática se apaga por negocio con `settlement_set_auto_sync('ualabis', false)` (RPC existente).
+7. **UI:** `SETTLEMENT_PROVIDERS` marca Ualá Bis como `api: true` (botón "Actualizar ahora" y switch de la automática); los textos que decían "Mercado Pago" usan el nombre del procesador.
+
+### Inferido / deuda
+
+- Unidad del `amount` en la respuesta: se lee en pesos, como `normalizeUalaOrder` (docs/44 §4). Si fueran centavos, el cruce lo marcaría como diferencia de monto.
+- Si falta `has_more_items`, hay otra página cuando vino `last_search_key` y la página vino llena.
+- Contracargos y disputas de Ualá Bis: la API no los publica; no se importan.
+
+### Alternativas descartadas
+
+- **Migración propia** (cron aparte o columna de estado de conexión): el job y `settlement_sync_state` ya cubren el caso.
+- **Importar PROCESSED con neto = bruto:** sumaría un neto inventado (ADR-285: nunca estimar).
+
+### Deploy
+
+Redeploy de la Edge `settlements` (`verify_jwt = true`, sin cambio). `_shared/ualabis.ts` y `_shared/processorData.ts` sólo suman funciones: `ualabis`, `ualabis_webhook`, `pending_charges_sync`, `payment_provider_data` y `set_payment_secret` no cambian de comportamiento (redeploy opcional). Sin migración. El front sale con el deploy de la tanda.
+
+### Verificación
+
+`tests/unit/ualabisSettlements.test.ts` con fixtures sintéticos (`tests/fixtures/ualabisSettlements.ts`): paginado de 2 páginas, orden REFUNDED, PENDING / PROCESSED / REJECTED fuera, sync repetido sin duplicar, 401 sin loop, clave repetida, tope y anti-PAN. `deno check` de las Edges que importan los `_shared` tocados, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR y redeployar `settlements`. Las líneas de Ualá Bis ya importadas quedan como si vinieran de un archivo.
+
+---
+
+## ADR-296: Gift cards como producto que emite un vale al venderse (PRD-08 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212120000_prd08_gift_cards.sql` · **Edge:** no · **Base:** H29 / returns overhaul (vales `store_credit_vouchers`), ADR-151 (precio libre), SEC-43 (idempotencia de `create_sale`), OPS-27b (guard de rol)
+
+### Contexto
+
+No había gift cards. Ya existían los vales con código (`store_credit_vouchers`, canje en el POS con `redeem_store_credit_voucher` que acredita saldo a favor en el ledger `store_credit_movements`) y el saldo a favor como medio de pago validado en `create_sale` (`store_credit`). La tarjeta pide no recrear `create_sale` (PRD-06, fidelización, se construye en paralelo y también engancha triggers en `sales` y `sale_return_items`, con otros nombres).
+
+Al revisar el canje apareció un bug: `redeem_store_credit_voucher` es SECURITY INVOKER y `store_credit_vouchers` no tiene policy de UPDATE, así que el `update ... set status = 'redeemed'` no tocaba ninguna fila y el mismo vale se podía canjear otra vez, acreditando saldo de nuevo (en producción hoy no hay vales: 0 filas).
+
+### Decisión
+
+1. **Una gift card es un producto** `products.is_gift_card` (precio fijo o libre de ADR-151). El trigger `products_gift_card` exige la feature al marcarlo, rechaza kit o variantes (`gift_card_invalid_product`) y fuerza `track_stock = false`.
+2. **Emisión al vender** con un trigger AFTER INSERT en `sale_items` (`sale_items_gift_card_issue`, SECURITY DEFINER), sin tocar `create_sale`: un `store_credit_vouchers` por unidad con `origin = 'gift_card'`, sin cliente, `sale_id`, `sale_item_id`, `unit_index`, monto = `unit_price` (valor nominal; un descuento manual sobre la línea no baja el valor de la tarjeta) y vencimiento `pos_settings.gift_card_validity_days` (365 por defecto, null = sin vencimiento; PRD-09 lo hace editable). Cantidad entera de 1 a 100 (`gift_card_invalid_quantity`) y precio > 0 (`gift_card_invalid_amount`). Corre en la transacción de la venta: si falla, no hay venta.
+3. **Idempotencia:** índice único `(sale_item_id, unit_index)` + `on conflict do nothing`; el reintento de `create_sale` con la misma clave (SEC-43) devuelve la venta grabada y no inserta líneas, así que no emite otra.
+4. **Código:** `gen_gift_card_code()` con `gen_random_bytes(16)`: `GC-XXXX-XXXX-XXXX-XXXX`, 16 símbolos de un alfabeto de 32 sin ambigüedad (sin I, O, 0, 1), 80 bits sin sesgo. El vale de devolución sigue con `gen_voucher_code()`.
+5. **El código nunca va en claro a `audit_logs`:** se guardan `code_hash` (sha256 hex) y `code_last4`, y eso es lo que audita la emisión (`gift_card_issued`), el canje (`gift_card_redeemed`) y la anulación (`gift_card_voided`). El motivo del ledger del canje dice `Canje gift card ···XXXX`. La fila del vale sí guarda el código (hay que buscarlo al canjear y reimprimirlo), protegida por la RLS del negocio y la capacidad `customers.view`.
+6. **Canje = flujo de vales existente:** `redeem_store_credit_voucher(código, cliente)` pasa el monto entero a saldo a favor del cliente que la usa (ledger `store_credit_movements`) y la venta siguiente lo consume con `store_credit` (parcial incluido). Se recrea como **SECURITY DEFINER** (copia de OPS-27b + bloques `PRD-08`): mismo guard de viewer antes de buscar, miembro activo y no repartidor, el cliente tiene que ser del negocio (`customer_not_found`), el UPDATE se verifica (`status = 'active'`; 0 filas → `voucher_already_redeemed`) y para gift cards no audita el código. Arregla también el doble canje de los vales de devolución. Firma y grants iguales. **El canje no se gatea:** una gift card vendida se honra aunque el negocio baje de plan.
+7. **Anulación** (`sales_gift_card_void`, AFTER UPDATE OF status a `voided`, cubre `void_sale` y cualquier otro camino): bloquea las gift cards de la venta; si alguna está `redeemed`, rechaza con `gift_card_used` (la venta sigue `completed`); si no, pasa las activas a `void` (`voided_at`, `void_reason = 'sale_voided'`), auditadas una por una. **Devolución** (`sale_return_items_gift_card`, AFTER INSERT): anula una gift card activa por unidad devuelta (las de número más alto primero, `void_reason = 'sale_returned'`); si no quedan suficientes sin usar, `gift_card_used`.
+8. **Escritura sólo por los triggers:** `store_credit_vouchers_gift_guard` (INVOKER) rechaza con `forbidden` cualquier alta o cambio de una gift card desde el Data API (`authenticated` / `anon`). Columna `origin` (CHECK `return`, `gift_card`, `manual`; default `return` para lo existente).
+9. **Feature `gift_cards`** OPTIONAL (`is_basic=false`, grupo ventas), marcada en los mismos planes globales que `promociones` (hoy Pro, Business y Enterprise; Start no), como pide la tarjeta ("desde Pro"). **Lucas: revisar los planes.** Gating real en `products_gift_card` y en la emisión (`feature_not_in_plan: gift_cards`). Copy en `lib/saas/featureInfo.ts`; la comparación de planes la toma de la matriz.
+
+### Fiscal (pregunta abierta, a confirmar por Lucas/contador · PRD-10)
+
+La decisión por defecto de la tarjeta es "el renglón de la gift card se emite como ticket no fiscal (anticipo) y se factura al canjear". **Este PR no cambia el comportamiento fiscal:** la línea de la gift card sigue el flujo de cualquier producto (alícuota del producto, intención fiscal y letra de la venta, cola de ARCA). Riesgo mientras tanto: si la venta de la gift card se factura y la compra con el saldo también, el mismo importe se factura dos veces. Mitigaciones posibles sin código: vender la gift card en una venta no fiscal (`sales.non_fiscal`) o con la alícuota "no gravado". Excluir el renglón de la factura (o facturarlo al vender y no al canjear) queda para cuando el contador decida (PRD-10); PRD-09 debería avisarlo en el POS.
+
+### Riesgos
+
+- PRD-06 (puntos) acumula en el AFTER INSERT de `sales`: sin una regla, la venta de una gift card y la compra con su saldo suman puntos dos veces. A coordinar con PRD-06/07.
+- Una venta offline con una gift card se emite al sincronizar; si al sincronizar el negocio ya no tiene la feature, la venta falla con `feature_not_in_plan: gift_cards`.
+- El monto de la gift card es el precio unitario: un descuento manual o una promo sobre la línea no lo bajan (el negocio regala la diferencia).
+- Deuda previa, fuera de alcance: `store_credit_vouchers` y `store_credit_movements` aceptan INSERT directo del negocio por el Data API (vales `return` y movimientos de saldo); y `return_sale_v2` acredita el saldo al emitir un vale con cliente, así que canjear ese vale lo vuelve a acreditar. Ninguna de las dos aplica a las gift cards (el guard y el canje sin cliente previo las cubren).
+
+### Rollback
+
+Borrar los triggers `products_gift_card`, `store_credit_vouchers_gift_guard`, `sale_items_gift_card_issue`, `sales_gift_card_void`, `sale_return_items_gift_card` y sus funciones y `gen_gift_card_code`. `redeem_store_credit_voucher` no conviene volverla a INVOKER (reabre el doble canje). Las columnas pueden quedar (sin efecto con `is_gift_card = false`).
+
+### Verificación
+
+`tests/unit/prd08GiftCardsMigration.test.ts` (código con `gen_random_bytes`, ninguna auditoría con el código, índice e `on conflict` de idempotencia, gating, `gift_card_used`, redeem DEFINER con guard, sin grants a triggers, no recrea `create_sale`) y `tests/integration/rls-gift-cards.test.ts` (sin la feature no se marca ni se vende; vender $5.000 emite un código GC- canjeable por $5.000 sin cliente y la venta siguiente lo usa con `store_credit`; doble canje rechazado y un solo movimiento; reintento SEC-43 sin segunda emisión; 2 unidades → 2 códigos; anular → `void`; anular con una usada → `gift_card_used`; devolución por unidad; otro negocio no la ve ni la canjea; el cajero no crea ni modifica gift cards por el Data API ni canjea a un cliente ajeno). `tests/unit/ops27bMigration.test.ts` registra que PRD-08 reemplaza su copia de `redeem_store_credit_voucher`. `supabase/security/grants.expected.json` suma las funciones nuevas y marca el canje como DEFINER.
+
+---
+
+## ADR-297: Cobro de la deuda de cuenta corriente por link de pago de Mercado Pago, imputado por el servidor al aprobarse (PAY-23)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212130000_pay23_link_cuenta_corriente.sql` · **Edge:** `mp_create_qr` (redeploy)
+- **Relacionadas:** ADR-032 (Checkout Pro = "Enviar link"), ADR-188 (PAY-27, `mp_webhook` reintenta), ADR-282 (PAY-26, transiciones de intent), ADR-051 (claims de `_pc_complete`), ADR-158 (Tesorería, "a acreditar"), PLT-60 (`account_collect_multi` sin caja)
+
+### Contexto
+
+El cobro de una cuenta corriente sólo se registraba en mostrador (`account_collect_multi` desde "Cobrar"). `mp_payment_intents` no tenía propósito ni cliente: todo intent era el cobro de una venta, y `create_sale` consume cualquier intent `approved` sin `sale_id`. La tarjeta pide un link de MP desde la ficha (`/clientes/cuentas/[id]`), compartible por WhatsApp (`waLink`), que al pagarse baje la deuda sin crear una venta.
+
+La tarjeta nombraba la Edge `mp_qr`, pero esa es la del QR de la Orders API; el link de Checkout Pro es `mp_create_qr`, cuyo pago verifica `mp_webhook` (re-consulta `/v1/payments/{id}` con el token del negocio, `external_reference` = intent y monto exacto). Se usa esa.
+
+### Decisión
+
+1. **Intent con propósito.** Columnas nuevas en `mp_payment_intents`: `purpose` (`sale` por defecto | `account_collection`), `customer_id`, `created_by`, `account_movement_id` (el recibo) y `account_error`. Índice parcial por cliente.
+2. **Edge `mp_create_qr`** con `purpose = 'account_collection'` y `customer_id`: sólo dueño o encargado; features `mercado_pago` **y** `cuenta_corriente` (`tenant_has_feature_for`, después de la membresía); cliente del negocio; monto > 0 y **≤ saldo deudor** (`account_balance`, del servidor; deuda total o parcial); preferencia con vencimiento a las 72 h (la misma ventana del barrido); título "Pago de cuenta corriente · <negocio>"; audita `account_link_created`. Sin `purpose` todo sigue igual. Lógica pura en `_shared/accountLink.ts`.
+3. **Gating también en la base.** Trigger `mpi_account_link_guard` (BEFORE INSERT/UPDATE): el alta de un intent de cuenta corriente exige proveedor `mercadopago`, cliente vivo del negocio y las dos features. Propósito y cliente no cambian. **Nunca paga una venta:** fijar `sale_id` en un intent de cuenta corriente falla con `qr_already_charged`, así que si alguien lo pasa como referencia QR a `create_sale`, la venta entera se revierte. `create_sale` no se toca.
+4. **Imputación al aprobarse** (`mpi_account_link_collect`, AFTER UPDATE OF status → `approved`) → `_account_link_collect(intent)`, sólo service_role:
+   - Lock del intent (`for update`). Con `account_movement_id` ya cargado devuelve `duplicate`.
+   - Clave de idempotencia `mp_link:<mp_payment_id>`: **un recibo por pago de MP**, aunque el webhook llegue 5 veces, haya un reintento en paralelo u otro intent cite el mismo pago.
+   - Gating otra vez (`cuenta_corriente` + `mercado_pago`).
+   - Claims de la transacción con quien generó el link y su negocio, como `_pc_complete`, restaurados al salir. `account_collect_multi` valida rol, plan y cliente, imputa **FIFO** (`account_reconcile`) y audita `account_collect_multi`. Además se audita `account_link_collected`.
+   - Medio `qr`, **sin caja del turno**: el dinero está en Mercado Pago ("a acreditar"), no en el cajón. Se prende la marca local `ninja.route_settle` que `account_collect_multi` ya reconoce (PLT-60) para no buscar ni exigir turno.
+   - Si falla (plan bajado, cliente dado de baja, usuario sin rol, intent sin autor), la aprobación **no** se revierte: la plata entró. Queda `account_error` y la auditoría `account_link_collect_failed`. El webhook responde 200 y no reintenta en loop.
+5. **RPC del dueño / encargado:** `account_link_retry(intent)` (vuelve a imputar como quien reintenta; idempotente) y `account_link_cancel(intent)` (sólo un `pending` pasa a `cancelled`, regla de PAY-26; audita `account_link_cancelled`). Las dos con `current_tenant_id()` y rol owner/manager; grants a `authenticated`, sin anon.
+6. **Vencido / anulado (PAY-26).** El barrido de 72 h vence el link como cualquier intent de MP. Una aprobación verificada que llegue después (`mp_webhook` acredita desde cualquier estado no aprobado) **igual imputa**, una sola vez: nunca se pierde plata cobrada. Anular el link no lo da de baja en MP (no se llama al proveedor, igual que el barrido). La preferencia vence sola a las 72 h.
+7. **UI.** En la ficha, el botón **"Cobrar por link"** aparece para dueño o encargado con `mercado_pago` y deuda. El modal pide el monto (por defecto la deuda total, nunca más), genera el link, lo copia o lo manda por WhatsApp y lista los links del cliente con su estado: esperando el pago (anular), pagado e imputado, pagado sin imputar (reintentar), vencido o anulado. Mientras haya uno pendiente se refresca cada 10 s.
+
+Sin feature nueva: usa `cuenta_corriente` (OPTIONAL) y `mercado_pago`, ya en la matriz de planes.
+
+### Alternativas descartadas
+
+- **Imputar desde la Edge `mp_webhook`:** duplica la regla en TypeScript y deja una ventana entre el `approved` y el recibo. El trigger lo hace en la misma transacción que el cambio de estado.
+- **Crear una venta "cobro de cuenta":** ensucia ventas, stock, caja y facturación. La tarjeta pide no crear venta.
+- **Recrear `account_collect_multi` con un parámetro "sin caja":** son 300 líneas que otras ramas tocan. La marca local ya existe.
+- **Imputar a la caja abierta de quien generó el link:** un pago a la madrugada caería en un turno ajeno y en otra sucursal.
+
+### Riesgos / deuda
+
+- **Una preferencia de Checkout Pro se puede pagar más de una vez** antes de vencer. Un segundo pago del mismo link no pasa el `.neq("status","approved")` de `mp_webhook` y no se imputa. Es el mismo comportamiento que el link de una venta. El dueño lo ve en Mercado Pago y lo carga a mano. Queda como deuda para PAY-25 (links reutilizables).
+- La conciliación de Cobros QR puede mostrar estos pagos como "aprobado sin venta". La columna `purpose` permite filtrarlos en un siguiente paso.
+- La marca `ninja.route_settle` queda con dos usos (rendición de reparto y link de cuenta corriente). Si se renombra, hay que tocar las dos.
+
+### Deploy
+
+1. Migración `20270212130000_pay23_link_cuenta_corriente.sql`. Sólo suma columnas, triggers y funciones, y no cambia el comportamiento de los intents de venta.
+2. Redeploy de la Edge `mp_create_qr` (`verify_jwt` sin cambio). `mp_webhook` no cambia.
+3. El front sale con el deploy de la tanda. Sin la Edge nueva, el link de cuenta corriente sale como link de venta sin propósito: el trigger no imputa, pero el botón no tiene uso hasta el redeploy. Por eso primero va la migración, después la Edge y al final el front.
+
+### Verificación
+
+- `tests/integration/rls-account-link.test.ts` (Supabase local, pagos sintéticos):
+  - gating del alta (sin plan, cliente ajeno, sin cliente, otro proveedor);
+  - 5 aprobaciones + 5 registros en paralelo dejan 1 recibo sin caja, imputado FIFO (deuda vieja saldada, la nueva baja a $300) y 1 auditoría;
+  - sin venta: `sale_id` da `qr_already_charged`; propósito y cliente inmutables;
+  - anular: sólo dueño o encargado, y un pago posterior igual imputa;
+  - vencido + aprobación tardía imputa una vez;
+  - sin autor: queda el error y el dueño reintenta;
+  - RLS por negocio, `_account_link_collect` cerrada a anon y authenticated;
+  - guardarraíles de RLS en 0.
+- `tests/unit/accountLink.test.ts`: lógica pura, cableado de la Edge y contrato de la migración y de `grants.expected.json`.
+- `tests/components/AccountLinkButton.test.tsx`: visibilidad del botón, estados y copy.
+- `deno check` de `mp_create_qr` y `mp_webhook`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR y redeployar `mp_create_qr`. Para sacar la parte SQL, una migración nueva hace `drop trigger mpi_account_link_collect` y `drop trigger mpi_account_link_guard`. Las columnas pueden quedar: `purpose` vale `sale` por defecto.
+
+---
+
+## ADR-298: Canje de puntos a saldo a favor con bloqueo por cliente e idempotencia por clave (PRD-07 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212140000_prd07_canje_puntos.sql` · **Edge:** no · **Base:** ADR-294 (PRD-06, libro de puntos), ADR-067/169 (ficha 360), ADR-267 (OPS-27b, permiso antes del lookup), ADR-052 (internal_scope)
+
+### Contexto
+
+PRD-06 dejó el libro de puntos y la acumulación por venta; el canje, el canje mínimo, los niveles en pantalla y la UI quedaron para PRD-07. ADR-294 marcó el riesgo de saldo negativo si el canje no exige saldo ≥ puntos. El saldo a favor (`store_credit_movements`) ya es un medio de pago validado en `create_sale` (`store_credit`).
+
+### Decisión
+
+1. **RPC `loyalty_redeem(cliente, puntos, clave)`** (SECURITY DEFINER, `search_path = public, pg_temp`), todo en una transacción: valida permiso, cuenta activa y feature; **bloquea la fila del cliente** (`FOR UPDATE`, mismo patrón que la cuenta corriente) para que dos canjes del mismo cliente se ordenen; exige **disponible ≥ puntos** (disponible = saldo − lo vencido que el job diario todavía no escribió, mismo FIFO que `loyalty_expire_points`); escribe un `store_credit_movements` por `round(puntos × point_value, 2)` y la fila `redeem` del libro con `store_credit_movement_id`; audita `loyalty_points_redeemed` en `audit_logs`. Sin medio de pago nuevo y **sin tocar `create_sale`**: la venta siguiente usa el saldo con el medio `store_credit` de siempre, y la acumulación de ADR-294 ya excluye lo cobrado con saldo a favor (el canje no vuelve a sumar puntos).
+2. **Idempotencia por clave del cliente**: `customer_points_ledger.client_request_id` con único parcial `(tenant_id, client_request_id)`. Se consulta **después** del bloqueo: un reintento concurrente espera y devuelve el canje ya grabado (`replayed: true`). La misma clave con otro cliente u otros puntos → `idempotency_key_mismatch`. La UI genera una clave por intento (se conserva en los reintentos tras un error).
+3. **Permisos**: `sales.create` + `customers.view`. El cajero canjea desde el POS; el Vendedor (no cobra) y Solo lectura no. Es un canje del saldo del propio cliente, no un ajuste: por eso no pide `config.edit` como `loyalty_points_adjust`. El permiso se valida antes de leer filas (OPS-27b). Manifiesto de roles: mínimo `cashier`.
+4. **Canje mínimo** `loyalty_programs.min_redeem_points` (default 1; card: "el canje mínimo y el valor del punto los define el dueño", default 1 punto = $1). `loyalty_program_save` se recrea sólo para aceptar la clave. Con el programa pausado no se canjea (`loyalty_program_inactive`); los puntos se conservan.
+5. **Niveles**: siguen siendo informativos (por puntos ganados netos de reversas; canjear no baja de nivel). Se configuran en Configuración → Fidelización y se ven en la ficha 360 (nivel, avance al siguiente) y en el chip del POS. `customer_points_balance` se recrea para devolver `available`, `tier_points` y `program.min_redeem_points`.
+6. **UI**: Configuración → Fidelización (sección gateada por `fidelizacion`: candado + planes); ficha 360 con panel de puntos (saldo, nivel, "Canjear", movimientos) y el tipo `points` en la línea de tiempo (`customer_360_timeline` recreada con una rama más, el resto idéntico a la definición viva de `20270108100000`); POS con chip de puntos y "Canjear y usar como saldo" (sólo con la feature y el programa activo: al cajero no se le muestra la venta del plan).
+7. **Feature `fidelizacion`** ya existe (ADR-294, OPTIONAL desde Pro): el gating real es `tenant_has_feature_for` en la RPC; `featureInfo.ts` y la comparación de planes ya la cubren.
+
+### Riesgos
+
+- `customer_360_timeline` se recrea entera: una migración posterior que la recree sin la rama `points` la pierde (el test unitario de PRD-07 lo marca sólo para esta migración).
+- El bloqueo es por fila de `customers`: un canje espera a una edición del cliente en curso (milisegundos).
+- Las reversas y vencimientos (triggers de PRD-06) no toman el bloqueo: una devolución posterior a un canje todavía puede dejar el saldo de puntos negativo (riesgo heredado de ADR-294); el saldo a favor ya entregado no se recupera solo.
+- No hay e2e Playwright del canje en este PR (la card lo pide): quedan cubiertos por integración (RPC), componentes y unitarios.
+
+### Rollback
+
+`drop function loyalty_redeem(uuid, integer, uuid)`; las columnas nuevas pueden quedar. Los saldos a favor ya acreditados quedan como movimientos normales.
+
+---
+
+## ADR-299: Seña de venta apoyada en las reservas de stock, retenida hasta que el dueño decide (PRD-12 · H30)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar; plan a confirmar por Lucas) · **Migración:** `20270212150000_prd12_sena.sql` · **Edge:** no · **Base:** ADR-091 (reservas de stock), ADR-088 (seña de turnos), ADR-267 (OPS-27b, permiso antes del lookup), ADR-052 (internal_scope)
+
+### Contexto
+
+H30 deja abiertas las señas de venta: "reservar stock sin descontar hasta cobrar el saldo". Ya existen las reservas de stock (`stock_reservations`, ADR-091: comprometen lo disponible mientras están reservadas o preparadas y sin vencer, sin mover stock) y la seña de turnos (`appointment_deposits` + pago `sena`, ADR-088). Aplicar la seña en `create_sale` es PRD-13 y la UI del POS, PRD-14.
+
+### Decisión
+
+1. **La seña de venta se apoya en `stock_reservations`**: no hay un segundo mecanismo de reserva. El stock se compromete una sola vez, en `stock_reservation_items`; una reserva puede tener varias señas sin volver a reservar. Vencer o cancelar la reserva libera el stock como siempre (no se recrea `stock_reservation_cancel` ni `stock_reservations_expire_due`).
+2. **Tabla `reservation_deposits`**, espejo de `appointment_deposits`: monto, medio (`cash`, `transfer`, `debit`, `credit`, `qr`), turno y sucursal donde entró, estado `held` / `applied` / `refunded` / `forfeited` con sus montos (CHECK: aplicado + devuelto + perdido ≤ monto), `client_request_id` único parcial por negocio. RLS de lectura por negocio (`current_tenant_id()` o `internal_scope()`) + RESTRICTIVE por sucursal (la de la caja o la de la reserva); escritura sólo por RPC (el Data API sólo tiene SELECT). Sin `deleted_at`: es un registro de plata que nunca se borra (igual que las señas de turnos).
+3. **`reservation_deposit_create(reserva, monto, medio, clave, referencia, turno, vence)`**: `sales.create` (el cajero cobra en SU turno, H114; el Vendedor y Solo lectura no), validado antes de leer filas. Bloquea la reserva (`FOR UPDATE`), pasa a vencidas las que corresponda y exige reserva reservada o preparada. La suma de señas vivas no supera el valor de la reserva (`deposit_exceeds_total`). Movimiento de caja `income` (efectivo) o `deposit_in` (otros medios), mismo criterio que ADR-088. **Extiende `expires_at`**: a la fecha pedida o, sin fecha, a 7 días; nunca la acorta y nunca pasa de 30 días (el tope de las reservas). Audita `reservation_deposit_created`.
+4. **Idempotencia por clave del cliente**: `pg_advisory_xact_lock` por (negocio, clave) y después la búsqueda por `client_request_id`. Un reintento, también en paralelo, devuelve la misma seña (`replayed: true`); la misma clave con otra reserva, monto o medio → `idempotency_key_mismatch`. El índice único es la red de seguridad.
+5. **`stock_reservation_create_with_deposit`**: reserva + seña en una transacción, para que el POS (PRD-14) no deje una reserva sin seña ni una seña sin reserva. Llama a `stock_reservation_create` tal como está (serializa por sucursal y valida disponible = stock − reservado vigente): dos reservas por la última unidad → una sola pasa y la otra no deja plata en la caja. El código de retiro se muestra una vez: el reintento con la misma clave devuelve la reserva sin el código.
+6. **Devolver (`reservation_deposit_refund`)**: dueño o encargado, motivo obligatorio, sale de SU turno abierto por el mismo medio (`expense` / `deposit_out`). Vale con la reserva vigente, cancelada o vencida. **Perder (`reservation_deposit_forfeit`)**: dueño o encargado, motivo obligatorio y sólo con la reserva cancelada o vencida; no hay movimiento de caja (la plata ya entró al cobrarla). Las dos auditan con el motivo. **Si la reserva vence, la seña queda `held`: nunca se pierde sola** (decisión por defecto de la card).
+7. **Feature `senas_venta`** (OPTIONAL, grupo `catalogo`): `true` en `pro`, `business` y `enterprise`, `false` en `start`; los planes a medida heredan `reservas_stock` (de la que depende). **A confirmar por Lucas.** Análisis comercial: igual que `agenda_senas` y que `reservas_stock`, es de comercios con mercadería de ticket alto que aparta para el cliente. Gating real: `tenant_has_feature_for(tenant, 'senas_venta')` (y `reservas_stock`) en `reservation_deposit_create` y en el wrapper. Devolver o perder una seña ya cobrada **no** se gatea (si el plan baja, la plata del cliente se respeta). Copy en `featureInfo.ts` (`requires: reservas_stock`); la comparación de planes la deriva de la matriz.
+8. **Sin tocar `create_sale`** (PRD-13 aplicará la seña y la marcará `applied`; `applied_amount` y `sale_id` quedan listos) ni los triggers de `sale_items` / vales de saldo a favor (otra rama de gift cards).
+
+### Riesgos
+
+- Hasta PRD-13, la seña no se descuenta sola al cobrar el saldo: el cajero tiene que cobrar el total menos la seña a mano o devolverla. Por eso la UI (PRD-14) sale recién con PRD-13.
+- `stock_reservation_cancel` no conoce las señas: un cajero puede cancelar una reserva señada; la seña queda `held` y la ve el dueño para devolverla o darla por perdida.
+- La devolución sale de la caja de quien devuelve, aunque la seña haya entrado en otra (mismo criterio que la seña de turnos).
+- Default de extensión de 7 días: decidido por agente, a revisar con el uso (PRD-14 deja elegir el vencimiento).
+
+### Rollback
+
+`drop function stock_reservation_create_with_deposit(...)`, `reservation_deposit_create(...)`, `reservation_deposit_refund(...)`, `reservation_deposit_forfeit(...)` y los helpers; la tabla puede quedar (sólo lectura). Las señas ya cobradas quedan en la caja como ingresos; las `held` se devuelven por un movimiento manual de caja.
+
+---
+
+## ADR-300: Links de pago reutilizables de Mercado Pago con vencimiento, y todo pago aprobado de un link se registra una sola vez (PAY-25)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212160000_pay25_links_reutilizables.sql` · **Edge:** `mp_payment_link` (nueva, pública) y `mp_webhook` (redeploy)
+- **Relacionadas:** ADR-297 (PAY-23, links de cuenta corriente y su deuda), ADR-282 (PAY-26, transiciones de intent), ADR-188 (PAY-27, `mp_webhook` reintenta), ADR-189 (SEC-60, firma), ADR-057 (credencial por sucursal), ADR-052 (`internal_scope()`), SEC-28 (registro de Edges públicas)
+
+### Contexto
+
+Cada intent de Mercado Pago era de un solo uso: no existía un link que se pudiera cobrar varias veces, con tope de usos y vencimiento (una seña, una cuota, una clase). Además ADR-297 dejó una deuda: una preferencia de Checkout Pro se puede pagar más de una vez antes de vencer y el segundo pago no pasaba el `.neq("status","approved")` de `mp_webhook`, así que se perdía (no quedaba registrado en ningún lado).
+
+### Decisión
+
+1. **Feature `links_pago`** (OPTIONAL, `is_basic=false`, grupo `integraciones`, desde Pro: `pro`/`business`/`enterprise` sí, `start` no, el resto copia `mercado_pago`). Copy en `featureInfo.ts` (requiere `mercado_pago`). La comparación de planes la deriva de la matriz. **Nombre y plan son la decisión por defecto de la tarjeta: Lucas los puede cambiar.**
+2. **Tabla `payment_links`**: negocio, sucursal, título, monto (`null` = abierto), `max_uses` (`null` = sin tope; 1 = un solo pago), `uses_count`, `paid_total`, `status` (`active` | `exhausted` | `cancelled`), `expires_at` **obligatorio** (hasta 366 días), preferencia guardada y baja lógica (`deleted_at`, ligada a `cancelled` por un check). RLS: lee dueño o encargado del negocio (`is_tenant_manager()`) o staff con `internal_scope()`; nadie escribe por el Data API.
+   - Alta por `payment_link_create` y baja por `payment_link_cancel` (dueño / encargado, SECURITY DEFINER).
+   - El trigger `payment_links_guard` vuelve a exigir `links_pago` + `mercado_pago` en el alta (así el service_role tampoco lo saltea) e impide revivir un anulado o cambiar monto / negocio / autor.
+   - `payment_links_audit` audita `payment_link_created` y `payment_link_cancelled`.
+3. **Página pública `/pagar/l/<id>` + Edge pública `mp_payment_link`** (`verify_jwt = false`, el uuid del link es la credencial, 60/min por IP, cuerpo ≤ 4 KB). `info` devuelve título, monto, marca y estado efectivo. `checkout` sólo arma la preferencia si el link está vivo a la hora del **servidor** (no anulado, no vencido, con usos) y el negocio tiene las dos features (`tenant_has_feature_for`). La preferencia lleva `external_reference = link`, `notification_url = mp_webhook?link=<id>&env=<ambiente>` y vence en `expires_at` (Mercado Pago también la cierra). Con monto fijo se guarda y se reusa; con monto abierto se arma una por pedido con el monto validado ($1 a $99.999.999). La página redirige sola si el monto es fijo.
+4. **Cada pago, un intent hijo.** `mp_webhook` con `?link=` sigue el mismo camino que `?intent` (firma SEC-60, credencial del link, re-lectura de `/v1/payments/{id}`, 503 ante fallas transitorias). Exige `external_reference = link`, estado aprobado y, si el link es fijo, el monto exacto. Recién ahí llama a `_payment_link_record` (sólo service_role):
+   - lock del link;
+   - un intent por `mp_payment_id` del negocio (chequeo previo + índice único parcial `mpi_link_payment_uq` + `on conflict do nothing`);
+   - inserta el hijo `purpose = 'payment_link'`, `link_id`, `approved`.
+   - El trigger `mpi_payment_link_paid` (AFTER INSERT) suma el uso y el total, pasa el link a `exhausted` al llegar a `max_uses` y audita `payment_link_paid` / `payment_link_exhausted`.
+5. **Nunca se pierde un pago cobrado.** Si el pago llega con el link ya agotado (dos personas pagaron el último uso a la vez), vencido (aprobado después de `expires_at`; uno aprobado antes con aviso tardío no cuenta) o anulado, se registra igual con `review_reason` (`link_exhausted` | `link_expired` | `link_cancelled`), se audita `payment_link_extra_payment` y el dueño recibe un aviso en la campana (`notifications`, tipo `cobros`). El registro **no** depende del plan: si el negocio bajó de plan, la plata igual entró.
+6. **Deuda de ADR-297 cerrada.** Si el intent de un solo uso (venta o cuenta corriente) ya estaba aprobado con **otro** `mp_payment_id` y llega un pago aprobado verificado con el monto exacto, `mp_webhook` llama a `_mp_intent_extra_payment`. Ese RPC deja un intent `purpose = 'extra_payment'` con `parent_intent_id` y `review_reason = 'duplicate_payment'`, una sola vez por pago (lock del padre + mismo índice único). Audita `mp_extra_payment_recorded` y avisa al dueño. La tarjeta no decía qué hacer con el pago de más, así que se tomó el criterio del pedido: **registrar y avisar**. No paga otra venta ni imputa sola la cuenta corriente (podría pasar la deuda). El dueño lo devuelve desde Mercado Pago o lo toma como cobro, y lo marca con `mp_payment_review_resolve` (audita `mp_payment_review_resolved`).
+7. **Nunca pagan una venta.** El guard del intent (`trg_mpi_account_link_guard`, recreado) exige proveedor `mercadopago`, id de pago y link / padre del mismo negocio para los propósitos nuevos. Fijar `sale_id` en cualquier intent que no sea `sale` falla con `qr_already_charged`, y propósito, link y padre no cambian. **`create_sale` no se toca.**
+8. **UI.** En el menú, **Operación › Links de pago** (`/links-de-pago`, dueño y encargado, con candado sin el plan). La pantalla lista los links con estado, usos, cobrado y vencimiento, y permite crear, copiar, compartir por WhatsApp y anular. Arriba aparece **Pagos para revisar** (pagos duplicados y de links agotados / vencidos / anulados), con "Marcar como revisado".
+
+### Alternativas descartadas
+
+- **Rechazar o devolver automáticamente el pago de más**: un reintegro automático puede fallar o duplicarse y la decisión es comercial (a veces el cliente quiere dejarlo a cuenta). Se registra, se avisa y decide el dueño.
+- **Una preferencia por link creada al darlo de alta (Edge con JWT)**: no sirve para monto abierto y obliga a una segunda Edge. La pública arma la preferencia sólo si el link sigue vivo, y en ese momento ya chequea el vencimiento.
+- **Contar usos en la Edge**: dos webhooks en paralelo contarían mal. Cuenta el trigger con el lock del link, en la misma transacción que el alta del hijo.
+- **Imputar el pago duplicado de un link de cuenta corriente**: podría dejar al cliente con saldo a favor sin que el dueño lo decida.
+
+### Riesgos / deuda
+
+- **Expiry del lado de MP:** la preferencia vence con el link, pero un link de monto abierto genera una preferencia por pedido. Un link anulado o agotado puede tener preferencias abiertas en MP hasta su vencimiento. Si alguien paga una, el pago se registra marcado para revisar (no se pierde). Anular no da de baja preferencias en MP (no se llama al proveedor, igual que PAY-23).
+- La conciliación de Cobros QR puede mostrar los hijos y los pagos extra como "aprobado sin venta". Se pueden filtrar por `purpose` en un paso siguiente.
+- El ambiente (`env`) viaja como pista en la URL del aviso. Sólo elige cuál de los tokens del propio negocio se usa para re-leer el pago; un valor falso hace que la lectura falle, nunca que acredite.
+- Sin e2e de Playwright: cubren integración (RPC y triggers), unitarios del webhook y de la lógica pura.
+
+### Deploy
+
+1. Migración `20270212160000_pay25_links_reutilizables.sql`. Suma tabla, columnas, triggers y funciones, y recrea el guard del intent con el mismo comportamiento para `sale` / `account_collection`.
+2. Edges: **`mp_payment_link`** (nueva, `verify_jwt = false`, ya está en `config.toml`, `PUBLIC_FUNCTIONS` y `public-edges.json`) y **redeploy de `mp_webhook`**. Sin la migración, el `mp_webhook` nuevo funciona como antes: el RPC de pago extra no existe (PGRST202), se loguea y responde 200.
+3. Front con el deploy de la tanda.
+
+### Verificación
+
+- `tests/integration/rls-payment-links.test.ts` (Supabase local, pagos sintéticos):
+  - alta con plan, rol y validaciones, y el trigger que gatea al service_role;
+  - 5 avisos en paralelo dejan 1 hijo;
+  - el link se agota al tope y un pago de más queda marcado, auditado y avisado;
+  - monto fijo exacto y monto abierto;
+  - vencimiento (aviso tardío de un pago aprobado antes del vencimiento no se marca);
+  - baja lógica, y un anulado no revive;
+  - un hijo no paga una venta;
+  - pago duplicado de un link de un solo uso: 5 en paralelo dejan 1 extra; revisión;
+  - RLS y guardarraíles en 0.
+- `tests/unit/mpWebhooks.test.ts` ("PAY-25"):
+  - `?link` acredita una vez aunque lleguen 5 avisos; antifraude por referencia y por monto; abierto; rechazado; link desconocido o ids inválidos;
+  - 503 y reintento;
+  - segundo pago de un `?intent` aprobado → un solo pago extra; un rechazado no se registra; base sin migración → 200.
+- `tests/unit/paymentLinks.test.ts`: lógica pura, contrato de la migración, `grants.expected.json`, manifiesto de roles y registro de Edges públicas. `featureInfo.test.ts` y `gating-helpers.test.ts` reconocen `links_pago`.
+- `deno check` de `mp_payment_link` y `mp_webhook`, más `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR, redeployar `mp_webhook` y borrar la Edge `mp_payment_link`. Para sacar la parte SQL, una migración nueva hace `drop trigger mpi_payment_link_paid` y vuelve a poner el guard de PAY-23. La tabla y las columnas pueden quedar.
+
+---
+
+## ADR-303: Cupón Rapipago / Pago Fácil por la deuda de cuenta corriente, imputado por el mismo trigger de PAY-23 (PAY-24)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212190000_pay24_cupon_cuenta_corriente.sql` · **Edge:** `mp_cupon` (redeploy)
+- **Relacionadas:** ADR-297 (PAY-23, link de cuenta corriente e imputación), ADR-300 (PAY-25, guard recreado y pagos para revisar), ADR-180 (cupón Rapipago / Pago Fácil de la Orders API), ADR-282 (PAY-26, transiciones de intent), ADR-191 (PAY-28, `_mp_intent_transition`)
+
+### Contexto
+
+El roadmap tenía pendiente "cupón para deuda de cuenta corriente desde la ficha". PAY-23 dejó el camino para cobrar la deuda sin crear una venta: un `mp_payment_intents` con `purpose = 'account_collection'` y el trigger `mpi_account_link_collect` que, al pasar a `approved`, llama a `_account_link_collect`. Ese camino sólo aceptaba el proveedor `mercadopago` (Checkout Pro). El cupón en efectivo (Edge `mp_cupon`, provider `mp_cupon`, Orders API) se acredita con la misma regla que el QR: la order se re-lee de la API y sólo vale `processed` + monto exacto + `external_reference` = intent (`applyOrderToIntent` → `_mp_intent_transition`, que hace el `UPDATE` de estado que dispara el trigger).
+
+### Decisión
+
+1. **Edge `mp_cupon` (`create`) acepta `purpose = 'account_collection'` y `customer_id`** (mismo parser `parseLinkPurpose` de `_shared/accountLink.ts`). Sin propósito todo sigue igual (cupón de venta del POS).
+   - Sólo dueño o encargado (`ACCOUNT_LINK_ROLES`), después de la membresía.
+   - Gating real: `cupones_efectivo` + `mercado_pago` (como siempre) + `cuenta_corriente` con `tenant_has_feature_for`.
+   - Cliente vivo del negocio; monto > 0 y **≤ saldo deudor del servidor** (`account_balance`, `accountLinkAmountError`) y **≤ tope del medio** en la cuenta de MP (`checkCuponAmount`, los topes que ya usaba el cupón de venta).
+   - El pagador (email, nombre, DNI / CUIT) sale del cuerpo o, si falta, de la ficha del cliente (lo que ya hacía `customer_id`).
+   - Intent con `purpose`, `customer_id` y `created_by`; descripción "Pago de cuenta corriente · <negocio>"; audita `mp_cupon_created` y `account_link_created` (con `provider_key = mp_cupon` y el medio).
+   - `cancel` de un cupón de cuenta corriente: también sólo dueño o encargado (anula la order en MP).
+2. **Vencimiento:** el del cupón de venta, `P3D` (3 días), la regla de la Orders API para ticket. El barrido de 72 h lo vence localmente; una aprobación verificada que llegue después **igual imputa**, una sola vez (regla de PAY-23).
+3. **Migración (sólo recrea dos funciones):**
+   - `trg_mpi_account_link_guard` (desde la definición viva de PAY-25): un intent de cuenta corriente puede ser `mercadopago` **o `mp_cupon`**; con `mp_cupon` exige además `cupones_efectivo`. El resto queda igual (propósitos de PAY-25, `qr_already_charged`, inmutables).
+   - `_account_link_collect` (desde PAY-23): al imputar un cupón vuelve a exigir `cupones_efectivo`; la nota del recibo dice "Cupón Rapipago / Pago Fácil de Mercado Pago · pago <id>" y la auditoría guarda el `provider_key`. Misma clave `mp_link:<mp_payment_id>`: **un recibo por pago de MP**, con lock del intent, FIFO y sin caja del turno.
+   - Sin tablas, columnas, FKs ni funciones nuevas: `grants.expected.json` y el manifiesto de roles no cambian. `create_sale` no se toca.
+4. **UI.** En la ficha (`/clientes/cuentas/[id]`), junto a "Cobrar por link", el botón **"Cupón Rapipago / Pago Fácil"** (dueño o encargado, con `mercado_pago` y `cupones_efectivo` y deuda). Abre el mismo `AccountLinkModal` en modo cupón: monto (por defecto la deuda, nunca más), el formulario del pagador del POS (`CuponPayerForm`, con el aviso del tope del medio) y el cupón emitido (`CuponVoucherPanel`: número, vencimiento, "Ver cupón", copiar y WhatsApp). La lista muestra links y cupones del cliente con su estado; anular un cupón lo hace en Mercado Pago (`mp_cupon cancel`), reintentar usa `account_link_retry`.
+
+### Alternativas descartadas
+
+- **Un propósito nuevo (`account_cupon`):** duplicaría el trigger, la RPC de reintento y la lista. El proveedor ya distingue link de cupón.
+- **Imputar desde `mp_orders_webhook`:** la regla quedaría en TypeScript; el trigger lo hace en la misma transacción que la aprobación.
+- **Medio `cash` en el recibo:** el efectivo lo cobra Rapipago / Pago Fácil y entra a Mercado Pago, no al cajón. Queda `qr` "a acreditar", como el link.
+
+### Riesgos / deuda
+
+- `account_link_cancel` (RPC de PAY-23) sigue pudiendo anular localmente un cupón de cuenta corriente sin anular la order en MP. La UI usa `mp_cupon cancel`; si se paga igual, se imputa (no se pierde plata).
+- Si el plan pierde `cupones_efectivo` entre la emisión y el pago, el pago queda aprobado con `account_error` y el dueño reintenta cuando el plan lo vuelve a incluir (mismo criterio que PAY-23 con `mercado_pago`).
+- Los cupones en prod de la tarjeta quedaron `rejected` (2): si la cuenta de MP no tiene habilitados los cupones, el error sale con el copy de `cuponErrorCopy` (`mp_cupon_forbidden`).
+
+### Deploy
+
+1. Migración `20270212190000_pay24_cupon_cuenta_corriente.sql` (después de PAY-23 y PAY-25).
+2. Redeploy de la Edge **`mp_cupon`** (`verify_jwt` sin cambio). `mp_orders_webhook` no cambia (no importa los archivos tocados).
+3. Front con el deploy de la tanda.
+
+### Verificación
+
+- `tests/integration/rls-account-cupon.test.ts` (Supabase local, pagos sintéticos): gating del alta (sin `cupones_efectivo`, otro proveedor; el link de PAY-23 sigue andando), 5 aprobaciones + 3 registros en paralelo dejan 1 recibo sin caja auditado con `mp_cupon`, nunca paga una venta, vencido + aprobación tardía imputa una vez, plan sin cupones → error y el dueño (no el cajero) reintenta una sola vez.
+- `tests/unit/pay24CuponCuentaCorriente.test.ts`: cableado de la Edge (rol, gating, saldo y tope, propósito, sin imputar en la Edge) y contrato de la migración.
+- `tests/components/AccountLinkButton.test.tsx`: visibilidad del botón del cupón.
+- `deno check` de `mp_cupon`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR y redeployar `mp_cupon`. Para la parte SQL, una migración nueva vuelve a poner el guard de PAY-25 y `_account_link_collect` de PAY-23. Los cupones ya imputados quedan como recibos normales.
+
+---
+
+## ADR-301: Gift cards en el POS: vender, imprimir, consultar saldo por código y listado (PRD-09 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212170000_prd09_gift_card_lookup.sql` · **Edge:** no · **Base:** ADR-296 (PRD-08, gift cards como producto que emite un vale), ADR-112/119 (motor de comprobantes), ADR-151 (precio libre), H159 (ticket de cambio), ADR-267 (guard de rol antes de buscar)
+
+### Contexto
+
+PRD-08 dejó la emisión en la base (un `store_credit_vouchers` `origin = 'gift_card'` por unidad vendida, código `GC-XXXX-XXXX-XXXX-XXXX` de 80 bits) pero sin UI: no se podía marcar el producto, el ticket no mostraba el código y no había forma de consultar el saldo de una tarjeta sin canjearla. La tarjeta pide botón en el POS, tarjeta imprimible con Code 128 y vencimiento, consulta por código (`gift_card_lookup`, de miembro del negocio), listado en Clientes con XLSX y e2e.
+
+### Decisión
+
+1. **Producto:** switch "Es una gift card" en la ficha (pestaña Más → Tipo de producto) dentro de `FeatureGate("gift_cards")`: sin la feature se ve bloqueado y abre el upgrade. Es excluyente con kit y variantes (igual que el trigger `products_gift_card`) y apaga el stock. `is_gift_card` sólo viaja si el form lo tocó (como `price_mode`, ADR-151).
+2. **POS:** botón "Gift card" junto a "Canjear vale" (sólo con la feature). Pestaña **Vender**: elige entre los productos gift card del negocio, monto (precio fijo, o libre con mínimo y máximo), cantidad, y opcionales "Para" y "Mensaje"; suma la línea al carrito por el camino normal (`addProduct` / `addOpenPrice`), así el precio lo valida `create_sale` como cualquier otro. Pestaña **Consultar saldo**: por código, y con cliente en la venta "Pasar a saldo de X" con el canje de siempre (`redeem_store_credit_voucher`, ADR-296). El canje de vales existente también acepta códigos GC-.
+3. **Tarjeta imprimible:** al cobrar, la ventana del ticket muestra "La venta emitió N gift cards · Imprimir gift card" y abre `GiftCardTicketModal`: una tarjeta por unidad (monto, Code 128 con `lib/barcode/code128`, código en texto, vencimiento, dedicatoria, "No válido como factura"), en el rollo del perfil (58/80 mm). Sale por la impresión del navegador (`printTicketIsolated`, que también imprime en la térmica con su driver) o en PDF (`downloadInvoicePdf`, mismo export del motor de comprobantes). En modo silencioso ("Imprimir ticket al cobrar") la ventana queda abierta si hubo gift cards.
+4. **El código sólo se ve en la tarjeta imprimible.** Se pide al abrirla (`store_credit_vouchers` por `sale_id`, RLS del negocio) sin caché (`gcTime: 0`), no se escribe en consola ni en logs, y **no va por la cola ESC/POS**: esa cola persiste el trabajo (bytes) en el almacenamiento del equipo, y una gift card es un secreto al portador. El ticket de venta no lleva el código. Listados, consulta y XLSX muestran `GC-····-····-····-XXXX` (últimos 4).
+5. **Dedicatoria sin persistir:** "Para" y "Mensaje" se anotan en memoria de la pestaña al sumar la gift card y la ventana de impresión los toma una vez (editables antes de imprimir). No se guardan en la base: no hay columna y no se recrea `create_sale`. Reimprimir desde Ventas pide escribirla de nuevo.
+6. **RPC `gift_card_lookup(p_code)`** (SECURITY DEFINER, `search_path = public, extensions, pg_temp`, sólo `authenticated`): rol dueño, encargado o cajero (no solo lectura ni repartidor), cortado antes de mirar la tabla (ADR-267); normaliza el código (minúsculas, espacios, sin guiones) y rechaza otro formato con `gift_card_invalid_code`; busca **por código exacto** de una gift card del negocio (sin `like`: no hay nada que enumerar con 80 bits); **tope de 20 consultas por minuto por usuario y negocio** (`rate_limited`), contado sobre su propia auditoría con un advisory lock por usuario; **audita cada consulta** (`gift_card_lookup` con `code_hash`, `code_last4`, `found`), nunca el código; devuelve monto, estado efectivo (activa vencida = `expired`), vence, vendida, usada y anulada, **sin el código**. Sin feature gate (como el canje: una gift card vendida se honra aunque el negocio baje de plan). En `grants.expected.json` y en `rpcRoleManifest` (`min: cashier`).
+7. **Clientes → Gift cards** (`/clientes/gift-cards`, menú Gestión con la feature y botón en Clientes): KPIs de emitidas, disponibles, usadas y vencidas; filtro por estado; consulta por código; export XLSX (código enmascarado). El dueño o el encargado editan los días de validez de las nuevas (`pos_settings.gift_card_validity_days`, 365 por defecto, 1 a 3650 o "Sin vencimiento"); las ya vendidas conservan su vencimiento.
+
+### Fiscal (sin cambios · ADR-296 pregunta abierta 1 · PRD-10)
+
+No se toca el comportamiento fiscal. El form del producto (al marcarlo) y el POS (al vender) avisan la doble facturación: la gift card se factura como cualquier producto y la compra pagada con su saldo también. Sugieren cobrarla con **"Sólo ticket"** (venta no fiscal, ADR-155) o cargar el producto con alícuota **"No gravado"**, hasta que el contador decida (PRD-10).
+
+### Riesgos
+
+- La dedicatoria se pierde si se recarga la página antes de imprimir (se escribe de nuevo en la ventana).
+- Sin ESC/POS directo para la tarjeta: con un perfil en ESC/POS sale por el diálogo del navegador. Si hace falta, un trabajo ESC/POS que no se persista (o se borre al imprimir) es otra tarjeta.
+- El tope se cuenta sobre `audit_logs` (índice por actor y fecha): 20 consultas por minuto alcanzan para el mostrador; si molesta, se sube en la función.
+- La lectura de `store_credit_vouchers` (con el código) sigue abierta a todo miembro del negocio por la RLS de siempre (deuda previa, ADR-296); la RPC nueva no la amplía.
+
+### Rollback
+
+`drop function gift_card_lookup(text)`; sacar la entrada de `grants.expected.json` y del manifiesto. La UI se revierte con el PR (sin la RPC, la consulta contesta error y el resto sigue andando).
+
+### Verificación
+
+`tests/unit/prd09GiftCards.test.ts` (normalizar y enmascarar el código, estado efectivo, errores, dedicatoria de una vez, aviso fiscal, monto del precio libre, resumen y XLSX sin el código, y guard estático de la migración: DEFINER + search_path, rol antes de buscar, código exacto, tope con lock, auditoría con hash, sin el código en la respuesta, grants y manifiesto), `tests/components/GiftCardsPos.test.tsx` (tarjeta con Code 128, ventana de impresión una por unidad con la dedicatoria, consulta enmascarada y canje al cliente, tope, botón del POS con aviso fiscal y monto) y `tests/integration/rls-gift-card-lookup.test.ts` (dueño y cajero consultan, solo lectura `forbidden`, otro negocio null, formato inválido, auditoría sin el código, usada tras el canje, 21ª consulta `rate_limited`). E2E `tests/e2e/gift-cards.spec.ts` (sólo stack local): marca el producto, vende, imprime (snapshot de texto de la tarjeta) y en otra venta consulta y canjea al cliente.
+
+---
+
+## ADR-302: create_sale aplica la seña de venta de una reserva con el pago `sena`, exacto, y la anulación la devuelve a `held` (PRD-13 · H30)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212180000_prd13_sena_create_sale.sql` · **Edge:** no · **Base:** ADR-299 (seña de venta), ADR-088 (pago `sena` de turnos), ADR-096 (create_sale entrega la reserva), ADR-187 (SEC-43), ADR-192 (PRD-62, última copia de create_sale)
+
+### Contexto
+
+PRD-12 deja las señas de venta (`reservation_deposits`) cobradas y `held`, pero `create_sale` sólo acepta el pago `sena` con un turno (`deposit_needs_appointment`): al cobrar el saldo de una reserva señada el cajero tendría que restar la seña a mano. La card pide recrear `create_sale` con bloques marcados, misma firma.
+
+### Decisión
+
+1. **Se recrea `create_sale`** (no hay otra forma: la guardia `deposit_needs_appointment` está dentro de la función y corre antes que cualquier trigger; un medio nuevo, p. ej. `sena_reserva`, obligaba a tocar el CHECK de `payments.method`, la tesorería, los textos de medios y los reportes). Copia EXACTA de `20270129100000_prd62_coupon_base` (última definición del repo, espejo de producción) con 5 bloques `-- PRD-13`; misma firma de 15 argumentos, SECURITY DEFINER, search_path y grants. `tests/unit/senasVenta.test.ts` compara las dos definiciones y sólo admite los bloques marcados.
+2. **El pago `sena` vale con el extra `{kind:'reservation', id}`**. Con la reserva bloqueada (después de sus validaciones de ADR-096) se bloquean sus señas `held` (`FOR UPDATE`) y lo disponible es `Σ(amount − applied − refunded − forfeited)`. El control es el mismo de los turnos: el pago `sena` tiene que ser **exactamente** `least(disponible, total)`; de menos, de más o sin pago `sena` → `deposit_mismatch:{expected, received}`. Turno con seña y reserva con seña en la misma venta → `deposit_appointment_and_reservation`.
+3. **Se aplican en la misma transacción**, después de grabar la venta y sus pagos: de la seña más vieja a la más nueva, `applied_amount`, `sale_id` y estado por `_reservation_deposit_status`; auditoría `reservation_deposit_applied`. Si la seña supera el total (descuento posterior), lo que sobra queda `held` para devolverla.
+4. **Aplicar no se gatea por plan**: la seña ya cobrada se respeta aunque el plan haya bajado (mismo criterio que devolverla, ADR-299). El gating de `senas_venta` sigue en cobrar la seña.
+5. **Stock**: sin cambios. La reserva queda `entregada` con la venta y su propia cantidad no cuenta como reservada (ADR-096): un solo descuento.
+6. **Idempotencia**: el reintento con la misma clave (SEC-43) vuelve con la venta grabada antes de bloquear las señas; la venta offline con seña no se registra sola: el medio `sena` no va offline (`method_not_allowed_offline`) y queda `needs_review` para el dueño. Una seña aplicada ya no es `held`.
+7. **Caja y fiscal**: la seña entró a la caja al cobrarla (`income` / `deposit_in`, ADR-299). En la venta va como medio `sena` (no efectivo): el arqueo no la cuenta dos veces, igual que la seña de turnos. El comprobante es por el total de la venta (la seña es un anticipo del mismo bien), igual que con los turnos. La tesorería ya imputa el medio `sena` de la venta contra Señas; el asiento del cobro de la seña de venta queda como lo dejó ADR-299 (a revisar si hace falta espejarlo con el de turnos).
+8. **Puntos (PRD-06)**: la seña no es venta y no acumula; la venta acumula una vez sobre su total (base = total − saldo a favor). Sin cambios en el trigger.
+9. **Anulación**: trigger `reservation_deposits_on_sale_void` (AFTER UPDATE OF status en `sales`, al pasar a `voided`; `void_sale` no se recrea): las señas aplicadas a esa venta vuelven a `held` (`applied_amount = 0`, `sale_id = null`, auditoría `reservation_deposit_unapplied`) y la reserva entregada pasa a `cancelada` (el stock ya volvió con la anulación; reabrirla volvería a comprometer stock que quizás ya se vendió). El dueño o el encargado devuelven la seña o la dan por perdida con las RPC de ADR-299. La devolución (parcial o total) no toca la seña: el reintegro sale por el medio que se elija en la devolución.
+
+### Riesgos
+
+- `stock_reservation_deliver` (entregar la reserva con una venta ya hecha, por número) no aplica la seña: queda `held` para devolverla. El POS (PRD-14) cobra por `create_sale` con el extra.
+- La copia parte del repo (PRD-62), no de un `pg_get_functiondef` leído en esta tanda: si producción tuviera otra versión, el deploy la pisa. El test de copia fiel lo acota a lo que está en el repo.
+- La reserva anulada queda `cancelada` con el `sale_id` de la venta anulada (para el historial).
+
+### Rollback
+
+Volver a aplicar la definición de `create_sale` de `20270129100000_prd62_coupon_base.sql` (misma firma) y `drop trigger reservation_deposits_on_sale_void on sales; drop function _reservation_deposits_on_sale_void();`. Las señas ya aplicadas quedan aplicadas (sus ventas existen).

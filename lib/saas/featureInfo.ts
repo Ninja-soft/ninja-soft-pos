@@ -172,6 +172,11 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     minPlan: "Pro",
     requires: ["promociones"],
   },
+  gift_cards: {
+    desc: "Gift cards: vendé tarjetas de regalo como un producto (monto fijo o libre). Cada unidad vendida emite un código único, sin cliente, que se canjea como un vale y queda como saldo a favor de quien la usa. Anular o devolver la venta anula las gift cards que no se usaron.",
+    impact: "Desactivado, no se pueden marcar productos como gift card ni venderlas. Las gift cards ya vendidas se siguen canjeando.",
+    minPlan: "Pro",
+  },
   aprobaciones_comerciales: {
     desc: "Aprobación de cambios comerciales: lo que un encargado cambia en promociones de alto impacto (por porcentaje o por monto) y en recargos o planes de cuotas queda pendiente hasta que el dueño lo aprueba, con vencimiento, aviso y todo el circuito auditado.",
     impact: "Desactivado, los cambios de los encargados se aplican directo, sin aprobación del dueño.",
@@ -277,6 +282,13 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     desc: "Cobros con Mercado Pago por QR y link de pago: conecta la cuenta del negocio, cobra con un QR único por venta en la caja del local o manda el link por WhatsApp. El Point (terminal) es una función aparte.",
     impact: "Sin esto no se puede cobrar con Mercado Pago ni vincular la cuenta del comercio.",
     minPlan: "Pro",
+  },
+  links_pago: {
+    desc: "Links de pago reutilizables de Mercado Pago: creás un link con título, monto fijo o abierto (lo elige quien paga), cantidad de usos y vencimiento, y lo compartís por WhatsApp, redes o mail. Cada pago queda registrado una sola vez, el link se cierra solo al llegar al tope de usos o al vencer, y si entra un pago de más (un link ya pagado, agotado o vencido) te avisa para revisarlo.",
+    impact: "Desactivado, no se pueden crear links reutilizables y los existentes dejan de abrir el pago. Los pagos que ya entraron quedan registrados.",
+    minPlan: "Pro",
+    requires: ["mercado_pago"],
+    needs: "La cuenta de Mercado Pago conectada en Configuración > Medios de pago.",
   },
   mercadopago_point: {
     desc: "Cobros con Mercado Point: terminal presencial de Mercado Pago para cobrar con tarjeta en el mostrador.",
@@ -445,6 +457,12 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     minPlan: "Pro",
     requires: ["stock"],
   },
+  senas_venta: {
+    desc: "Señas de venta: al reservar productos para un cliente cobrá una seña (efectivo, transferencia, tarjeta o QR, entra a tu caja) y la reserva se extiende. El stock queda apartado sin descontarse hasta que cobrás el saldo. Si el cliente no vuelve, el dueño o el encargado devuelven la seña o la dan por perdida, siempre con motivo.",
+    impact: "Desactivada, las reservas de stock no llevan seña: no se cobra nada al apartar (el servidor lo rechaza).",
+    minPlan: "Pro",
+    requires: ["reservas_stock"],
+  },
   alertas_margen: {
     desc: "Alertas de margen: productos que se venden bajo costo, bajo el precio mínimo o con margen menor al mínimo del negocio, con el precio sugerido para volver al mínimo y aviso en la campana cuando un costo nuevo deja un producto debajo.",
     impact: "Desactivado, no hay lista de márgenes bajos ni aviso cuando sube un costo (el servidor lo rechaza).",
@@ -572,6 +590,12 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     desc: "Grupos de clientes: segmenta clientes en grupos para precios, promociones o reportes por segmento.",
     impact: "Sin grupos no se puede segmentar la base de clientes ni aplicar reglas por grupo.",
     minPlan: "Pro",
+  },
+  fidelizacion: {
+    desc: "Fidelización con puntos: cada venta con cliente suma puntos según el monto (por ejemplo 1 punto cada $100), la anulación y las devoluciones los descuentan solas, los puntos pueden vencer y se canjean por saldo a favor. Niveles por puntos acumulados.",
+    impact: "Desactivado, las ventas no suman puntos y no se puede configurar el programa ni ajustar puntos. Los puntos ya ganados se conservan y las anulaciones y devoluciones los siguen descontando.",
+    minPlan: "Pro",
+    requires: ["clientes"],
   },
   clientes_360: {
     desc: "Ficha del cliente 360: en una página propia, todo lo del cliente: datos y datos fiscales, indicadores (total comprado, cantidad de compras, frecuencia, ticket promedio, última compra, sucursal de alta y compras por sucursal), segmentos automáticos (nuevo, frecuente, VIP, en riesgo, inactivo, con deuda), línea de tiempo unificada con filtros (ventas, devoluciones, cobranzas y movimientos de cuenta corriente, vales, cobros en espera, reintegros por Mercado Pago, contracargos y notas internas), productos y medios de pago preferidos, gráficos de compras por mes y exportación a Excel.",

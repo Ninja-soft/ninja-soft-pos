@@ -35,6 +35,7 @@ import {
   LifeBuoy,
   FileSignature,
   Sparkles,
+  Star,
 } from "lucide-react";
 import { ArcaIcon, MercadoLibreIcon, NubceoIcon, type SettingsIcon } from "./brandIcons";
 
@@ -72,6 +73,7 @@ export type SettingsSectionKey =
   | "garantias"
   | "impuestos"
   | "promociones"
+  | "fidelizacion"
   | "nubceo"
   | "api"
   | "envios"
@@ -324,6 +326,17 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
           "Promos por condiciones que el POS aplica solas y códigos de descuento que el cajero ingresa al cobrar.",
         icon: Percent,
         keywords: "descuento cupon codigo 2x1 3x2 oferta combo banco tarjeta segunda unidad",
+      },
+      // Fidelización con puntos (PRD-07 · ADR-298): gateada por plan.
+      {
+        key: "fidelizacion",
+        label: "Fidelización",
+        title: "Fidelización con puntos",
+        description:
+          "Cuántos puntos suma cada compra, cuánto vale un punto al canjearlo por saldo a favor, el canje mínimo, el vencimiento y los niveles.",
+        icon: Star,
+        feature: "fidelizacion",
+        keywords: "puntos fidelizacion lealtad canje saldo a favor niveles club clientes premios",
       },
       {
         key: "cuenta-corriente",
@@ -587,6 +600,8 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = SETTINGS_GROUPS.flatMap(
 /** Nombres alternativos aceptados en `?seccion=`. */
 export const SECTION_ALIASES: Record<string, SettingsSectionKey> = {
   cupones: "promociones",
+  puntos: "fidelizacion",
+  lealtad: "fidelizacion",
   backup: "backups",
   respaldo: "backups",
   ayuda: "soporte",

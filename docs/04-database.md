@@ -945,6 +945,34 @@ Migración `20270211130000_pay15_estado_transacciones`. Sin tablas ni índices n
 - [x] Vista `payment_transactions_v` (`security_invoker`): una fila por transacción. `source = 'intent'` (cada `mp_payment_intents`, con su pago `payments.reference = intent`) o `'payment'` (cobro `debit` / `credit` / `qr` sin intent). Columnas: `id`, `tenant_id`, `store_id`, `intent_id`, `payment_id`, `sale_id`, `provider_key`, `method`, `amount`, `refunded` (reintegros hechos: `mp_refunds` approved / in_process, tablas del medio en `refunded` sin repetir la pata, devoluciones `origin = 'provider'` de `payment_disputes`), `state`, `intent_status`, `card_brand`, `card_last4` (nada más de la tarjeta), `in_dispute`, `settled_at` (línea de liquidación `matched` o `payments.reconciled_at`), `created_at`, `updated_at`. Filtra la RLS de las tablas base; para `authenticated` sólo dueño / encargado o `internal_scope()`. Sólo SELECT.
 - [x] `payment_tx_state(intent_status, amount, refunded, open_dispute, chargeback_lost, settled)` (IMMUTABLE): `iniciada | autorizada | rechazada | reversada | anulada | conciliada | en_disputa`; con cobro gana `en_disputa > reversada > conciliada > autorizada`. Espejo en `lib/payments/txState.ts`.
 
+## 8.23 Extensión H55: fidelización con puntos (PRD-06, ADR-294)
+
+Migración `20270212100000_prd06_puntos`. No recrea `create_sale`.
+
+- [x] `loyalty_programs(tenant_id, is_active, amount_per_point, points_per_step, rounding floor|round|ceil, expiry_days, point_value, tiers jsonb, created_by, updated_by, deleted_at)`: uno vigente por negocio (único parcial). RLS de lectura por negocio (`internal_scope()` para el staff); escritura sólo por `loyalty_program_save` (`config.edit`, feature `fidelizacion`, auditado).
+- [x] `customer_points_ledger(tenant_id, customer_id, kind earn|redeem|expire|reverse|adjust, points, sale_id, return_id, amount, reason, expires_at, created_by)`: append-only (UPDATE rechazado por trigger, sin grants de escritura). Saldo = Σ points. Únicos parciales: un `earn` por venta, una reversa de anulación por venta y una por devolución. RLS de lectura por negocio + `customers.view`.
+- [x] Constraint triggers diferidos: `sales_loyalty_accrue` (AFTER INSERT, completed con cliente), `sales_loyalty_status` (completed acredita, voided revierte el resto) y `sale_returns_loyalty_reverse` (reversa proporcional acumulada).
+- [x] RPC `customer_points_balance(cliente)`, `loyalty_points_adjust(cliente, puntos, motivo)`; `loyalty_expire_points(límite)` sólo service_role, por pg_cron `loyalty-expire-daily`. Espejo puro en `lib/loyalty/points.ts`.
+
+## 8.24 Extensión H55: canje de puntos a saldo a favor (PRD-07, ADR-298)
+
+Migración `20270212140000_prd07_canje_puntos`. No recrea `create_sale` ni toca gift cards.
+
+- [x] `loyalty_programs.min_redeem_points` (canje mínimo, default 1, CHECK 1..1.000.000). `loyalty_program_save` acepta la clave.
+- [x] `customer_points_ledger.client_request_id` (único parcial por negocio: idempotencia del canje) y `store_credit_movement_id` (FK al saldo a favor generado, con índice). CHECK: ambas sólo en `redeem`.
+- [x] RPC `loyalty_redeem(cliente, puntos, clave)`: `sales.create` + `customers.view`, feature `fidelizacion`, bloqueo FOR UPDATE de la fila del cliente, saldo disponible ≥ puntos, `redeem` en el libro + `store_credit_movements` por puntos × `point_value`, `audit_logs` (`loyalty_points_redeemed`). Misma clave = mismo resultado (`replayed`).
+- [x] `customer_points_balance` suma `available` (saldo − vencido sin escribir), `tier_points` y `program.min_redeem_points`. `customer_360_timeline` suma el tipo `points`.
+
+## 8.25 Extensión H30: seña de venta sobre reservas de stock (PRD-12, ADR-299)
+
+Migración `20270212150000_prd12_sena`. No recrea `create_sale` ni `stock_reservation_create` / `stock_reservation_cancel`.
+
+- [x] `reservation_deposits` (espejo de `appointment_deposits`): reserva, cliente, sucursal y turno donde entró, medio, monto, `applied_amount` / `refunded_amount` / `forfeited_amount` (CHECK suma ≤ monto), estado `held` / `applied` / `refunded` / `forfeited`, `client_request_id` (único parcial por negocio), motivo y autor de devolución o pérdida. RLS por negocio + RESTRICTIVE por sucursal (la de la caja o la de la reserva); el negocio sólo lee. Índice en cada FK. Sin baja lógica: es un registro de plata (como las señas de turnos).
+- [x] RPC `reservation_deposit_create(reserva, monto, medio, clave, referencia, turno, vence)`: `sales.create`, features `senas_venta` + `reservas_stock`, bloqueo de la reserva, señas ≤ valor de la reserva, movimiento de caja (`income` efectivo / `deposit_in` otros), extiende `expires_at` (default 7 días, tope 30, nunca acorta), `audit_logs`. Misma clave = misma seña (`replayed`).
+- [x] `stock_reservation_create_with_deposit(...)`: reserva + seña en una transacción (el stock se compromete una vez, en `stock_reservation_items`).
+- [x] `reservation_deposit_refund(seña, motivo, turno)` (dueño o encargado, sale de su caja) y `reservation_deposit_forfeit(seña, motivo)` (dueño o encargado, sólo con la reserva cancelada o vencida; sin movimiento de caja). Vencer o cancelar la reserva libera el stock y deja la seña `held`.
+- [ ] Aplicar la seña al cobrar el saldo en `create_sale` (PRD-13) y la UI del POS (PRD-14).
+
 ## 9. Migraciones iniciales sugeridas
 
 Orden recomendado de migraciones para el Hito 0:

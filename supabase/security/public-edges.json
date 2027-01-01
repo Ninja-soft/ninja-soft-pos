@@ -138,6 +138,15 @@
       "notes": "MP Orders API (QR dinámico y Point). x-signature con system_settings.mp_webhook_signature_mode (hoy report: anota y sigue). Re-lee la order con el token del negocio; processed + monto exacto + external_reference. 503 ante fallas transitorias (PAY-27). Handler en _shared/mpWebhookHandlers.ts (tests/unit/mpWebhooks.test.ts)."
     },
     {
+      "name": "mp_payment_link",
+      "auth": ["link_token"],
+      "ipLimit": true,
+      "bodyLimit": true,
+      "unitTest": "tests/unit/paymentLinks.test.ts",
+      "tasks": [],
+      "notes": "PAY-25 (ADR-300). Página pública /pagar/l/<id> de un link de pago reutilizable: el uuid del link es la credencial. info devuelve título, monto, marca y estado; checkout sólo si el link está vivo (no anulado, no vencido a la hora del servidor, con usos) y con links_pago + mercado_pago (tenant_has_feature_for), arma la preferencia de Checkout Pro con el token del negocio. No acredita nada: el pago lo verifica mp_webhook (?link=). 60/min por IP; cuerpo hasta 4 KB."
+    },
+    {
       "name": "mp_token_broker",
       "auth": ["api_key"],
       "ipLimit": true,
@@ -153,7 +162,7 @@
       "bodyLimit": true,
       "unitTest": "tests/unit/publicEdgesMalicious.test.ts",
       "tasks": ["SEC-32"],
-      "notes": "MP Checkout Pro (?intent=) y contracargos / reclamos. x-signature en modo report (SEC-60); re-consulta el pago con el token del negocio; 503 ante fallas transitorias (PAY-27). Handler en _shared/mpWebhookHandlers.ts (tests/unit/mpWebhooks.test.ts)."
+      "notes": "MP Checkout Pro (?intent=), links reutilizables (?link=, PAY-25: exige external_reference = link y monto exacto si es fijo; registra con _payment_link_record, uno por pago) y contracargos / reclamos. Un segundo pago de un ?intent ya aprobado queda como pago extra (_mp_intent_extra_payment). x-signature en modo report (SEC-60); re-consulta el pago con el token del negocio; 503 ante fallas transitorias (PAY-27). Handler en _shared/mpWebhookHandlers.ts (tests/unit/mpWebhooks.test.ts)."
     },
     {
       "name": "nave_webhook",

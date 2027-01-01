@@ -15,6 +15,13 @@
       "sig": "_acc_tax_subject_mappings(p_tenant uuid)"
     },
     {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_account_link_collect(p_intent uuid, p_actor uuid, p_source text)"
+    },
+    {
       "anon": true,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
@@ -1244,6 +1251,69 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_loyalty_accrue(p_sale uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_ledger_append_only()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_loyalty_points_for(p_amount numeric, p_amount_per_point numeric, p_points_per_step integer, p_rounding text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_returns_after_insert()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_reverse_return(p_return uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_reverse_sale(p_sale uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_sales_after_insert()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_loyalty_sales_after_status()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_loyalty_tiers_ok(p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_margin_assert()"
     },
     {
@@ -1433,7 +1503,21 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_mp_intent_extra_payment(p_intent uuid, p_mp_payment_id text, p_amount numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_mp_intent_transition(p_intent uuid, p_status text, p_mp_payment_id text, p_only_pending boolean, p_audit_action text, p_actor uuid, p_audit_after jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_mp_payment_review_notify(p_tenant uuid, p_reason text, p_amount numeric, p_mp_payment_id text)"
     },
     {
       "anon": false,
@@ -1637,6 +1721,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_payment_fee_rules_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_payment_link_record(p_link uuid, p_mp_payment_id text, p_amount numeric, p_paid_at timestamp with time zone, p_env text)"
     },
     {
       "anon": false,
@@ -2400,6 +2491,27 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_report_guard(p_cap text, p_feature text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reservation_deposit_json(p_dep reservation_deposits, p_expires timestamp with time zone, p_replayed boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reservation_deposit_status(p_amount numeric, p_applied numeric, p_refunded numeric, p_forfeited numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_reservation_deposits_on_sale_void()"
     },
     {
       "anon": false,
@@ -3856,6 +3968,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "account_jsonb_merge(a jsonb, b jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "account_link_cancel(p_intent uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "account_link_retry(p_intent uuid)"
     },
     {
       "anon": false,
@@ -5912,6 +6038,13 @@
       "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "customer_points_balance(p_customer uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "customer_search(p_q text, p_limit integer)"
     },
@@ -6604,6 +6737,13 @@
     {
       "anon": false,
       "authenticated": false,
+      "config": "search_path=public, extensions, pg_temp",
+      "secdef": false,
+      "sig": "gen_gift_card_code()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "gen_voucher_code()"
@@ -6649,6 +6789,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "get_tenant_smtp()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, extensions, pg_temp",
+      "secdef": true,
+      "sig": "gift_card_lookup(p_code text)"
     },
     {
       "anon": false,
@@ -8101,6 +8248,34 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "loyalty_expire_points(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "loyalty_points_adjust(p_customer uuid, p_points integer, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "loyalty_program_save(p_program jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "loyalty_redeem(p_customer uuid, p_points integer, p_client_request_id uuid)"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -8875,6 +9050,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "move_table_order(p_order_id uuid, p_target_table_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "mp_payment_review_resolve(p_intent uuid)"
     },
     {
       "anon": false,
@@ -9676,6 +9858,20 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "payment_link_cancel(p_link uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "payment_link_create(p_title text, p_amount numeric, p_max_uses integer, p_expires_at timestamp with time zone, p_store_id uuid)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -9715,6 +9911,27 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "payment_secrets_store_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "payment_provider_alert_key(p_provider text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\"",
+      "secdef": false,
+      "sig": "payment_provider_alert_rules()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=\"\",statement_timeout=5s,lock_timeout=2s",
+      "secdef": true,
+      "sig": "payment_provider_alerts_collect()"
     },
     {
       "anon": false,
@@ -11400,7 +11617,7 @@
       "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
-      "secdef": false,
+      "secdef": true,
       "sig": "redeem_store_credit_voucher(p_code text, p_customer_id uuid, p_store_id uuid)"
     },
     {
@@ -11591,6 +11808,27 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "require_supervisor(p_action text, p_amount numeric, p_ref uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reservation_deposit_create(p_reservation_id uuid, p_amount numeric, p_method text, p_client_request_id uuid, p_reference text, p_cash_shift_id uuid, p_expires_at timestamp with time zone)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reservation_deposit_forfeit(p_deposit_id uuid, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reservation_deposit_refund(p_deposit_id uuid, p_reason text, p_cash_shift_id uuid)"
     },
     {
       "anon": false,
@@ -12739,6 +12977,13 @@
       "config": "search_path=public, extensions, pg_temp",
       "secdef": true,
       "sig": "stock_reservation_create(p_store_id uuid, p_items jsonb, p_customer_name text, p_customer_id uuid, p_customer_phone text, p_customer_doc text, p_channel text, p_expires_at timestamp with time zone, p_notes text, p_origin_store_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "stock_reservation_create_with_deposit(p_store_id uuid, p_items jsonb, p_customer_name text, p_amount numeric, p_method text, p_client_request_id uuid, p_customer_id uuid, p_customer_phone text, p_customer_doc text, p_expires_at timestamp with time zone, p_notes text, p_reference text, p_cash_shift_id uuid)"
     },
     {
       "anon": false,
@@ -14152,6 +14397,27 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_mpi_account_link_collect()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_mpi_account_link_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_mpi_payment_link_paid()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_onboarding_nudge_event()"
     },
     {
@@ -14167,6 +14433,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_order_item_price()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_payment_links_audit()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_payment_links_guard()"
     },
     {
       "anon": false,
@@ -14418,6 +14698,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_products_gift_card()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_products_margin_watch()"
     },
     {
@@ -14516,7 +14803,21 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "trg_sale_items_gift_card_issue()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "trg_sale_return_items_dispatches()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sale_return_items_gift_card()"
     },
     {
       "anon": false,
@@ -14566,6 +14867,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_sales_fiscal_intent()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_sales_gift_card_void()"
     },
     {
       "anon": false,
@@ -14678,6 +14986,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_stock_transfers_dispatch()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_store_credit_vouchers_gift_guard()"
     },
     {
       "anon": false,
@@ -15989,6 +16304,15 @@
     },
     {
       "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "customer_points_ledger",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
@@ -16602,6 +16926,15 @@
       "authenticated": "s",
       "columns": {},
       "kind": "r",
+      "name": "loyalty_programs",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
       "name": "margin_alert_settings",
       "policies": 1,
       "rls": true
@@ -17184,11 +17517,29 @@
     },
     {
       "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "payment_links",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",
       "name": "payment_plans",
       "policies": 7,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "payment_provider_alerts",
+      "policies": 1,
       "rls": true
     },
     {
@@ -18187,6 +18538,15 @@
       "columns": {},
       "kind": "r",
       "name": "remitos",
+      "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "reservation_deposits",
       "policies": 2,
       "rls": true
     },

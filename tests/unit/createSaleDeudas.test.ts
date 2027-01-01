@@ -90,6 +90,8 @@ describe("migración 20261108200000", () => {
   // PRD-62 (ADR-192) recrea create_sale copiando la de SEC-43 con bloques
   // marcados (tests/unit/couponBase.test.ts lo compara).
   const PRD62 = "20270129100000_prd62_coupon_base.sql";
+  // PRD-13 (ADR-302) copia la de PRD-62 con bloques marcados (tests/unit/senasVenta.test.ts).
+  const PRD13 = "20270212180000_prd13_sena_create_sale.sql";
   // PAY-20 (ADR-067, adenda) recrea return_sale_v2 copiando la de ADR-093 con
   // un parámetro opcional más y bloques marcados (tests/unit/pay20Migration.test.ts lo compara).
   const PAY20 = "20270207170000_pay20_reintegro_medio_original.sql";
@@ -106,6 +108,7 @@ describe("migración 20261108200000", () => {
         f !== ADR151 &&
         f !== SEC43 &&
         f !== PRD62 &&
+        f !== PRD13 &&
         f !== PAY20 &&
         f !== PAY21,
     )
@@ -136,7 +139,7 @@ describe("migración 20261108200000", () => {
       .join("\n")
       .replace(/\s+/g, " ");
 
-  it("es la última definición de create_sale y de return_sale_v2 (salvo las copias de ADR-093, ADR-096, ADR-116, ADR-151, SEC-43 y PRD-62)", () => {
+  it("es la última definición de create_sale y de return_sale_v2 (salvo las copias de ADR-093, ADR-096, ADR-116, ADR-151, SEC-43, PRD-62 y PRD-13)", () => {
     for (const s of later) {
       expect(s).not.toMatch(/function (public\.)?create_sale\(/);
       expect(s).not.toMatch(/function (public\.)?return_sale_v2\(/);

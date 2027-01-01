@@ -77,6 +77,30 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PAY-25 (ADR-300): links de pago reutilizables; dueño / encargado leen (escriben RPC, Edge y triggers).
+  payment_links: {
+    migration: "20270212160000_pay25_links_reutilizables.sql",
+    sql: "revoke all on payment_links from anon, authenticated;\ngrant select on payment_links to authenticated;",
+  },
+  // PRD-12 (ADR-299): señas de venta sobre reservas de stock; el negocio sólo lee (escriben las RPC).
+  reservation_deposits: {
+    migration: "20270212150000_prd12_sena.sql",
+    sql: "revoke all on reservation_deposits from anon, authenticated;\ngrant select on reservation_deposits to authenticated;",
+  },
+  // PRD-06 (ADR-294): programa y libro de puntos; el negocio sólo lee (escriben triggers y RPC).
+  loyalty_programs: {
+    migration: "20270212100000_prd06_puntos.sql",
+    sql: "revoke all on loyalty_programs from anon, authenticated;\ngrant select on loyalty_programs to authenticated;",
+  },
+  customer_points_ledger: {
+    migration: "20270212100000_prd06_puntos.sql",
+    sql: "revoke all on customer_points_ledger from anon, authenticated;\ngrant select on customer_points_ledger to authenticated;",
+  },
+  // PAY-17 (ADR-293): alarmas de proveedor caído; el negocio sólo lee (escribe el recolector).
+  payment_provider_alerts: {
+    migration: "20270211160000_pay17_alarma_proveedor.sql",
+    sql: "revoke all on table public.payment_provider_alerts from anon, authenticated;\ngrant select on table public.payment_provider_alerts to authenticated;",
+  },
   // PAY-15 (ADR-290): vista del estado central de transacciones; el negocio sólo lee.
   payment_transactions_v: {
     migration: "20270211130000_pay15_estado_transacciones.sql",

@@ -49,6 +49,7 @@ import {
 } from "@/modules/customers/account";
 import { AccountLocked } from "@/components/account/AccountLocked";
 import { CollectModal } from "@/components/account/CollectModal";
+import { AccountCuponButton, AccountLinkButton, AccountLinkModal } from "@/components/account/AccountLinkModal";
 import { AccountActionModal, type AccountAction } from "@/components/account/AccountActionModal";
 import { FinancialCreditNoteModal, type FinancialCreditTarget } from "@/components/sales/FinancialCreditNoteModal";
 import { useRolePermissions } from "@/lib/permissions/useRole";
@@ -114,6 +115,10 @@ export default function CustomerAccountPage() {
   const enabled = useFeature("cuenta_corriente");
   const cobranza = useFeature("cc_cobranza");
   const punitorios = useFeature("cc_punitorios");
+  // PAY-23: cobro de la deuda por link de Mercado Pago.
+  const mpEnabled = useFeature("mercado_pago");
+  // PAY-24: cupón Rapipago / Pago Fácil por la deuda.
+  const cuponEnabled = useFeature("cupones_efectivo");
   const { data: me } = useMyTenant();
   const canManage = Boolean(me?.canManage);
 
@@ -127,6 +132,8 @@ export default function CustomerAccountPage() {
   });
   const m = useAccountMutations();
   const [collectOpen, setCollectOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkMode, setLinkMode] = useState<"link" | "cupon">("link");
   const [action, setAction] = useState<AccountAction | null>(null);
   // PLT-53: nota de crédito por importe sin factura asociada.
   const perms = useRolePermissions();
@@ -223,6 +230,25 @@ export default function CustomerAccountPage() {
                 <Button onClick={() => setCollectOpen(true)}>
                   <HandCoins size={16} /> Cobrar
                 </Button>
+                <AccountLinkButton
+                  canManage={canManage}
+                  mpEnabled={mpEnabled}
+                  balance={Number(st.balance)}
+                  onOpen={() => {
+                    setLinkMode("link");
+                    setLinkOpen(true);
+                  }}
+                />
+                <AccountCuponButton
+                  canManage={canManage}
+                  mpEnabled={mpEnabled}
+                  cuponEnabled={cuponEnabled}
+                  balance={Number(st.balance)}
+                  onOpen={() => {
+                    setLinkMode("cupon");
+                    setLinkOpen(true);
+                  }}
+                />
                 {canManage && (
                   <Button variant="secondary" onClick={() => setAction({ type: "adjust", customerId: st.customer.id })}>
                     <SlidersHorizontal size={16} /> Ajuste
@@ -511,6 +537,17 @@ export default function CustomerAccountPage() {
         onOpenChange={setCollectOpen}
         customerId={st?.customer.id ?? null}
         customerName={st?.customer.name ?? ""}
+      />
+      <AccountLinkModal
+        open={linkOpen}
+        onOpenChange={setLinkOpen}
+        customerId={st?.customer.id ?? null}
+        customerName={st?.customer.name ?? ""}
+        customerPhone={st?.customer.phone ?? null}
+        customerEmail={st?.customer.email ?? null}
+        businessName={me?.name ?? null}
+        balance={Number(st?.balance ?? 0)}
+        mode={linkMode}
       />
       <AccountActionModal action={action} onOpenChange={(o) => !o && setAction(null)} />
       <FinancialCreditNoteModal target={creditTarget} onOpenChange={(o) => !o && setCreditTarget(null)} />

@@ -139,12 +139,20 @@ describe("TenantMoraPanel (ficha interna)", () => {
 
 describe("MoraConfigView", () => {
   it("políticas, escalera con su línea de tiempo y feriados", () => {
+    // El simulador calcula desde "hoy" (todayAR). Fijamos el reloj para que el
+    // resultado no dependa del día en que corre CI (falló el 01-01, feriado).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-14T15:00:00Z"));
+    try {
     render(<MoraConfigView />);
     expect(screen.getAllByText(/Estándar/).length).toBeGreaterThan(0);
     expect(screen.getByText("Día 10")).toBeTruthy();
     expect(screen.getByText("Día de la Soberanía Nacional")).toBeTruthy();
     // Simulador con el ejemplo de la spec: $ 50.000 a 45 días al 5 %.
     expect(screen.getAllByText(/3\.750,00/).length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

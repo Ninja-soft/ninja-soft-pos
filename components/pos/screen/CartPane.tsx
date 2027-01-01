@@ -12,6 +12,7 @@ import {
   Package,
   Plus,
   ShoppingBag,
+  Star,
   Tag,
   Ticket,
   Trash2,
@@ -320,6 +321,14 @@ export interface CartSummaryProps {
   storeCredit: number;
   onCustomer: () => void;
   onVoucher: () => void;
+  /** PRD-09 (ADR-301): vender o consultar una gift card (sólo con la feature). */
+  onGiftCard?: () => void;
+  /**
+   * PRD-07 (ADR-298): puntos del cliente elegido (sólo con la feature y el
+   * programa activo). null = no se muestra el chip.
+   */
+  points?: { available: number; tier: string | null; canRedeem: boolean } | null;
+  onRedeemPoints?: () => void;
   packsEnabled: boolean;
   onSellPack: () => void;
   subtotal: number;
@@ -421,6 +430,17 @@ export function CartSummary(p: CartSummaryProps) {
         >
           <Ticket size={18} aria-hidden />
         </button>
+        {p.onGiftCard && (
+          <button
+            type="button"
+            onClick={p.onGiftCard}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-fg-4 text-muted-foreground transition-colors hover:bg-fg-6 hover:text-foreground"
+            aria-label="Gift card"
+            title="Gift card"
+          >
+            <CreditCard size={18} aria-hidden />
+          </button>
+        )}
         {p.packsEnabled && (
           <button
             type="button"
@@ -433,6 +453,34 @@ export function CartSummary(p: CartSummaryProps) {
           </button>
         )}
       </div>
+
+      {/* Puntos de fidelización del cliente (PRD-07) */}
+      {p.customer && p.points && (
+        <div className="flex items-center gap-1.5" data-testid="pos-points-chip">
+          <span className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-lg bg-fg-4 px-3 text-[13px]">
+            <Star size={15} className="shrink-0 text-warning" aria-hidden />
+            <span className="truncate font-medium tabular-nums">
+              {p.points.available.toLocaleString("es-AR")} puntos
+            </span>
+            {p.points.tier && (
+              <span className="shrink-0 rounded-md bg-ninja-gold/15 px-1.5 py-0.5 text-[11px] font-semibold text-warning">
+                {p.points.tier}
+              </span>
+            )}
+          </span>
+          {p.onRedeemPoints && (
+            <button
+              type="button"
+              onClick={p.onRedeemPoints}
+              disabled={!p.points.canRedeem}
+              title={p.points.canRedeem ? undefined : "No llega al canje mínimo"}
+              className="flex h-11 shrink-0 items-center gap-1.5 rounded-lg bg-fg-4 px-3 text-xs font-semibold text-foreground transition-colors hover:bg-fg-6 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Gift size={15} aria-hidden /> Canjear y usar como saldo
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Totales */}
       <div className="px-1">

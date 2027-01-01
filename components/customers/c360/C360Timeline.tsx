@@ -11,6 +11,7 @@ import {
   Paperclip,
   Receipt,
   RotateCcw,
+  Star,
   StickyNote,
   Ticket,
   Wallet,
@@ -45,6 +46,7 @@ const ICON: Record<TimelineKind, LucideIcon> = {
   note: StickyNote,
   change: History,
   attachment: Paperclip,
+  points: Star,
 };
 
 // Campos que cambiaron en una edición de la ficha (presentador de ADR-160).

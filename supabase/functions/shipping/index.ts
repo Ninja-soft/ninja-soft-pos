@@ -557,6 +557,8 @@ Deno.serve(withJobLog("shipping-worker", async (req: Request) => {
         if (cp.length !== 4) return json({ error: "invalid_postal_code" }, 400);
         // Correo Argentino busca sucursales por provincia (LOG-01).
         const province = typeof body.province === "string" ? body.province.trim().slice(0, 60) : "";
+        // Envíopack lista las sucursales del correo del servicio elegido (LOG-03).
+        const serviceCode = typeof body.service_code === "string" ? body.service_code.trim().slice(0, 80) : "";
         const connId = await connectionFor(admin, {
           tenant_id: tenantId,
           store_id: body.store_id,
@@ -567,7 +569,7 @@ Deno.serve(withJobLog("shipping-worker", async (req: Request) => {
         if (!cred) return json({ error: "carrier_not_connected" }, 400);
         try {
           const points = await withTimeout(
-            adapter.listPoints({ ...cred, fetch: fetcher, now: () => new Date() }, { postal_code: cp, ...(province ? { province } : {}) }),
+            adapter.listPoints({ ...cred, fetch: fetcher, now: () => new Date() }, { postal_code: cp, ...(province ? { province } : {}), ...(serviceCode ? { service_code: serviceCode } : {}) }),
             CARRIER_TIMEOUT_MS,
             adapter.name,
           );

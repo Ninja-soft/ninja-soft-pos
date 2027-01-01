@@ -62,6 +62,11 @@
 // tenant_branding.invoice_style SIN escribir. La respuesta suma
 // pending_action {kind:'invoice_style', proposal_id, patch, expires_at, sig}
 // firmado con HMAC (10 min); aplicarlo es del usuario (PLT-03).
+//
+// APLICAR (PLT-03 · ADR-322): body { action:'apply_pending_action',
+// pending_action:{kind, proposal_id, patch, expires_at, sig} } verifica firma,
+// tenant, usuario, vencimiento y un solo uso, y escribe tenant_branding con el
+// cliente DEL USUARIO (RLS + trigger de plan). Ver _shared/aiApplyInvoiceStyle.ts.
 // =============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
@@ -92,6 +97,8 @@ import {
   resolvePendingActionSecret,
   signPendingAction,
 } from "../_shared/aiPendingAction.ts";
+import { applyPendingInvoiceStyle, supabaseApplyDeps } from "../_shared/aiApplyInvoiceStyle.ts";
+import { userHasCapability } from "../_shared/capabilities.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -1412,6 +1419,22 @@ Deno.serve(async (req: Request) => {
         },
         403,
       );
+    }
+
+    // ── PLT-03 (ADR-322): aplicar una propuesta de diseño confirmada ─────────
+    // Requiere el addon (arriba) pero no gasta cuota ni llama al proveedor.
+    if (body.action === "apply_pending_action") {
+      const out = await applyPendingInvoiceStyle(
+        body.pending_action,
+        supabaseApplyDeps(admin, userClient, {
+          tenantId,
+          userId: user.id,
+          secret: await resolvePendingActionSecret(serviceKey),
+          canEdit: () =>
+            userHasCapability(admin, tenantId, user.id, "config.edit", ["owner", "manager"], member.role),
+        }),
+      );
+      return json(out.body, out.status);
     }
 
     // ── Toggle activo/inactivo del addon ────────────────────────────────────

@@ -419,6 +419,7 @@ const NAMED: Record<string, string> = {
   industry_preset_applied: "Preset de rubro aplicado",
   industry_preset_roles_applied: "Roles sugeridos por el rubro creados",
   business_profile_applied: "Perfil de negocio aplicado",
+  invoice_style_applied_by_ai: "Diseño de comprobantes aplicado desde el Asistente IA",
   invite_code_created: "Código de invitación creado",
   invite_code_deleted: "Código de invitación eliminado",
   invite_code_redeemed: "Código de invitación canjeado",

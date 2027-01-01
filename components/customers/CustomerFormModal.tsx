@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/Toast";
 import { DniScanModal } from "@/components/customers/DniScanModal";
 import { CustomerPricingFields } from "@/components/customers/CustomerPricingFields";
 import { CustomerFiscalFields } from "@/components/customers/CustomerFiscalFields";
+import { FceObligadoToggle } from "@/components/customers/FceObligadoToggle";
 import { PadronVerify } from "@/components/customers/PadronVerify";
 import { padronToCustomer, type FiscalVerification, type PadronPersona } from "@/lib/customers/padron";
 import type { ParsedDni } from "@/lib/customers/dniParse";
@@ -273,6 +274,12 @@ export function CustomerFormModal({
           onJurisdiction={(v) => setValue("iibb_jurisdiction", v, { shouldDirty: true })}
           selectCls={selectCls}
         />
+        {isEdit && customer && (
+          <FceObligadoToggle
+            customerId={customer.id}
+            initial={Boolean((customer as { fce_obligado?: boolean | null }).fce_obligado)}
+          />
+        )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Input
             label={`Email${star("email")}`}

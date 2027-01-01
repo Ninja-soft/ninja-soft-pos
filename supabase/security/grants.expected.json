@@ -368,6 +368,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_arca_fce_applies(p_flag boolean, p_enabled boolean, p_cbu text, p_letter text, p_doc_tipo integer, p_obligado boolean, p_amount numeric, p_min numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_arca_prior_credits(p_doc uuid)"
     },
@@ -566,6 +573,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_catalog_unit_price(p_list uuid, p_adj numeric, p_product uuid, p_variant uuid, p_base numeric)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_cbu_valid(p text)"
     },
     {
       "anon": false,
@@ -4881,6 +4895,34 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "arca_fce_cbte_tipo(p_letter text, p_kind text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_fce_flag_on(p_tenant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_fce_get()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_fce_settings_save(p_enabled boolean, p_cbu text, p_alias text, p_transfer text, p_payment_days integer, p_min_amount numeric, p_min_from date)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -6054,6 +6096,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "customer_search_text(p_name text, p_document text, p_phone text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "customer_set_fce_obligado(p_customer_id uuid, p_obligado boolean)"
     },
     {
       "anon": false,
@@ -14229,6 +14278,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": false,
+      "sig": "trg_customers_fce_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
       "sig": "trg_customers_fiscal()"
     },
     {
@@ -14314,6 +14370,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_dispatches_scan_gate()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_fiscal_documents_fce()"
     },
     {
       "anon": false,

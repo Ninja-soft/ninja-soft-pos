@@ -51,7 +51,8 @@ insert into feature_flags (key, description, default_enabled) values
 ('negative_stock_warning',   '[all] Avisar al vender producto sin stock.', true),
 ('force_customer_on_sale',   '[per_tenant] Obligar a asignar cliente a cada venta.', false),
 ('dark_mode_only',           '[per_tenant] Forzar modo oscuro.', false),
-('arca_debit_notes',         '[per_tenant] Notas de débito ARCA (FIS-012). Apagada hasta validar en homologación.', false)
+('arca_debit_notes',         '[per_tenant] Notas de débito ARCA (FIS-012). Apagada hasta validar en homologación.', false),
+('arca_fce',                 '[per_tenant] FCE MiPyME ARCA (FIS-015, tipos 201 a 213). Apagada hasta validar en homologación.', false)
 on conflict (key) do update set
   description = excluded.description,
   default_enabled = excluded.default_enabled;

@@ -30,6 +30,7 @@ import { Dot, Term } from "./shared";
 import { ArcaIcon } from "@/components/settings/brandIcons";
 import { ArcaModeCard } from "./ModeSwitch";
 import { TicketModeCard } from "./TicketModeCard";
+import { FceSettingsCard } from "./FceSettingsCard";
 
 type Tab = "asistente" | "monitor" | "ajustes";
 
@@ -68,6 +69,7 @@ export function ArcaSettings() {
           <TicketModeCard config={config} canWrite={canWrite} />
         </div>
       )}
+      {config.settings && <FceSettingsCard canWrite={canWrite} />}
       <Disclosure
         title="Qué facturas vas a emitir y qué necesitás de ARCA"
         icon={<FileText size={15} />}

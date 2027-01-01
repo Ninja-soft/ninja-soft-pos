@@ -531,6 +531,19 @@ export function arcaErrorMessage(e: unknown): string {
   const msg = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e ?? "");
   const map: [RegExp, string][] = [
     [/feature_not_in_plan/, "Tu plan no incluye la facturación electrónica."],
+    // FIS-015: FCE MiPyME.
+    [/feature_disabled: arca_fce/, "La FCE MiPyME todavía no está habilitada para tu negocio."],
+    [/fce_invalid_cbu/, "El CBU no es válido: son 22 números y los dígitos verificadores tienen que cerrar."],
+    [/fce_invalid_alias/, "El alias tiene que tener de 6 a 20 letras, números, puntos o guiones."],
+    [/fce_invalid_transfer/, "Elegí cómo se transfiere la FCE: SCA o ADC."],
+    [/fce_invalid_payment_days/, "Los días de vencimiento van de 0 a 365."],
+    [/fce_invalid_min_amount/, "El monto mínimo tiene que ser mayor a cero."],
+    [/fce_cbu_required/, "Para emitir FCE cargá el CBU del negocio."],
+    [/fce_min_amount_required/, "Para emitir FCE cargá el monto mínimo vigente de tu actividad."],
+    [/fce_letter_not_supported/, "La FCE sólo existe para las letras A, B y C."],
+    [/customer_without_cuit/, "El cliente necesita CUIT para recibir FCE."],
+    [/customer_not_found/, "No encontramos el cliente."],
+    [/use_customer_set_fce_obligado/, "La marca FCE del cliente se cambia desde su ficha."],
     [/feature_disabled: arca_debit_notes/, "Las notas de débito todavía no están habilitadas para tu negocio."],
     [/owner_required/, "Sólo el dueño puede pasar a facturar en real."],
     [/forbidden/, "Sólo el dueño o un encargado pueden hacer esto."],

@@ -153,6 +153,19 @@ export const HUMAN_ERRORS: Record<string, { title: string; action: string }> = {
     title: "La nota de débito no tiene la factura asociada",
     action: "Hacé la nota de débito desde el detalle de una venta con factura aprobada.",
   },
+  // FIS-015 · FCE MiPyME.
+  fce_receptor_sin_cuit: {
+    title: "La FCE necesita la CUIT del cliente",
+    action: "Cargá la CUIT del cliente (una FCE va siempre a una empresa con CUIT) y reprocesá.",
+  },
+  fce_sin_cbu: {
+    title: "La FCE no tiene el CBU del negocio",
+    action: "Cargá el CBU en Facturación electrónica → FCE MiPyME y reprocesá.",
+  },
+  fce_sin_factura_asociada: {
+    title: "La nota de la FCE no tiene la factura asociada",
+    action: "Las notas de crédito y débito de una FCE se hacen sobre la FCE aprobada.",
+  },
   nota_debito_sin_importe: {
     title: "La nota de débito no tiene importe",
     action: "Volvé a hacerla con un importe mayor a cero.",

@@ -44,6 +44,8 @@ export interface ReturnItemInput {
   quantity: number;
   // restock: legacy (return_sale H29). En return_sale_v2 el destino lo fija el motivo.
   restock?: "stock" | "review" | "discard";
+  // PRD-15: depósito de la sucursal donde entra esta línea (pisa el del motivo).
+  warehouse_id?: string | null;
 }
 
 export type Sale = Tables<"sales">;
@@ -66,6 +68,8 @@ export interface ReturnReason {
   stock_destination: StockDestination;
   sort: number;
   is_active: boolean;
+  /** PRD-15: depósito por defecto (null = el destino de stock decide). */
+  warehouse_id?: string | null;
   deleted_at: string | null;
   created_at: string;
 }
@@ -76,6 +80,8 @@ export interface ReturnReasonInput {
   stock_destination: StockDestination;
   sort: number;
   is_active: boolean;
+  /** PRD-15: depósito por defecto. Sin la clave no se toca (base sin la migración). */
+  warehouse_id?: string | null;
 }
 
 export const STOCK_DESTINATIONS: { value: StockDestination; label: string; hint: string }[] = [
@@ -100,6 +106,7 @@ function reasonPayload(input: Partial<ReturnReasonInput>): Record<string, unknow
   if (input.stock_destination !== undefined) out.stock_destination = input.stock_destination;
   if (input.sort !== undefined) out.sort = input.sort;
   if (input.is_active !== undefined) out.is_active = input.is_active;
+  if (input.warehouse_id !== undefined) out.warehouse_id = input.warehouse_id || null;
   return out;
 }
 
@@ -393,7 +400,8 @@ export const salesApi = {
   // comprobante con código único (+ scoping de sucursales) — todo auditado.
   returnV2: async (input: {
     saleId: string;
-    items: { sale_item_id: string; quantity: number }[];
+    /** PRD-15: warehouse_id opcional por línea (pisa el depósito del motivo). */
+    items: { sale_item_id: string; quantity: number; warehouse_id?: string | null }[];
     reasonId: string | null;
     refund: "cash" | "store_credit";
     customerId?: string | null;
@@ -507,6 +515,8 @@ export interface ReturnV2Result {
   rest_amount?: number;
   /** PAY-20: medio de esa parte (mercadopago, talo, ualabis, dlocalgo) o null. */
   refund_provider?: string | null;
+  /** PRD-15: depósito del motivo resuelto en la sucursal (null = sin depósito). */
+  warehouse_id?: string | null;
 }
 
 // Política de devolución + validez de vale (pos_settings, sección Devoluciones).

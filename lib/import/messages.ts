@@ -62,6 +62,9 @@ const CODES: Record<string, string> = {
   variant_not_allowed: "Ese producto no tiene variantes: usá el SKU del producto.",
   import_cuit_invalid: "La CUIT no es válida: tiene que tener 11 dígitos y el dígito verificador correcto.",
   import_terms_invalid: "El plazo de pago tiene que ser un número entero de días entre 0 y 365.",
+  // PRD-15: depósito por defecto del motivo de devolución.
+  return_reason_warehouse_archived: "Ese depósito está archivado.",
+  return_reason_warehouse_invalid: "Ese depósito no es de tu negocio.",
   import_supplier_ambiguous: "Hay más de un proveedor sin CUIT con esa razón social: poné la CUIT para saber cuál actualizar.",
   // PRD-16: traslados.
   import_transfer_origin_not_found: "No hay ninguna sucursal ni depósito con ese nombre o código en el origen.",

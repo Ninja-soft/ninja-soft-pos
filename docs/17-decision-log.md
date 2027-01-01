@@ -11360,6 +11360,50 @@ H21b pide un "router con fallback". Con PAY-13 la hoja de cobro ya distingue `pr
 
 Revertir el PR. Los `config.fallback` guardados quedan inertes (nadie los lee).
 
+## ADR-312: Depósito por defecto según el motivo de devolución (PRD-15 · H33 / F11)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270215100000_prd15_deposito_motivo` · **Edge:** no · **Base:** ADR-085 (depósitos como desglose de la sucursal, deuda b), ADR-136 (depósitos vendibles), ADR-046 (Σ sucursales = total), ADR-308 (reversión de motivos importados), ADR-083 (auditoría inmutable)
+
+### Contexto
+
+ADR-085 dejó como deuda (b) el depósito por defecto por tipo de devolución: los motivos con destino `warehouse`, `review` o `loss` no reingresan stock, y llevarlos al depósito Devoluciones obliga a sumarlos a la sucursal. `return_reasons` no tenía depósito.
+
+### Decisión
+
+1. **`return_reasons.warehouse_id`** (FK nullable a `warehouses`, índice parcial). **null = como hoy**: el destino de stock decide. El motivo es del negocio y el depósito es de una sucursal.
+2. **Trigger `trg_return_reasons_warehouse`** (BEFORE INSERT / UPDATE OF `warehouse_id`, `tenant_id`; SECURITY DEFINER): el depósito tiene que ser del mismo negocio (`return_reason_warehouse_invalid`) y no estar archivado (`return_reason_warehouse_archived`); elegir uno exige la feature **`depositos`** (`feature_not_in_plan: depositos`). Cada cambio deja `audit_logs` `return_reason_warehouse_set` con el antes y el después. La escritura sigue siendo la de siempre (RLS de dueño o encargado sobre la tabla).
+3. **`return_sale_v2`** (copia de `20270207210000_pay21_devolucion_payway`, bloques `PRD-15`, misma firma y grants): depósito efectivo de cada línea = `coalesce(p_items[].warehouse_id, motivo.warehouse_id, comportamiento actual)`.
+   - Con depósito la unidad **reingresa a la sucursal** (total del producto o de la variante + `stock_movements` `return` con la sucursal) y se suma a ese depósito con `warehouse_apply` (en el salón no suma aparte: se calcula). Así el invariante de ADR-046 y el desglose de ADR-085 quedan intactos y lo devuelto a Devoluciones o Merma no se vende (no es vendible por tipo, ADR-136). `sale_return_items.restock` queda `stock` y `sale_return_items.warehouse_id` guarda el depósito.
+   - **Motivo con depósito de otra sucursal:** en la sucursal de la devolución se usa el del mismo tipo si hay uno solo (el salón de ésta si era un salón); si no, como hoy.
+   - **Sin la feature** (bajó de plan) el depósito del motivo se ignora; el de la línea se rechaza. El de la línea tiene que ser de la sucursal de la devolución (`warehouse_store_mismatch`, `warehouse_not_found`).
+   - Kits y productos sin control de stock: como hoy.
+   - `return_created` y `return_restock` llevan el depósito (`warehouse_id`, `warehouse_source` = `line` / `reason`); la respuesta suma `warehouse_id` (el del motivo resuelto).
+   - `exchange_sale` llama a `return_sale_v2`: el cambio hereda el depósito sin recrearse.
+4. **Import:** `_import_return_reasons_run` (copia de `20270214100000_prd18_reversion_importaciones`, bloques `PRD-15`) suma las columnas **Depósito** (código o nombre) y **Sucursal del depósito** (vacía = la principal). Vacío no toca el depósito; "Ninguno" lo quita. El export de la base completa las llena.
+5. **UI:** Configuración → Motivos de devolución (`ReturnReasonsModal`) suma el selector "Depósito donde entra" en el alta y la edición, y muestra el depósito de cada motivo. Sólo con la feature: sin ella no se consultan los depósitos ni se manda la columna. Mobile-first (el selector ocupa el ancho en el celular).
+6. **Clasificación:** sin feature nueva. Reusa `depositos` (OPTIONAL, ya en `features`, `plans.limits.modules`, `featureInfo.ts` y la comparación de planes); el gating real está en el trigger y en `return_sale_v2`.
+
+### Alternativas descartadas
+
+- **Depósito por sucursal en una tabla `return_reason_warehouses`:** más exacto para negocios con varias sucursales, pero más UI y casi siempre alcanza con "el del mismo tipo". Queda como mejora si un negocio lo pide.
+- **Cambiar el significado de `stock_destination = 'warehouse'`** para que entre al depósito Devoluciones: cambia lo que pasa con los motivos ya configurados (la tarjeta exige que sin depósito nada cambie).
+- **Dejar la unidad fuera de la sucursal y sólo anotar el depósito:** rompe el desglose (el depósito tendría más que la sucursal).
+
+### Deuda y riesgos
+
+- `return_sale` (H29, motivo de texto) no cambia: no tiene motivo del catálogo.
+- El POS todavía no ofrece elegir el depósito por línea (la RPC ya lo acepta).
+- Deshacer una importación de motivos (ADR-308) no restaura el depósito anterior: la imagen de la fila no lo incluye (sumarlo cambiaría el hash de los lotes ya aplicados).
+- Lo devuelto a un depósito suma a `products.stock`; como el resto de los depósitos no vendibles, la venta valida contra el salón (ADR-088) y no lo vende.
+
+### Verificación
+
+`tests/unit/prd15DepositoMotivo.test.ts` (las copias son la definición viva + sólo lo marcado, última definición, columnas, trigger y gating), `tests/unit/returnReasonWarehouse.test.ts` (espejo de la resolución, opciones del selector, plantilla y mensajes), `tests/components/ReturnReasonsWarehouse.test.tsx` (selector sólo con la feature, alta y edición con depósito), `tests/integration/prd15-deposito-motivo.test.ts` (devolución con "Fallado" entra a Devoluciones sin tocar el salón; regresión sin depósito; la línea pisa al motivo; trigger de negocio, archivo y feature; import con dry-run, apply y "Ninguno"). Se ajustaron los tests de "última definición" de PAY-20, PAY-21 y ADR-093.
+
+### Rollback
+
+Revertir el PR y una migración que recree `return_sale_v2` y `_import_return_reasons_run` desde sus migraciones de origen y borre el trigger. Las columnas nullables pueden quedar (nadie las lee).
+
 ---
 
 ## ADR-313: Importar traslados de stock por XLSX con dry-run y lote reversible (PRD-16 · H34 / TX-4)

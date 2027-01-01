@@ -7,6 +7,8 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
+import { getCurrentTenantId } from "@/lib/supabase/currentUser";
+import { tenantScoped } from "@/lib/supabase/tenantScoped";
 import type {
   Warehouse,
   WarehouseDifferenceReason,
@@ -79,6 +81,19 @@ export const warehousesApi = {
     if (error && MISSING_CONFIG_COLS.test(error.message)) ({ data, error } = await run(WH_COLS));
     if (error) throw error;
     return (data ?? []) as unknown as Warehouse[];
+  },
+
+  /** PRD-15: depósitos activos de todas las sucursales (el motivo de devolución es del negocio). */
+  listAll: async (): Promise<(Warehouse & { store_name: string })[]> => {
+    const tenantId = await getCurrentTenantId();
+    if (!tenantId) return [];
+    const { data, error } = await tenantScoped(from("warehouses").select(`${WH_COLS}, store:stores(name)`), tenantId)
+      .is("deleted_at", null)
+      .order("sort")
+      .order("name");
+    if (error) throw error;
+    type Row = Warehouse & { store: { name: string } | null };
+    return ((data ?? []) as unknown as Row[]).map(({ store, ...w }) => ({ ...w, store_name: store?.name ?? "Sucursal" }));
   },
 
   /** ADR-136: depósitos de otras sucursales habilitados para `storeId` y vínculos de los de `storeId`. */
@@ -251,6 +266,15 @@ export function useWarehouses(storeId: string | null) {
     queryKey: ["warehouses", storeId],
     queryFn: () => warehousesApi.list(storeId!),
     enabled: Boolean(storeId),
+  });
+}
+
+/** PRD-15: depósitos de todas las sucursales (selector del motivo de devolución). */
+export function useAllWarehouses(enabled = true) {
+  return useQuery({
+    queryKey: ["warehouses", "all"],
+    queryFn: () => warehousesApi.listAll(),
+    enabled,
   });
 }
 

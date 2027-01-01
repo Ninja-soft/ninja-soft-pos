@@ -97,6 +97,8 @@ describe("migración 20261108200000", () => {
   const PAY20 = "20270207170000_pay20_reintegro_medio_original.sql";
   // PAY-21 la vuelve a copiar con 'payway' (tests/unit/pay21Migration.test.ts).
   const PAY21 = "20270207210000_pay21_devolucion_payway.sql";
+  // PRD-15 (ADR-312) copia la de PAY-21 con bloques marcados (tests/unit/prd15DepositoMotivo.test.ts).
+  const PRD15 = "20270215100000_prd15_deposito_motivo.sql";
   const later = readdirSync(DIR)
     .filter(
       (f) =>
@@ -110,7 +112,8 @@ describe("migración 20261108200000", () => {
         f !== PRD62 &&
         f !== PRD13 &&
         f !== PAY20 &&
-        f !== PAY21,
+        f !== PAY21 &&
+        f !== PRD15,
     )
     .map((f) => readFileSync(join(DIR, f), "utf8"));
   const adr093 = readFileSync(join(DIR, ADR093), "utf8");

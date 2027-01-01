@@ -11128,3 +11128,33 @@ Por proveedor con API: primer cobro y devolución real (`docs/payments/primer-co
 ### Tests
 
 `tests/unit/pay22ProviderRefunds.test.ts` (planes, re-consulta, respuestas, registro y textos), `tests/unit/paymentContracts.test.ts` (fixtures de respuesta de Mobbex y Getnet), `tests/components/ProviderRefundWizard.test.tsx` (el paso Reintegro muestra "Se devuelve desde el panel de …").
+
+## ADR-306: Importaciones reversibles: lotes con imagen previa de productos y clientes, y `import_revert` con dry-run (PRD-17 · H34 / TX-4)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270213120000_prd17_importaciones_reversibles` · **Edge:** no · **Base:** ADR-078 (motor único de importación XLSX, dry-run NJDRY), ADR-052 (`internal_scope()`), ADR-219 (manifiesto de RPC × rol)
+
+### Contexto
+
+Las importaciones se auditaban "por lote; reversión pendiente": `import_*` dejaba una entrada en `audit_logs` por llamada y nada más, así que una planilla equivocada se corregía a mano fila por fila.
+
+### Decisión
+
+1. **Lote = una llamada aplicada.** `import_products` e `import_customers` (misma firma) pasan por `_import_with_batch`: con `p_apply = true` corren las guardas, crean `import_batches` (entidad, archivo, usuario, conteos, estado `applied` / `partially_reverted` / `reverted`) y fijan `ninja.import_batch` (local a la transacción) antes de `_import_exec`, que no cambia. El dry-run no crea lote. La UI manda el archivo en tramos de 250 filas, así que un archivo grande deja varios lotes; la respuesta trae `batch_id` y el cliente junta `batchIds` (`mergeServerResults`) para que la pantalla de PRD-18 los deshaga juntos.
+2. **Imagen previa por fila.** `_import_products_run` y `_import_customers_run` (copias de 20261104100100 con bloques `-- PRD-17`) registran cada fila aplicada en `import_batch_rows` (`entity_id`, `create` | `update`, `before` = imagen de los campos importables, null al crear, y `after_hash` = md5 de la imagen recién aplicada, releída después de los triggers). La auditoría `imported` ahora lleva `batch_id`.
+3. **"Nadie lo tocó después" = mismo hash, no `updated_at`.** La tarjeta pedía comparar `updated_at` con el del lote, pero una venta o un ajuste de stock tocan la fila (stock, `updated_at`) sin cambiar nada importado, y la decisión por defecto dice que las ventas posteriores no impiden la baja. Se compara la imagen de los campos importables (+ `deleted_at`, así una baja manual cuenta como cambio). Con ventas posteriores (productos en `sale_items`, clientes en `sales`) se revierte igual con el aviso `had_sales`.
+4. **`import_revert(p_batch_id, p_apply default false)`**, dry-run con la misma técnica NJDRY. Recorre las filas pendientes de la última a la primera: lo creado pasa a baja lógica (`deleted_at`, nunca DELETE), lo actualizado vuelve campo por campo a `before`, lo cambiado después queda "omitido: cambiado después" (`skipped_changed`), lo que ya no existe `skipped_missing` y una escritura que falla (p. ej. el código de barras lo tomó otro producto) `error`. Estado del lote: todo revertido → `reverted`; algo → `partially_reverted`.
+5. **Idempotente.** Lo revertido nunca se vuelve a tocar; lo omitido o con error se reintenta en la siguiente reversión; un lote `reverted` contesta `already_reverted` sin escribir ni auditar. El lote se bloquea `FOR UPDATE`.
+6. **Plazo: 30 días** desde el lote (`import_revert_expired`), decisión por defecto de la tarjeta.
+7. **Auditoría `import_reverted`** (entity_type = entidad, entity_id = lote) con los conteos, en cada reversión aplicada.
+8. **Plan y permisos: sin feature nueva.** Revertir es parte de importar: mismas guardas (`_import_guard`: negocio, dueño o encargado, `importacion_excel`) antes de leer el lote, y la feature de la entidad (`productos` / `clientes`). El cajero no importa ni revierte. Manifiesto: `import_revert` con mínimo `manager`.
+9. **Seguridad.** RLS por negocio (`current_tenant_id()` o `internal_scope()`) + policy RESTRICTIVE de rol (dueño, encargado o staff en el panel interno: `before` trae datos de clientes). Sólo SELECT para `authenticated`; sin policies ni grants de escritura (sin DELETE). Todas las funciones con `search_path` fijo; las helpers sin grant.
+
+### Consecuencias
+
+- Categorías y marcas creadas por el import no se revierten (quedan en el catálogo).
+- El stock inicial de un producto creado no se toca: la baja lógica lo saca del catálogo. Stock, listas, sucursales, garantías y motivos son PRD-18, igual que la UI "Deshacer".
+- Las demás `import_*` no dejan lote (`_import_audit` escribe `batch_id: null`).
+
+### Rollback
+
+Migración nueva que vuelva `import_products` / `import_customers` a llamar a `_import_exec` directo y restaure `_import_products_run` / `_import_customers_run` / `_import_audit` de 20261104100100. Las tablas pueden quedar (sólo lectura).

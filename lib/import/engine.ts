@@ -65,8 +65,9 @@ export function mergeServerResults(parts: ServerImportResult[]): ServerImportRes
       skipped: acc.skipped + (p.skipped ?? 0),
       errors: acc.errors + (p.errors ?? 0),
       rows: acc.rows.concat(p.rows ?? []),
+      batchIds: (acc.batchIds ?? []).concat(p.batch_id ? [p.batch_id] : (p.batchIds ?? [])),
     }),
-    { applied: false, created: 0, updated: 0, skipped: 0, errors: 0, rows: [] },
+    { applied: false, created: 0, updated: 0, skipped: 0, errors: 0, rows: [], batchIds: [] },
   );
 }
 

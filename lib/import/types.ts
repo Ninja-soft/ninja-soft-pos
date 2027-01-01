@@ -115,6 +115,12 @@ export interface ServerImportResult {
   skipped: number;
   errors: number;
   rows: ServerRowOutcome[];
+  /**
+   * Lote reversible que dejó la aplicación (PRD-17, ADR-306; hoy productos y
+   * clientes). Un envío = un lote; `batchIds` junta los de todos los tramos.
+   */
+  batch_id?: string | null;
+  batchIds?: string[];
 }
 
 /** Fila del archivo con su destino final (validación local + servidor). */

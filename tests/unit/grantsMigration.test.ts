@@ -77,6 +77,15 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PRD-17 (ADR-306): lotes de importación reversibles; dueño / encargado leen (escriben las RPC).
+  import_batches: {
+    migration: "20270213120000_prd17_importaciones_reversibles.sql",
+    sql: "revoke all on import_batches from anon, authenticated;\ngrant select on import_batches to authenticated;",
+  },
+  import_batch_rows: {
+    migration: "20270213120000_prd17_importaciones_reversibles.sql",
+    sql: "revoke all on import_batch_rows from anon, authenticated;\ngrant select on import_batch_rows to authenticated;",
+  },
   // PAY-25 (ADR-300): links de pago reutilizables; dueño / encargado leen (escriben RPC, Edge y triggers).
   payment_links: {
     migration: "20270212160000_pay25_links_reutilizables.sql",

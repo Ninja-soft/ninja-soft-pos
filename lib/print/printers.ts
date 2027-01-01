@@ -15,7 +15,9 @@
 import type { PrintDocType, PrintPaper, PrintProfile } from "./profiles";
 import { PRINT_DOC_META } from "./profiles";
 
-export type PrinterKind = "thermal_58" | "thermal_80" | "a4" | "label" | "kitchen";
+// HW-04: "zpl" = Zebra (u otra térmica ZPL) para etiquetas de envío y de
+// Mercado Libre. No entra en kindsFor: nunca se elige para tickets.
+export type PrinterKind = "thermal_58" | "thermal_80" | "a4" | "label" | "kitchen" | "zpl";
 export type PrinterConnection = "browser" | "network" | "usb" | "bluetooth";
 
 export interface Printer {
@@ -39,6 +41,7 @@ export const PRINTER_KIND_LABEL: Record<PrinterKind, string> = {
   a4: "A4 / láser / PDF",
   label: "Etiquetadora",
   kitchen: "Comandera (cocina / barra)",
+  zpl: "Zebra (ZPL) · etiquetas de envío",
 };
 
 export const PRINTER_CONNECTION_LABEL: Record<PrinterConnection, string> = {
@@ -50,7 +53,7 @@ export const PRINTER_CONNECTION_LABEL: Record<PrinterConnection, string> = {
 
 /** Papel que imprime cada tipo de impresora. */
 export function paperOf(kind: PrinterKind): PrintPaper {
-  if (kind === "thermal_58" || kind === "label") return "58";
+  if (kind === "thermal_58" || kind === "label" || kind === "zpl") return "58";
   if (kind === "a4") return "a4";
   return "80";
 }

@@ -5,7 +5,7 @@
 ## 1. Qué hace
 
 - **Configuración > Envíos**: conectar cada logística con las credenciales del contrato del negocio, para todo el negocio o para una sucursal (la sucursal pisa al negocio, como los medios de pago). Botón **Probar** antes de guardar. Ambiente de prueba o producción.
-- **Envíos** (menú Operación): crear un envío desde una venta del POS (por número de venta), un pedido o a mano; cotizar entre las logísticas conectadas de la sucursal; elegir servicio (a domicilio o a sucursal o punto de retiro); imprimir la etiqueta (PDF por el navegador o ZPL a la cola de impresión del equipo); seguimiento con línea de tiempo; cancelar; filtros por estado, logística y sucursal; impresión por lote.
+- **Envíos** (menú Operación): crear un envío desde una venta del POS (por número de venta), un pedido o a mano; cotizar entre las logísticas conectadas de la sucursal; elegir servicio (a domicilio o a sucursal o punto de retiro); imprimir la etiqueta (PDF por el navegador, o ZPL directo a una Zebra registrada por el puente local: **Imprimir lote en Zebra**, un trabajo por etiqueta y sin diálogo; sin Zebra o sin puente se descarga el `.zpl`, HW-04 · ADR-317); seguimiento con línea de tiempo; cancelar; filtros por estado, logística y sucursal; impresión por lote.
 - **Simulador de envíos**: disponible en cualquier negocio con Envíos, sin contrato. Sirve para probar todo el circuito y capacitar al personal. Las etiquetas dicen "Etiqueta de prueba". Escenarios por el nombre del destinatario: `[rechazo]`, `[caido]`, `[timeout]`, `[ausente]`.
 
 Plan: Envíos está desde **Pro** (feature `envios`). Andreani, Correo Argentino y OCA desde Pro; Envíopack (agregador) desde Business.

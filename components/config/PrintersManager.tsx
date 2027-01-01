@@ -75,7 +75,7 @@ type Draft = {
   notes: string;
 };
 
-const KINDS: PrinterKind[] = ["thermal_80", "thermal_58", "a4", "label", "kitchen"];
+const KINDS: PrinterKind[] = ["thermal_80", "thermal_58", "a4", "label", "kitchen", "zpl"];
 const CONNECTIONS: PrinterConnection[] = ["browser", "network", "usb", "bluetooth"];
 
 export function PrintersManager({ storeFilter }: { storeFilter?: string | null }) {
@@ -281,6 +281,13 @@ export function PrintersManager({ storeFilter }: { storeFilter?: string | null }
               onChange={(e) => setDraft({ ...draft, address: e.target.value })}
               placeholder="192.168.0.50:9100 (red) o COM3 (USB / serie)"
             />
+            {draft.kind === "zpl" && (
+              <Callout tone="neutral">
+                Zebra (ZPL): las etiquetas de envío y de Mercado Libre salen directo por el puente local, una por
+                trabajo y sin diálogo. Poné la IP de la Zebra (se usa el puerto 9100) o su puerto COM. Sin puente
+                emparejado en la PC, se descarga el archivo .zpl.
+              </Callout>
+            )}
             <Input label="Notas" value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} />
             <label className="flex items-center gap-2 text-sm">
               <Switch checked={draft.active} onCheckedChange={(v) => setDraft({ ...draft, active: v })} label="Activa" />

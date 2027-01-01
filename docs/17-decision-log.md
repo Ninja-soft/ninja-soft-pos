@@ -11527,3 +11527,40 @@ H23 tenía "QR de pago" en `[ ]`. El escáner del POS (`useScanner`) ya intercep
 ### Rollback
 
 Revertir el PR: no hay migración ni Edge.
+
+## ADR-317: ZPL directo a una Zebra por el puente local: etiquetas de envío y de Mercado Libre en lote, sin diálogo (HW-04 · H124 / F19 y H22 / F10)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** sí (`20270216110000_hw04_zpl_zebra.sql`, sólo el CHECK de `printers.kind`) · **Edge:** no · **Base:** ADR-049 (impresoras por sucursal), ADR-053 / ADR-101 (puente local y cola de impresión), ADR-103 (Envíos), ADR-104 (etiquetas ML)
+
+### Contexto
+
+`enqueueZplLabel` (`lib/shipping/print.ts`) encolaba `etiqueta_envio` con `printerId="simulator"`: el ZPL sólo lo "imprimía" el Mostrador simulado del Diagnóstico. Mercado Libre encolaba `doc:"label"` a `printerId="label"` (tampoco una impresora) y además descargaba el archivo. El driver del puente (HW-01) ya manda bytes crudos a `IP:9100` o a un COM y no pregunta papel a las etiquetas (`wantsStatusQuery`), pero no había forma de registrar una Zebra ni de usarla.
+
+### Decisión
+
+1. **Tipo de impresora nuevo `zpl`** ("Zebra (ZPL) · etiquetas de envío") en `lib/print/printers.ts` y en el alta de impresoras. No entra en `kindsFor`: nunca se elige para tickets, Z ni etiquetas de producto. Migración que sólo amplía el CHECK de `printers.kind`; la RLS de `printers` no cambia.
+2. **Sin transporte ni comando nuevo en el puente.** El ZPL viaja por el mismo mensaje `data` (base64) del protocolo v1 (`open` tcp/serial → `data` → `close`). Compatibilidad: cualquier puente v1 sirve; no hay versión mínima nueva. Respaldo: si no hay Zebra registrada o el puente no está emparejado en la PC, se **descarga el archivo `.zpl`** (decisión por defecto de la tarjeta); ML sigue pudiendo pedir PDF con el selector de formato.
+3. **Qué Zebra** (`lib/print/zebra.ts`, puro): tipo `zpl`, activa, de la sucursal/caja del equipo y con una dirección que el puente entiende. Se usa la elegida en este equipo (localStorage `ninja-zebra-printer`, la impresora es de la PC), si no la de la caja y después la de la sucursal. Con más de una aparece un selector.
+4. **Un trabajo por etiqueta.** `splitZplLabels` parte el lote en bloques `^XA…^XZ` y `sendZpl` encola cada uno como `etiqueta_envio` a la Zebra (`Lote de envíos (3/50)`). Un corte a mitad del lote reintenta sólo esa etiqueta. El procesador del layout (`PrintQueueHost`, HW-03) los toma porque la ruta es `bridge`: salen solos, sin diálogo.
+5. **"Busy" entre etiquetas.** El puente atiende una conexión por vez y la libera al cerrarse el WebSocket anterior; en un lote la siguiente llegaba antes y recibía `busy` (medido contra el puente real: 4 de 5). `BridgePrintDriver` ahora reintenta `busy` hasta 10 veces cada 150 ms dentro del mismo intento, en lugar de gastar un intento de la cola con 2 s de espera. Un puerto ocupado de verdad sigue fallando con reintento de la cola.
+6. **Pantallas:** Envíos suma **Imprimir lote en Zebra** (o **Descargar ZPL** sin Zebra); el detalle del envío, **Imprimir en Zebra**; Mercado Libre con formato ZPL usa la misma acción. Las etiquetas de producto (`LabelStudio`) no cambian.
+7. **FLAG-OPERATIVO:** registrar una Zebra es una elección del negocio sin costo de plan; Envíos sigue gateado por `envios` y ML por su propia feature. Sin key en `features`.
+
+### Alternativas descartadas
+
+- **Comando `raw` nuevo en el puente:** `data` ya es crudo; sumar un mensaje obligaba a versionar el puente sin ganar nada.
+- **Un solo trabajo con el lote entero:** un corte reimprime las 50 etiquetas.
+- **Reusar el tipo `label`:** las etiquetadoras registradas hoy pueden ser ESC/POS de 58 mm; mandarles ZPL imprime basura.
+
+### Consecuencias
+
+- Una Zebra USB emparejada por Web Serial en la PC también imprime por la cola, pero el plan de salida exige el puente (camino por defecto); sin puente se descarga.
+- El CHECK nuevo tiene que estar aplicado antes de registrar una Zebra (el front viejo no ofrece el tipo, el nuevo sobre una base sin migrar falla al guardar con el error de siempre).
+
+### Verificación
+
+`tests/unit/zebraZpl.test.ts`: filtro y elección de Zebra, nunca para tickets, ruta `bridge` sin pregunta de papel, `splitZplLabels`, descarga sin Zebra / sin puente / sin storage, **criterio H124: 50 etiquetas encoladas → 50 trabajos `impreso`** por cola + router + `BridgePrintDriver` contra el puente fake de HW-01 (sin DLE EOT hacia la Zebra), reintento corto de `busy`, y contra el puente real con una Zebra falsa en TCP (Node 22). `tests/components/ZebraBatchButton.test.tsx`: descargar sin Zebra, lote con una, selector con varias, deshabilitado. `tests/unit/bridgePrintDriver.test.ts` sigue verde.
+
+### Rollback
+
+Revertir el PR. La migración se deja (ampliar un CHECK no rompe nada); si hiciera falta, pasar las impresoras `zpl` a `label` y restaurar el CHECK anterior.

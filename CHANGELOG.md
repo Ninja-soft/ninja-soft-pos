@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Envíos y Mercado Libre · etiquetas ZPL directo a una Zebra por el puente local, en lote y sin diálogo (HW-04 · ADR-317).** En Configuración → Impresoras hay un tipo nuevo **Zebra (ZPL)** (IP de la Zebra al puerto 9100, o su COM). Con una Zebra registrada y el puente emparejado en la PC, **Imprimir lote en Zebra** en Envíos (y **Imprimir en Zebra** en el detalle, y la acción ZPL de Mercado Libre) manda un trabajo por etiqueta a la cola del equipo, que sale solo por el puente. Si hay varias Zebras se elige cuál y el equipo la recuerda. Sin Zebra o sin puente se descarga el archivo `.zpl`, como antes. El puente no cambia (mismo protocolo v1); el driver reintenta un instante cuando el puente todavía está soltando la etiqueta anterior. Migración `20270216110000_hw04_zpl_zebra.sql` (sólo amplía el CHECK de `printers.kind`, no recrea funciones). Sin Edges.
+
 ---
 
 ## [0.2.21] - 2027-01-01

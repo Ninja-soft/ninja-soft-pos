@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.2.19",
+    "date": "2027-01-01",
+    "time": "06:34",
+    "title": "Seña en la caja, importaciones reversibles y FCE MiPyME",
+    "changes": [
+      "Reservá con seña desde la caja, imprimí el comprobante y cobrá el saldo desde Reservas.",
+      "Las importaciones de productos y clientes ahora quedan guardadas en lotes que se pueden revertir.",
+      "Devoluciones: para Mobbex, Nave, GO Cuotas y Getnet te indicamos cómo devolver desde el panel de cada proveedor.",
+      "Factura de Crédito Electrónica MiPyME (FCE) disponible para activar por negocio, en etapa de validación."
+    ]
+  },
+  {
     "version": "0.2.18",
     "date": "2027-01-01",
     "time": "02:18",

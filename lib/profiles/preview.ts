@@ -28,8 +28,11 @@ export const PLAN_FEATURE_LABELS: Record<string, string> = {
   cuenta_corriente: "Cuenta corriente de clientes",
   medidas_bultos: "Medidas y bultos",
   listas_precios: "Listas de precios",
+  listas_precios_pro: "Listas de precios profesionales",
+  presupuestos: "Presupuestos",
   agenda: "Agenda de turnos",
   packs: "Packs y sesiones",
+  agenda_senas: "Señas de turnos",
   pos_quick_keys_pro: "Teclas rápidas Pro",
   balanza: "Balanza y códigos pesables",
 };

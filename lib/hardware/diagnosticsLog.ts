@@ -21,6 +21,7 @@ export type HardwareArea =
   | "customer_display"
   | "cash_drawer"
   | "scale"
+  | "pole_display"
   | "environment";
 
 export type DiagResult = "ok" | "warn" | "error" | "info";
@@ -42,6 +43,7 @@ export const AREA_LABELS: Record<HardwareArea, string> = {
   customer_display: "Pantalla del cliente",
   cash_drawer: "Cajón de dinero",
   scale: "Balanza",
+  pole_display: "Visor de cliente",
   environment: "Entorno",
 };
 

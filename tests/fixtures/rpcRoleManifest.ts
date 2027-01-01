@@ -469,7 +469,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "quote_share(p_id uuid)": { min: "cashier" },
   "redeem_invite_code(p_code text, p_tenant_id uuid)": { min: "cashier" },
   "redeem_store_credit_voucher(p_code text, p_customer_id uuid, p_store_id uuid)": { min: "cashier" },
-  "register_hardware_set(p_register_id uuid, p_scale jsonb, p_drawer jsonb)": { min: "manager" },
+  "register_hardware_set(p_register_id uuid, p_scale jsonb, p_drawer jsonb, p_pole_display jsonb)": { min: "manager" },
   "register_heartbeat(p_register_id uuid, p_info jsonb, p_app_version text)": { min: "member", note: "Telemetría de la caja (quién la está usando): cualquier miembro con acceso a la sucursal; no mueve dinero ni stock (OPS-27b)." },
   "register_production(p_product_id uuid, p_qty numeric, p_notes text, p_store_id uuid)": { min: "cashier" },
   "register_stock_waste(p_product_id uuid, p_qty numeric, p_loss_reason text, p_notes text, p_store_id uuid)": { min: "cashier" },

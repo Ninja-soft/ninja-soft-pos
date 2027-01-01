@@ -165,6 +165,7 @@ import {
 import type { CartLine } from "@/modules/pos/store";
 import { Modal } from "@/components/ui/Modal";
 import { usePosHardware } from "@/modules/hardware/pos";
+import { usePoleDisplayMirror } from "@/modules/hardware/pole";
 import { scaleLine } from "@/lib/barcode/scaleLabel";
 import { ScaleLiveWeight } from "@/components/hardware/ScaleLiveWeight";
 import { PosDrawerButton } from "@/components/hardware/PosDrawerButton";
@@ -1257,6 +1258,8 @@ function PosPageInner() {
 
   // Balanza y cajón de esta caja con las reglas de su sucursal (ADR-063).
   const posHw = usePosHardware(register?.id ?? null, register?.store_id ?? null, hasShift);
+  // Visor de cliente de 2 líneas de esta caja (HW-05 · ADR-318): apagado por defecto.
+  usePoleDisplayMirror(posHw.hw, posHw.store.poleDisplayEnabled, displayBranding.businessName);
 
   // Publica el estado a la pantalla del cliente (H25).
   useEffect(() => {

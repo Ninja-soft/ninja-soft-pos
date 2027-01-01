@@ -9,8 +9,25 @@
 // Acá se arman las dos líneas y los bytes; el envío va por los transportes de
 // ADR-053 (Web Serial o puente local) y el simulador de diagnóstico las
 // dibuja sin equipo.
+//
+// HW-05 (ADR-318) suma el modo CD5220 (Epson CD5220 / Partner CD-5220 y los
+// visores que lo emulan), documentado en el manual del CD5220:
+//   1B 40            inicializar
+//   0C               limpiar
+//   1B 51 41 ... 0D  escribir la línea de arriba (hasta 20 caracteres)
+//   1B 51 42 ... 0D  escribir la línea de abajo
+// Mientras está en ESC Q A / ESC Q B el visor sólo acepta CLR o CAN, por eso
+// cada envío empieza con ESC @ + CLR.
 
 export const POLE_COLS = 20;
+
+/** Juego de comandos del visor. */
+export type PoleProtocol = "dmd" | "cd5220";
+
+export const POLE_PROTOCOL_LABEL: Record<PoleProtocol, string> = {
+  dmd: "ESC/POS de visores (Epson DM-D y compatibles)",
+  cd5220: "CD5220 (Epson CD5220, Partner CD-5220 y compatibles)",
+};
 
 export type PoleState =
   | { kind: "idle"; message?: string | null }
@@ -27,6 +44,11 @@ export function poleMoney(n: number): string {
     maximumFractionDigits: 2,
   });
   return `${v < 0 ? "-" : ""}$${s}`;
+}
+
+/** Texto apto para el visor: sin acentos y sólo ASCII imprimible. */
+export function poleText(text: string): string {
+  return plain(text);
 }
 
 function plain(text: string): string {
@@ -87,13 +109,40 @@ export function poleLines(state: PoleState, business = ""): [string, string] {
   }
 }
 
+const poleBytes = (s: string) =>
+  Array.from(
+    plain(s).padEnd(POLE_COLS, " ").slice(0, POLE_COLS),
+    (c) => c.charCodeAt(0) & 0x7f,
+  );
+
+/** Bytes según el juego de comandos del visor. */
+export function encodePoleFor(
+  lines: [string, string],
+  protocol: PoleProtocol = "dmd",
+): Uint8Array {
+  if (protocol === "cd5220") {
+    return new Uint8Array([
+      0x1b,
+      0x40,
+      0x0c,
+      0x1b,
+      0x51,
+      0x41,
+      ...poleBytes(lines[0]),
+      0x0d,
+      0x1b,
+      0x51,
+      0x42,
+      ...poleBytes(lines[1]),
+      0x0d,
+    ]);
+  }
+  return encodePole(lines);
+}
+
 /** Bytes para el visor: limpiar, línea 1, cursor a la fila 2, línea 2. */
 export function encodePole(lines: [string, string]): Uint8Array {
-  const text = (s: string) =>
-    Array.from(
-      s.padEnd(POLE_COLS, " ").slice(0, POLE_COLS),
-      (c) => c.charCodeAt(0) & 0x7f,
-    );
+  const text = poleBytes;
   return new Uint8Array([
     0x1b,
     0x40,
@@ -107,7 +156,7 @@ export function encodePole(lines: [string, string]): Uint8Array {
   ]);
 }
 
-/** Lee los bytes de encodePole (simulador). */
+/** Lee los bytes de encodePole o encodePoleFor (simulador). */
 export function decodePole(bytes: Uint8Array): [string, string] {
   const rows: [string[], string[]] = [[], []];
   let row = 0;
@@ -123,6 +172,14 @@ export function decodePole(bytes: Uint8Array): [string, string] {
       row = 0;
       continue;
     }
+    if (c === 0x1b && bytes[i + 1] === 0x51 && (bytes[i + 2] === 0x41 || bytes[i + 2] === 0x42)) {
+      // CD5220: ESC Q A (arriba) / ESC Q B (abajo) reescriben la línea.
+      row = bytes[i + 2] === 0x42 ? 1 : 0;
+      rows[row as 0 | 1] = [];
+      i += 2;
+      continue;
+    }
+    if (c === 0x0d) continue;
     if (c === 0x1f && bytes[i + 1] === 0x24) {
       row = (bytes[i + 3] ?? 1) >= 2 ? 1 : 0;
       i += 3;

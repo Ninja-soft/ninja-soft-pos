@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Eraser,
+  HandCoins,
   Gift,
   Link2,
   Lock,
@@ -226,7 +227,14 @@ export interface CheckoutSheetProps {
    * Seña del turno que se cobra (ADR-088): entra como primer pago fijo
    * (método 'sena', hasta el total). create_sale exige exactamente ese monto.
    */
-  prepaid?: { amount: number; label: string } | null;
+  prepaid?: { amount: number; label: string; detail?: string } | null;
+  /**
+   * PRD-14 (ADR-304): "Reservar con seña" debajo del CTA. Abre el modal de la
+   * reserva (el POS cierra la hoja). `locked` = el plan no incluye
+   * senas_venta (el POS muestra el upgrade); `blockedReason` = por qué no se
+   * puede ahora (sin conexión, otro origen...).
+   */
+  reserve?: { onReserve: () => void; locked: boolean; blockedReason: string | null } | null;
   /** Pausar la venta (y Limpiar) desde la hoja (ADR-106). */
   pause?: SheetPauseOptions | null;
   /**
@@ -317,6 +325,7 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     renderTerminal,
     taxPreview = null,
     prepaid = null,
+    reserve = null,
     pause = null,
     itemsSlot = null,
     fiscalSlot = null,
@@ -441,7 +450,7 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
               key: "sena",
               tenderId: "sena",
               title: prepaid?.label ?? "Seña",
-              detail: "Cobrada al reservar el turno",
+              detail: prepaid?.detail ?? "Cobrada al reservar el turno",
               logo: null,
               method: "sena",
               amount: prepaidAmount,
@@ -1086,6 +1095,26 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     pause.onClear(snapshot());
   }
   if (clearRef) clearRef.current = doClear;
+  // PRD-14 (ADR-304): reservar con seña en vez de cobrar todo ahora.
+  function doReserve() {
+    if (!reserve) return;
+    if (reserve.locked) {
+      reserve.onReserve();
+      return;
+    }
+    const why =
+      reserve.blockedReason ??
+      (electronic || terminalCharge
+        ? "Terminá o cancelá el cobro en curso para reservar con seña."
+        : lines.some((l) => !l.locked)
+          ? "Sacá los pagos cargados para reservar con seña: la seña se cobra aparte."
+          : null);
+    if (why) {
+      setPauseNotice(why);
+      return;
+    }
+    reserve.onReserve();
+  }
 
   // ── Botón principal ────────────────────────────────────────────────────────
   const posnetNextStep = isPosnet
@@ -1806,6 +1835,25 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
             </button>
           )}
         </div>
+      )}
+      {reserve && (
+        <button
+          type="button"
+          onClick={doReserve}
+          aria-disabled={Boolean(reserve.blockedReason) || undefined}
+          title={reserve.locked ? "Señas de venta: no incluidas en tu plan" : (reserve.blockedReason ?? "Apartar los productos con una seña y cobrar el saldo cuando retira")}
+          className={cn(
+            "mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-fg-6 px-3 text-sm font-semibold text-foreground transition-colors hover:bg-fg-10",
+            (reserve.locked || reserve.blockedReason) && "text-muted-foreground",
+          )}
+        >
+          {reserve.locked ? (
+            <Lock size={16} aria-hidden className="shrink-0 text-ninja-flameSoft" />
+          ) : (
+            <HandCoins size={16} aria-hidden className="shrink-0" />
+          )}
+          <span className="whitespace-nowrap">Reservar con seña</span>
+        </button>
       )}
       {pauseNotice && (
         <p role="status" className="mt-2 text-center text-xs font-medium text-warning">

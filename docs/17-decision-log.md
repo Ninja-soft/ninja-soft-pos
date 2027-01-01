@@ -11056,3 +11056,35 @@ PRD-12 deja las señas de venta (`reservation_deposits`) cobradas y `held`, pero
 ### Rollback
 
 Volver a aplicar la definición de `create_sale` de `20270129100000_prd62_coupon_base.sql` (misma firma) y `drop trigger reservation_deposits_on_sale_void on sales; drop function _reservation_deposits_on_sale_void();`. Las señas ya aplicadas quedan aplicadas (sus ventas existen).
+
+---
+
+## ADR-304: Seña de venta en el POS: reservar desde la hoja de cobro, cobrar el saldo desde Reservas y devolver o perder con motivo (PRD-14 · H30)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-299 (PRD-12, seña de venta), ADR-302 (PRD-13, create_sale aplica la seña), ADR-096 (retiro de una reserva en el POS), ADR-088 (seña de turnos), ADR-077 (venta offline)
+
+### Contexto
+
+PRD-12 dejó las RPC de la seña de venta y PRD-13 hizo que `create_sale` la aplique con el pago `sena` exacto. Faltaba la UI: reservar con seña desde el POS, cobrar el saldo otro día, devolverla o darla por perdida, el comprobante y el bloqueo sin conexión.
+
+### Decisión
+
+1. **"Reservar con seña" vive en la hoja de cobro** (debajo de Cobrar y Pausar), como pide la card. Abre un modal propio (`components/pos/ReserveWithDepositModal.tsx`) que llama a `stock_reservation_create_with_deposit` (reserva + seña en una transacción) con una clave de idempotencia por apertura del modal: el reintento después de un corte devuelve la misma reserva (`replayed`, sin código). Se bloquea (con el motivo a la vista) si el carrito tiene otro origen (mesa, delivery, turno, reserva, pedido, presupuesto, cobro en espera), una entrega elegida, montos libres, pagos ya cargados o un cobro electrónico en curso, sin caja abierta y sin conexión. Queda fuera del preset Caja rápida.
+2. **Monto mínimo configurable en `pos_settings.order_config.sena`** (`min_pct`, 10 por defecto, decisión de la card; `days`, 7 por defecto como la extensión de ADR-299, tope 30). Se edita en Configuración → Pedidos (sólo el dueño, la RLS de `pos_settings` ya lo exige). **Es una guía de la UI**: el servidor no exige un mínimo (la seña va de $0,01 al valor de la reserva, ADR-299). Deuda: si el dueño quiere que el mínimo sea regla, va en `reservation_deposit_create` (migración nueva).
+3. **Cobrar el saldo reusa el retiro de ADR-096**: en Reservas, una reserva con seña retenida muestra "Cobrar saldo"; se valida el código, el documento o el motivo del encargado (`stock_reservation_pickup_verify`) y el POS abre `/pos?reservation=<id>`. La página lee las señas (`reservation_deposits`, RLS) y pasa a la hoja el pago fijo `sena` por `least(retenida, total)` con el mismo mecanismo que la seña de turnos (`prepaid`, ahora con `detail`). Vale también para la reserva de un pedido de salón. "Entregar con una venta ya hecha" se oculta si hay seña (`stock_reservation_deliver` no la aplica, ADR-302).
+4. **`deposit_mismatch` legible**: con una reserva, `usePosSale` muestra cuánto hay que descontar y cuánto traía el cobro, y vuelve a leer las señas (al reabrir la hoja el pago sale bien). `deposit_appointment_and_reservation` tiene su texto.
+5. **Sin conexión no hay seña**: `usePosSale` corta antes de la cola offline si la venta es el retiro de una reserva o lleva un pago `sena` (ADR-302: quedaría `needs_review`); el modal de reserva, la entrega con seña y devolver o perder también se bloquean con un mensaje claro.
+6. **Devolver y perder**: panel de señas en cada reserva (`ReservationDepositsPanel`), visible para todos; los botones sólo para dueño o encargado (`canManage`, el servidor exige owner/manager). Devolver sale de su caja; "Dar por perdida" sólo con la reserva cancelada o vencida. Motivo obligatorio (3 letras o más). No se gatea por plan (ADR-299).
+7. **Comprobante de seña** (`ReservationDepositPrintable` + modal): rollo 58/80 mm con la reserva, los productos, total, seña y medio, saldo a pagar, vencimiento y "No válido como factura"; impresión del navegador o PDF, como la gift card (ADR-301). El código de retiro sólo va en el que sale al reservar (el servidor lo devuelve una vez); reimpreso desde Reservas no lo lleva.
+8. **Gating**: `useFeatureGate("senas_venta")`: sin la feature el botón aparece con candado y abre el UpgradeModal. El gating real sigue en las RPC (ADR-299). Copy y comparación de planes ya estaban (PRD-12).
+
+### Riesgos
+
+- El saldo se cobra con el precio del día del retiro (el POS recarga los renglones con el precio actual, ADR-096); el comprobante no promete precio congelado.
+- El mínimo es sólo de la UI (punto 2).
+- La seña de un turno y la de una reserva no se combinan en la misma venta (el servidor lo rechaza).
+- El e2e (`tests/e2e/senas-venta.spec.ts`) corre sólo contra un stack local: reservar, cobrar el saldo en otra sesión y verificar que el stock baja una sola vez. "Otro día" no se simula con reloj.
+
+### Rollback
+
+Revertir el PR: sin migraciones. La clave `order_config.sena` que haya guardado el dueño queda en el JSON sin uso.

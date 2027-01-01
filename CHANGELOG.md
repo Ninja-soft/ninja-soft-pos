@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Ventas · seña de venta en el POS: reservar, cobrar el saldo y devolver (PRD-14 · ADR-304).** En la hoja de cobro, **Reservar con seña** aparta el carrito para el cliente y cobra la seña en tu caja en una sola transacción (`stock_reservation_create_with_deposit`): monto sugerido del 10% (configurable en Configuración → Pedidos junto con los días de vencimiento, 7 por defecto), medio, documento y teléfono. Sale el **comprobante de seña** imprimible (o PDF) con el saldo, el vencimiento y el código de retiro, que se ve una sola vez. En **Reservas** cada reserva muestra sus señas; con seña, **Cobrar saldo** valida al cliente y abre el POS con la seña precargada como pago `sena` por `least(retenida, total)`; si cambió, el aviso dice cuánto hay que descontar (`deposit_mismatch`). El dueño o el encargado **devuelven la seña** (sale de su caja) o la **dan por perdida** (reserva cancelada o vencida), siempre con motivo. Sin conexión no se reserva, no se cobra el saldo ni se devuelve. Sin `senas_venta` el botón aparece con candado y lleva a los planes. Sin migraciones.
+
 ---
 
 ## [0.2.18] - 2027-01-01

@@ -47,6 +47,15 @@
 //     otras integraciones de la cuenta no se reintentan para siempre).
 //   * La escritura del estado + auditoría es atómica (RPC
 //     _mp_intent_transition vía applyOrderToIntent).
+// PAY-25 (ADR-300):
+//   * ?link=<id>: pago de un link reutilizable (payment_links). Mismo camino
+//     de verificación que ?intent (firma, credencial del link, re-lectura del
+//     pago); exige external_reference = link y, si el link es de monto fijo,
+//     el monto exacto. Sólo un pago aprobado se registra, con
+//     _payment_link_record (un intent hijo por mp_payment_id, idempotente).
+//   * ?intent de un solo uso ya aprobado con OTRO pago (el cliente pagó dos
+//     veces el mismo link): _mp_intent_extra_payment lo registra una vez como
+//     pago extra para revisar. Antes se perdía (deuda de ADR-297).
 // =============================================================================
 import { amountsMatch, type MpEnv, type MpOrder, parseOrderNotification } from "./mpOrders.ts";
 import {
@@ -66,6 +75,7 @@ import {
   readPlatformWebhookSecret,
 } from "./mpWebhookSignature.ts";
 import { loadProviderSecret } from "./paymentSecrets.ts";
+import { isLinkId, isMpPaymentId, linkPaymentAmountOk, parseEnvHint } from "./paymentLink.ts";
 import type { WebhookCtx } from "./webhookLog.ts";
 
 // ---------------------------------------------------------------------------
@@ -87,6 +97,8 @@ export interface WebhookQuery extends PromiseLike<DbResult> {
 /** Cliente service_role (en la Edge, el de createClient). */
 export interface WebhookDb {
   from(table: string): WebhookQuery;
+  /** RPC de la base (PAY-25: _payment_link_record / _mp_intent_extra_payment). */
+  rpc(fn: string, args: Record<string, unknown>): PromiseLike<DbResult>;
 }
 
 /** `oauth`: credencial conectada por OAuth (un 401 puede ser token vencido). */
@@ -736,7 +748,20 @@ export async function handleMpWebhook(req: Request, wh: WebhookCtx, deps: MpWebh
       return ok();
     }
 
-    if (!intentId) return ok();
+    if (!intentId) {
+      // PAY-25: pago de un link reutilizable (?link=<id>).
+      const linkId = reqUrl.searchParams.get("link");
+      if (linkId && (!topic || topic === "payment") && paymentId) {
+        return await handleLinkPayment(req, wh, deps, {
+          linkId,
+          paymentId,
+          sigDataId: queryDataId || paymentId,
+          envHint: parseEnvHint(reqUrl.searchParams.get("env")),
+          startedAt,
+        });
+      }
+      return ok();
+    }
     if (topic && topic !== "payment") return ok(); // solo pagos
     if (!paymentId) return ok();
 
@@ -745,91 +770,34 @@ export async function handleMpWebhook(req: Request, wh: WebhookCtx, deps: MpWebh
 
     const { data: intentRaw, error: intentErr } = await admin
       .from("mp_payment_intents")
-      .select("id, tenant_id, status, amount, mp_env")
+      .select("id, tenant_id, status, amount, mp_env, mp_payment_id")
       .eq("id", intentId)
       .maybeSingle();
     if (intentErr) {
       wh.fail(intentErr); // base caída: no es un intent desconocido, reintentar.
       return retryLater();
     }
-    const intent = intentRaw as { tenant_id: string; amount: unknown; mp_env?: MpEnv | null } | null;
+    const intent = intentRaw as {
+      tenant_id: string;
+      status?: string;
+      amount: unknown;
+      mp_env?: MpEnv | null;
+      mp_payment_id?: string | null;
+    } | null;
     if (!intent) return ok();
     wh.tenant(intent.tenant_id);
 
-    const env = (intent.mp_env ?? "prod") as MpEnv;
-    const sigDataId = queryDataId || paymentId;
-
-    // SEC-60: en enforce, firma antes de la credencial (sin refresh OAuth).
-    const mode = await modeP;
-    if (mode === "enforce") {
-      let platformApp: boolean;
-      try {
-        platformApp = await enforcePlatformApp(admin, deps, intent.tenant_id, env, intentId);
-      } catch (e) {
-        wh.fail(e);
-        return retryLater();
-      }
-      const gate = await signatureGate(admin, req, wh, { mode, dataId: sigDataId, platformApp, nowMs: deps.nowMs });
-      if (gate === "reject") return invalidSignature();
-      if (gate === "retry") return retryLater();
-    }
-
-    // ADR-057: verifica con la misma credencial (negocio o sucursal) con la
-    // que se creó el cobro.
-    const credStep = await webhookCredential(admin, deps, wh, intent.tenant_id, env, intentId);
-    if (credStep.kind === "retry") return retryLater();
-    if (credStep.kind === "none") return ok();
-    let cred = credStep.cred;
-
-    // SEC-60: report / off, después de la credencial y antes de leer MP (no corta).
-    if (mode !== "enforce") {
-      await signatureGate(admin, req, wh, { mode, dataId: sigDataId, platformApp: cred.oauth === true, nowMs: deps.nowMs });
-    }
-
-    type MpPayment = { status?: string; external_reference?: string; transaction_amount?: number };
-    type PayRead = { status: number; pay: MpPayment | null };
-    const readPay = async (token: string, ms: number): Promise<PayRead | null> => {
-      try {
-        // Lectura completa (respuesta + cuerpo) dentro del timeout.
-        return await withMpTimeout(ms, async (signal) => {
-          const payRes = await deps.fetchMp(
-            `https://api.mercadopago.com/v1/payments/${paymentId}`,
-            { headers: { Authorization: `Bearer ${token}` }, signal },
-          );
-          if (!payRes.ok) return { status: payRes.status, pay: null };
-          return { status: payRes.status, pay: (await payRes.json()) as MpPayment };
-        });
-      } catch (e) {
-        // Red caída, timeout o cuerpo ilegible: MP reintenta.
-        wh.fail(e);
-        return null;
-      }
-    };
-    let read = await readPay(cred.token, deps.timeoutMs ?? MP_READ_TIMEOUT_MS);
-    if (!read) return retryLater();
-    // PAY-28: 401 con OAuth → un refresh forzado y una relectura.
-    if (!read.pay && read.status === 401 && cred.oauth === true) {
-      const forced = await forceRefreshCredential(
-        admin,
-        deps,
-        wh,
-        { tenantId: intent.tenant_id, env, intentId },
-        cred,
-        startedAt,
-      );
-      if (forced.kind === "cred") {
-        cred = forced.cred;
-        read = await readPay(cred.token, forced.readMs);
-        if (!read) return retryLater();
-      }
-    }
-    if (!read.pay) {
-      wh.fail(`MP /v1/payments respondió ${read.status}`);
-      // 5xx / 429 / 401 con OAuth: reintentar. Otros 4xx (pago inexistente,
-      // token estático inválido): no sirve.
-      return shouldRetryMpStatus(read.status, cred) ? retryLater() : ok();
-    }
-    const pay = read.pay;
+    const step = await readVerifiedPayment(req, wh, deps, admin, {
+      tenantId: intent.tenant_id,
+      env: (intent.mp_env ?? "prod") as MpEnv,
+      scopeKey: intentId,
+      paymentId,
+      sigDataId: queryDataId || paymentId,
+      mode: modeP,
+      startedAt,
+    });
+    if (step.kind === "response") return step.res;
+    const pay = step.pay;
 
     // Antifraude #1: el pago tiene que referenciar ESTE intent.
     if (pay.external_reference !== intentId) return ok();
@@ -839,8 +807,8 @@ export async function handleMpWebhook(req: Request, wh: WebhookCtx, deps: MpWebh
     // Antifraude #2: para acreditar, el monto pagado tiene que coincidir con el
     // esperado (tolerancia de centavos). Si difiere, NO acreditamos: dejamos el
     // intent en pending y logueamos (posible manipulación del precio).
+    const paid = Number(pay.transaction_amount ?? NaN);
     if (status === "approved") {
-      const paid = Number(pay.transaction_amount ?? NaN);
       const expected = Number(intent.amount);
       if (!amountsMatch(paid, expected)) {
         deps.log.error("[mp_webhook] amount_mismatch, leaving pending (NOT crediting)", {
@@ -855,14 +823,36 @@ export async function handleMpWebhook(req: Request, wh: WebhookCtx, deps: MpWebh
 
     // Idempotente: .neq("status","approved") no pisa un cobro ya acreditado,
     // así que reintentar después de un 503 es seguro.
-    const { error: updErr } = await admin
+    const { data: updRows, error: updErr } = await admin
       .from("mp_payment_intents")
       .update({ status, mp_payment_id: String(paymentId) })
       .eq("id", intentId)
-      .neq("status", "approved");
+      .neq("status", "approved")
+      .select("id");
     if (updErr) {
       wh.fail(updErr);
       return retryLater();
+    }
+
+    // PAY-25: el intent ya estaba aprobado con OTRO pago → el cliente pagó dos
+    // veces el mismo link. Se registra una vez como pago extra para revisar.
+    const touched = Array.isArray(updRows) ? updRows.length : null;
+    if (status === "approved" && touched === 0 && String(intent.mp_payment_id ?? "") !== String(paymentId)) {
+      const { error: exErr } = await admin.rpc("_mp_intent_extra_payment", {
+        p_intent: intentId,
+        p_mp_payment_id: String(paymentId),
+        p_amount: paid,
+      });
+      if (exErr) {
+        if (isMissingRpc(exErr)) {
+          // Edge desplegada antes que la migración: como antes de PAY-25.
+          deps.log.error("[mp_webhook] extra_payment_rpc_missing", { intentId, paymentId });
+          wh.fail("extra_payment_rpc_missing");
+          return ok();
+        }
+        wh.fail(exErr);
+        return retryLater();
+      }
     }
 
     wh.done();
@@ -872,4 +862,204 @@ export async function handleMpWebhook(req: Request, wh: WebhookCtx, deps: MpWebh
     wh.fail(e);
     return retryLater();
   }
+}
+
+/** PGRST202: la base todavía no tiene la función (migración pendiente). */
+function isMissingRpc(err: unknown): boolean {
+  const e = err as { code?: string; message?: string } | null;
+  return e?.code === "PGRST202" || /could not find the function/i.test(String(e?.message ?? ""));
+}
+
+type MpPayment = {
+  status?: string;
+  external_reference?: string;
+  transaction_amount?: number;
+  date_approved?: string | null;
+};
+type PaymentStep = { kind: "response"; res: Response } | { kind: "pay"; pay: MpPayment };
+
+/**
+ * Firma (SEC-60), credencial del cobro (ADR-057, alcance por `scopeKey`) y
+ * re-lectura del pago en MP con su token (PAY-27 / PAY-28). Lo comparten los
+ * pagos de ?intent y de ?link. Devuelve la respuesta a mandar o el pago leído.
+ */
+async function readVerifiedPayment(
+  req: Request,
+  wh: WebhookCtx,
+  deps: MpWebhookDeps,
+  admin: WebhookDb,
+  p: {
+    tenantId: string;
+    env: MpEnv;
+    scopeKey: string;
+    paymentId: string;
+    sigDataId: string;
+    mode: Promise<MpSignatureMode>;
+    startedAt: number;
+  },
+): Promise<PaymentStep> {
+  const respond = (res: Response): PaymentStep => ({ kind: "response", res });
+  const { tenantId, env, scopeKey, paymentId, sigDataId, startedAt } = p;
+
+  // SEC-60: en enforce, firma antes de la credencial (sin refresh OAuth).
+  const mode = await p.mode;
+  if (mode === "enforce") {
+    let platformApp: boolean;
+    try {
+      platformApp = await enforcePlatformApp(admin, deps, tenantId, env, scopeKey);
+    } catch (e) {
+      wh.fail(e);
+      return respond(retryLater());
+    }
+    const gate = await signatureGate(admin, req, wh, { mode, dataId: sigDataId, platformApp, nowMs: deps.nowMs });
+    if (gate === "reject") return respond(invalidSignature());
+    if (gate === "retry") return respond(retryLater());
+  }
+
+  // ADR-057: verifica con la misma credencial (negocio o sucursal) con la
+  // que se creó el cobro.
+  const credStep = await webhookCredential(admin, deps, wh, tenantId, env, scopeKey);
+  if (credStep.kind === "retry") return respond(retryLater());
+  if (credStep.kind === "none") return respond(ok());
+  let cred = credStep.cred;
+
+  // SEC-60: report / off, después de la credencial y antes de leer MP (no corta).
+  if (mode !== "enforce") {
+    await signatureGate(admin, req, wh, { mode, dataId: sigDataId, platformApp: cred.oauth === true, nowMs: deps.nowMs });
+  }
+
+  type PayRead = { status: number; pay: MpPayment | null };
+  const readPay = async (token: string, ms: number): Promise<PayRead | null> => {
+    try {
+      // Lectura completa (respuesta + cuerpo) dentro del timeout.
+      return await withMpTimeout(ms, async (signal) => {
+        const payRes = await deps.fetchMp(
+          `https://api.mercadopago.com/v1/payments/${paymentId}`,
+          { headers: { Authorization: `Bearer ${token}` }, signal },
+        );
+        if (!payRes.ok) return { status: payRes.status, pay: null };
+        return { status: payRes.status, pay: (await payRes.json()) as MpPayment };
+      });
+    } catch (e) {
+      // Red caída, timeout o cuerpo ilegible: MP reintenta.
+      wh.fail(e);
+      return null;
+    }
+  };
+  let read = await readPay(cred.token, deps.timeoutMs ?? MP_READ_TIMEOUT_MS);
+  if (!read) return respond(retryLater());
+  // PAY-28: 401 con OAuth → un refresh forzado y una relectura.
+  if (!read.pay && read.status === 401 && cred.oauth === true) {
+    const forced = await forceRefreshCredential(
+      admin,
+      deps,
+      wh,
+      { tenantId, env, intentId: scopeKey },
+      cred,
+      startedAt,
+    );
+    if (forced.kind === "cred") {
+      cred = forced.cred;
+      read = await readPay(cred.token, forced.readMs);
+      if (!read) return respond(retryLater());
+    }
+  }
+  if (!read.pay) {
+    wh.fail(`MP /v1/payments respondió ${read.status}`);
+    // 5xx / 429 / 401 con OAuth: reintentar. Otros 4xx (pago inexistente,
+    // token estático inválido): no sirve.
+    return respond(shouldRetryMpStatus(read.status, cred) ? retryLater() : ok());
+  }
+  return { kind: "pay", pay: read.pay };
+}
+
+/**
+ * PAY-25 (ADR-300): pago de un link reutilizable. El link da el negocio, el
+ * ambiente y el alcance de la credencial; el pago se re-lee en MP y sólo un
+ * aprobado con external_reference = link (y el monto exacto si es fijo) se
+ * registra con _payment_link_record: un intent hijo por mp_payment_id, aunque
+ * MP avise 5 veces. Un link agotado / vencido / anulado igual registra el pago
+ * (la plata entró), marcado para revisar.
+ */
+async function handleLinkPayment(
+  req: Request,
+  wh: WebhookCtx,
+  deps: MpWebhookDeps,
+  p: { linkId: string; paymentId: string; sigDataId: string; envHint: MpEnv | null; startedAt: number },
+): Promise<Response> {
+  if (!isLinkId(p.linkId) || !isMpPaymentId(p.paymentId)) return ok();
+  const admin = deps.db();
+  const modeP = startModeRead(admin, deps.nowMs);
+
+  const { data: linkRaw, error: linkErr } = await admin
+    .from("payment_links")
+    .select("id, tenant_id, amount, mp_env, secret_store_id")
+    .eq("id", p.linkId)
+    .maybeSingle();
+  if (linkErr) {
+    wh.fail(linkErr);
+    return retryLater();
+  }
+  const link = linkRaw as {
+    tenant_id: string;
+    amount: number | string | null;
+    mp_env?: MpEnv | null;
+    secret_store_id?: string | null;
+  } | null;
+  if (!link) return ok();
+  wh.tenant(link.tenant_id);
+
+  // Alcance de la credencial: el del link (lo guardó mp_payment_link al armar
+  // la preferencia), no el de un intent.
+  const linkDeps: MpWebhookDeps = { ...deps, secretScope: async () => link.secret_store_id ?? null };
+  const env = (p.envHint ?? link.mp_env ?? "prod") as MpEnv;
+  const step = await readVerifiedPayment(req, wh, linkDeps, admin, {
+    tenantId: link.tenant_id,
+    env,
+    scopeKey: p.linkId,
+    paymentId: p.paymentId,
+    sigDataId: p.sigDataId,
+    mode: modeP,
+    startedAt: p.startedAt,
+  });
+  if (step.kind === "response") return step.res;
+  const pay = step.pay;
+
+  // Antifraude #1: el pago tiene que referenciar ESTE link.
+  if (pay.external_reference !== p.linkId) return ok();
+  // Un link sólo registra pagos aprobados (binary_mode: no hay intermedios).
+  if ((MP_PAYMENT_STATUS[pay.status ?? ""] ?? "pending") !== "approved") {
+    wh.done();
+    return ok();
+  }
+  // Antifraude #2: monto fijo exacto; abierto, dentro de los topes.
+  const paid = Number(pay.transaction_amount ?? NaN);
+  if (!linkPaymentAmountOk(paid, link.amount)) {
+    deps.log.error("[mp_webhook] link amount_mismatch (NOT recording)", {
+      linkId: p.linkId,
+      paid,
+      expected: link.amount,
+    });
+    wh.fail("amount_mismatch");
+    return ok();
+  }
+
+  const { data: rec, error: recErr } = await admin.rpc("_payment_link_record", {
+    p_link: p.linkId,
+    p_mp_payment_id: p.paymentId,
+    p_amount: paid,
+    p_paid_at: pay.date_approved ?? null,
+    p_env: env,
+  });
+  if (recErr) {
+    wh.fail(recErr);
+    return retryLater();
+  }
+  const r = rec as { ok?: boolean; error?: string } | null;
+  if (r && r.ok === false) {
+    wh.fail(r.error ?? "payment_link_record_failed");
+    return ok();
+  }
+  wh.done();
+  return ok();
 }

@@ -73,4 +73,13 @@ describe("firstPlanWithFeature", () => {
     ];
     expect(firstPlanWithFeature(plans, "f")?.key).toBe("b");
   });
+
+  it("links_pago (PAY-25, OPTIONAL Pro+): el upgrade apunta a Pro, no a Start", () => {
+    const plans = [
+      plan("start", { sort: 1, price: 10000, modules: { links_pago: false, mercado_pago: false } }),
+      plan("pro", { sort: 2, price: 20000, modules: { links_pago: true, mercado_pago: true } }),
+      plan("business", { sort: 3, price: 40000, modules: { links_pago: true, mercado_pago: true } }),
+    ];
+    expect(firstPlanWithFeature(plans, "links_pago")?.key).toBe("pro");
+  });
 });

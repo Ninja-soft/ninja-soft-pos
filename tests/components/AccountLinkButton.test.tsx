@@ -6,7 +6,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({}) }));
 
-import { AccountLinkButton } from "@/components/account/AccountLinkModal";
+import { AccountCuponButton, AccountLinkButton } from "@/components/account/AccountLinkModal";
 import {
   accountLinkErrorMessage,
   accountLinkState,
@@ -87,5 +87,32 @@ describe("copy", () => {
     expect(m).toContain("$ 700");
     expect(m).toContain("https://mp.invalid/x");
     expect(m).toContain("Kiosco");
+  });
+});
+
+// PAY-24 (ADR-303): "Cupón Rapipago / Pago Fácil" junto a "Cobrar por link".
+describe("AccountCuponButton", () => {
+  const cupon = () => screen.queryByRole("button", { name: /Cupón Rapipago \/ Pago Fácil/ });
+
+  it("dueño / encargado con Mercado Pago, cupones y deuda: abre el modal", () => {
+    const onOpen = vi.fn();
+    render(<AccountCuponButton canManage mpEnabled cuponEnabled balance={1500} onOpen={onOpen} />);
+    fireEvent.click(cupon()!);
+    expect(onOpen).toHaveBeenCalledOnce();
+  });
+
+  it("cajero, sin cupones en el plan, sin Mercado Pago o sin deuda: no se muestra", () => {
+    const { rerender } = render(
+      <AccountCuponButton canManage={false} mpEnabled cuponEnabled balance={1500} onOpen={() => undefined} />,
+    );
+    expect(cupon()).toBeNull();
+    rerender(<AccountCuponButton canManage mpEnabled cuponEnabled={false} balance={1500} onOpen={() => undefined} />);
+    expect(cupon()).toBeNull();
+    rerender(<AccountCuponButton canManage mpEnabled cuponEnabled={undefined} balance={1500} onOpen={() => undefined} />);
+    expect(cupon()).toBeNull();
+    rerender(<AccountCuponButton canManage mpEnabled={false} cuponEnabled balance={1500} onOpen={() => undefined} />);
+    expect(cupon()).toBeNull();
+    rerender(<AccountCuponButton canManage mpEnabled cuponEnabled balance={0} onOpen={() => undefined} />);
+    expect(cupon()).toBeNull();
   });
 });

@@ -64,6 +64,10 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   // PAY-23 (ADR-297): links de pago de Mercado Pago de la cuenta corriente.
   "account_link_cancel(p_intent uuid)": { min: "manager" },
   "account_link_retry(p_intent uuid)": { min: "manager" },
+  // PAY-25 (ADR-300): links de pago reutilizables y pagos para revisar.
+  "payment_link_create(p_title text, p_amount numeric, p_max_uses integer, p_expires_at timestamp with time zone, p_store_id uuid)": { min: "manager" },
+  "payment_link_cancel(p_link uuid)": { min: "manager" },
+  "mp_payment_review_resolve(p_intent uuid)": { min: "manager" },
   // PLT-53: capacidad sales.credit_note (cajero sin ella por defecto; el manager sí).
   "financial_credit_note_create(p_customer uuid, p_sale uuid, p_amount numeric, p_pct numeric, p_reason text, p_idempotency_key text, p_store uuid)": { min: "manager", cashier: "datos", note: "Cajero: con IDs de relleno contesta customer_not_found antes del guard de rol (OPS-27b)." },
   "account_authorize_override(p_customer_id uuid, p_supervisor_id uuid, p_pin text, p_amount numeric, p_reason text)": { min: "manager", viewer: "datos", cashier: "datos", note: "Con IDs de relleno contesta supervisor_not_found antes del guard de rol; falta probarla con una entidad real. Cajero: con IDs de relleno contesta supervisor_not_found antes del guard de rol (OPS-27b)." },
@@ -194,6 +198,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "expedition_settings_save(p jsonb)": { min: "cashier" },
   "fire_delivery_order_course(p_order_id uuid, p_course smallint)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta order_not_found antes del guard de rol; falta probarla con una entidad real." },
   "fire_table_order_course(p_order_id uuid, p_course smallint)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta order_not_found antes del guard de rol; falta probarla con una entidad real." },
+  "gift_card_lookup(p_code text)": { min: "cashier", note: "PRD-09 (ADR-301): consulta de una gift card por código; audita cada consulta (VOLATILE) y tiene tope de 20 por minuto." },
   "iibb_liquidation_confirm(p_jurisdiction text, p_period date, p_expected_to_pay numeric, p_expected_credit numeric, p_opening_credit numeric)": { min: "cashier" },
   "iibb_liquidation_void(p_id uuid, p_reason text)": { min: "cashier" },
   "impersonation_claim(p_nonce text)": { min: "token", note: "Canjea el nonce de un link de impersonación; lo valida la propia RPC." },

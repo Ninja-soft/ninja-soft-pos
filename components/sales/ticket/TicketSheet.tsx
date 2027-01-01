@@ -90,6 +90,8 @@ export interface TicketSheetProps {
   pdfBusy?: boolean;
   /** H159: ticket de cambio sin precios. */
   onExchangeTicket?: () => void;
+  /** PRD-09 (ADR-301): la venta emitió gift cards; abre su tarjeta imprimible. */
+  giftCards?: { count: number; onOpen: () => void } | null;
   /** Compartir el comprobante (Web Share con archivo); sólo si el equipo puede. */
   onShare?: () => void;
   shareBusy?: boolean;
@@ -249,6 +251,22 @@ export function TicketSheet(p: TicketSheetProps) {
                 }
               >
                 El ticket que imprimiste no tenía CAE. Reimprimilo para entregar la factura válida.
+              </Callout>
+            )}
+
+            {p.giftCards && p.giftCards.count > 0 && (
+              <Callout
+                tone="brand"
+                icon={Gift}
+                title={p.giftCards.count === 1 ? "La venta emitió 1 gift card" : `La venta emitió ${p.giftCards.count} gift cards`}
+                className="mt-4"
+                actions={
+                  <Button size="sm" onClick={p.giftCards.onOpen} data-testid="open-gift-cards">
+                    <Printer size={15} aria-hidden /> Imprimir gift card
+                  </Button>
+                }
+              >
+                Imprimí la tarjeta con el código y entregásela al cliente: el ticket de venta no lo lleva.
               </Callout>
             )}
 

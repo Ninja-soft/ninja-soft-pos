@@ -10856,6 +10856,177 @@ H30 deja abiertas las señas de venta: "reservar stock sin descontar hasta cobra
 
 ---
 
+## ADR-300: Links de pago reutilizables de Mercado Pago con vencimiento, y todo pago aprobado de un link se registra una sola vez (PAY-25)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212160000_pay25_links_reutilizables.sql` · **Edge:** `mp_payment_link` (nueva, pública) y `mp_webhook` (redeploy)
+- **Relacionadas:** ADR-297 (PAY-23, links de cuenta corriente y su deuda), ADR-282 (PAY-26, transiciones de intent), ADR-188 (PAY-27, `mp_webhook` reintenta), ADR-189 (SEC-60, firma), ADR-057 (credencial por sucursal), ADR-052 (`internal_scope()`), SEC-28 (registro de Edges públicas)
+
+### Contexto
+
+Cada intent de Mercado Pago era de un solo uso: no existía un link que se pudiera cobrar varias veces, con tope de usos y vencimiento (una seña, una cuota, una clase). Además ADR-297 dejó una deuda: una preferencia de Checkout Pro se puede pagar más de una vez antes de vencer y el segundo pago no pasaba el `.neq("status","approved")` de `mp_webhook`, así que se perdía (no quedaba registrado en ningún lado).
+
+### Decisión
+
+1. **Feature `links_pago`** (OPTIONAL, `is_basic=false`, grupo `integraciones`, desde Pro: `pro`/`business`/`enterprise` sí, `start` no, el resto copia `mercado_pago`). Copy en `featureInfo.ts` (requiere `mercado_pago`). La comparación de planes la deriva de la matriz. **Nombre y plan son la decisión por defecto de la tarjeta: Lucas los puede cambiar.**
+2. **Tabla `payment_links`**: negocio, sucursal, título, monto (`null` = abierto), `max_uses` (`null` = sin tope; 1 = un solo pago), `uses_count`, `paid_total`, `status` (`active` | `exhausted` | `cancelled`), `expires_at` **obligatorio** (hasta 366 días), preferencia guardada y baja lógica (`deleted_at`, ligada a `cancelled` por un check). RLS: lee dueño o encargado del negocio (`is_tenant_manager()`) o staff con `internal_scope()`; nadie escribe por el Data API.
+   - Alta por `payment_link_create` y baja por `payment_link_cancel` (dueño / encargado, SECURITY DEFINER).
+   - El trigger `payment_links_guard` vuelve a exigir `links_pago` + `mercado_pago` en el alta (así el service_role tampoco lo saltea) e impide revivir un anulado o cambiar monto / negocio / autor.
+   - `payment_links_audit` audita `payment_link_created` y `payment_link_cancelled`.
+3. **Página pública `/pagar/l/<id>` + Edge pública `mp_payment_link`** (`verify_jwt = false`, el uuid del link es la credencial, 60/min por IP, cuerpo ≤ 4 KB). `info` devuelve título, monto, marca y estado efectivo. `checkout` sólo arma la preferencia si el link está vivo a la hora del **servidor** (no anulado, no vencido, con usos) y el negocio tiene las dos features (`tenant_has_feature_for`). La preferencia lleva `external_reference = link`, `notification_url = mp_webhook?link=<id>&env=<ambiente>` y vence en `expires_at` (Mercado Pago también la cierra). Con monto fijo se guarda y se reusa; con monto abierto se arma una por pedido con el monto validado ($1 a $99.999.999). La página redirige sola si el monto es fijo.
+4. **Cada pago, un intent hijo.** `mp_webhook` con `?link=` sigue el mismo camino que `?intent` (firma SEC-60, credencial del link, re-lectura de `/v1/payments/{id}`, 503 ante fallas transitorias). Exige `external_reference = link`, estado aprobado y, si el link es fijo, el monto exacto. Recién ahí llama a `_payment_link_record` (sólo service_role):
+   - lock del link;
+   - un intent por `mp_payment_id` del negocio (chequeo previo + índice único parcial `mpi_link_payment_uq` + `on conflict do nothing`);
+   - inserta el hijo `purpose = 'payment_link'`, `link_id`, `approved`.
+   - El trigger `mpi_payment_link_paid` (AFTER INSERT) suma el uso y el total, pasa el link a `exhausted` al llegar a `max_uses` y audita `payment_link_paid` / `payment_link_exhausted`.
+5. **Nunca se pierde un pago cobrado.** Si el pago llega con el link ya agotado (dos personas pagaron el último uso a la vez), vencido (aprobado después de `expires_at`; uno aprobado antes con aviso tardío no cuenta) o anulado, se registra igual con `review_reason` (`link_exhausted` | `link_expired` | `link_cancelled`), se audita `payment_link_extra_payment` y el dueño recibe un aviso en la campana (`notifications`, tipo `cobros`). El registro **no** depende del plan: si el negocio bajó de plan, la plata igual entró.
+6. **Deuda de ADR-297 cerrada.** Si el intent de un solo uso (venta o cuenta corriente) ya estaba aprobado con **otro** `mp_payment_id` y llega un pago aprobado verificado con el monto exacto, `mp_webhook` llama a `_mp_intent_extra_payment`. Ese RPC deja un intent `purpose = 'extra_payment'` con `parent_intent_id` y `review_reason = 'duplicate_payment'`, una sola vez por pago (lock del padre + mismo índice único). Audita `mp_extra_payment_recorded` y avisa al dueño. La tarjeta no decía qué hacer con el pago de más, así que se tomó el criterio del pedido: **registrar y avisar**. No paga otra venta ni imputa sola la cuenta corriente (podría pasar la deuda). El dueño lo devuelve desde Mercado Pago o lo toma como cobro, y lo marca con `mp_payment_review_resolve` (audita `mp_payment_review_resolved`).
+7. **Nunca pagan una venta.** El guard del intent (`trg_mpi_account_link_guard`, recreado) exige proveedor `mercadopago`, id de pago y link / padre del mismo negocio para los propósitos nuevos. Fijar `sale_id` en cualquier intent que no sea `sale` falla con `qr_already_charged`, y propósito, link y padre no cambian. **`create_sale` no se toca.**
+8. **UI.** En el menú, **Operación › Links de pago** (`/links-de-pago`, dueño y encargado, con candado sin el plan). La pantalla lista los links con estado, usos, cobrado y vencimiento, y permite crear, copiar, compartir por WhatsApp y anular. Arriba aparece **Pagos para revisar** (pagos duplicados y de links agotados / vencidos / anulados), con "Marcar como revisado".
+
+### Alternativas descartadas
+
+- **Rechazar o devolver automáticamente el pago de más**: un reintegro automático puede fallar o duplicarse y la decisión es comercial (a veces el cliente quiere dejarlo a cuenta). Se registra, se avisa y decide el dueño.
+- **Una preferencia por link creada al darlo de alta (Edge con JWT)**: no sirve para monto abierto y obliga a una segunda Edge. La pública arma la preferencia sólo si el link sigue vivo, y en ese momento ya chequea el vencimiento.
+- **Contar usos en la Edge**: dos webhooks en paralelo contarían mal. Cuenta el trigger con el lock del link, en la misma transacción que el alta del hijo.
+- **Imputar el pago duplicado de un link de cuenta corriente**: podría dejar al cliente con saldo a favor sin que el dueño lo decida.
+
+### Riesgos / deuda
+
+- **Expiry del lado de MP:** la preferencia vence con el link, pero un link de monto abierto genera una preferencia por pedido. Un link anulado o agotado puede tener preferencias abiertas en MP hasta su vencimiento. Si alguien paga una, el pago se registra marcado para revisar (no se pierde). Anular no da de baja preferencias en MP (no se llama al proveedor, igual que PAY-23).
+- La conciliación de Cobros QR puede mostrar los hijos y los pagos extra como "aprobado sin venta". Se pueden filtrar por `purpose` en un paso siguiente.
+- El ambiente (`env`) viaja como pista en la URL del aviso. Sólo elige cuál de los tokens del propio negocio se usa para re-leer el pago; un valor falso hace que la lectura falle, nunca que acredite.
+- Sin e2e de Playwright: cubren integración (RPC y triggers), unitarios del webhook y de la lógica pura.
+
+### Deploy
+
+1. Migración `20270212160000_pay25_links_reutilizables.sql`. Suma tabla, columnas, triggers y funciones, y recrea el guard del intent con el mismo comportamiento para `sale` / `account_collection`.
+2. Edges: **`mp_payment_link`** (nueva, `verify_jwt = false`, ya está en `config.toml`, `PUBLIC_FUNCTIONS` y `public-edges.json`) y **redeploy de `mp_webhook`**. Sin la migración, el `mp_webhook` nuevo funciona como antes: el RPC de pago extra no existe (PGRST202), se loguea y responde 200.
+3. Front con el deploy de la tanda.
+
+### Verificación
+
+- `tests/integration/rls-payment-links.test.ts` (Supabase local, pagos sintéticos):
+  - alta con plan, rol y validaciones, y el trigger que gatea al service_role;
+  - 5 avisos en paralelo dejan 1 hijo;
+  - el link se agota al tope y un pago de más queda marcado, auditado y avisado;
+  - monto fijo exacto y monto abierto;
+  - vencimiento (aviso tardío de un pago aprobado antes del vencimiento no se marca);
+  - baja lógica, y un anulado no revive;
+  - un hijo no paga una venta;
+  - pago duplicado de un link de un solo uso: 5 en paralelo dejan 1 extra; revisión;
+  - RLS y guardarraíles en 0.
+- `tests/unit/mpWebhooks.test.ts` ("PAY-25"):
+  - `?link` acredita una vez aunque lleguen 5 avisos; antifraude por referencia y por monto; abierto; rechazado; link desconocido o ids inválidos;
+  - 503 y reintento;
+  - segundo pago de un `?intent` aprobado → un solo pago extra; un rechazado no se registra; base sin migración → 200.
+- `tests/unit/paymentLinks.test.ts`: lógica pura, contrato de la migración, `grants.expected.json`, manifiesto de roles y registro de Edges públicas. `featureInfo.test.ts` y `gating-helpers.test.ts` reconocen `links_pago`.
+- `deno check` de `mp_payment_link` y `mp_webhook`, más `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR, redeployar `mp_webhook` y borrar la Edge `mp_payment_link`. Para sacar la parte SQL, una migración nueva hace `drop trigger mpi_payment_link_paid` y vuelve a poner el guard de PAY-23. La tabla y las columnas pueden quedar.
+
+---
+
+## ADR-303: Cupón Rapipago / Pago Fácil por la deuda de cuenta corriente, imputado por el mismo trigger de PAY-23 (PAY-24)
+
+- **Fecha:** 2026-12-31
+- **Estado:** aceptada (decidido por agente, revisar)
+- **Migración:** `20270212190000_pay24_cupon_cuenta_corriente.sql` · **Edge:** `mp_cupon` (redeploy)
+- **Relacionadas:** ADR-297 (PAY-23, link de cuenta corriente e imputación), ADR-300 (PAY-25, guard recreado y pagos para revisar), ADR-180 (cupón Rapipago / Pago Fácil de la Orders API), ADR-282 (PAY-26, transiciones de intent), ADR-191 (PAY-28, `_mp_intent_transition`)
+
+### Contexto
+
+El roadmap tenía pendiente "cupón para deuda de cuenta corriente desde la ficha". PAY-23 dejó el camino para cobrar la deuda sin crear una venta: un `mp_payment_intents` con `purpose = 'account_collection'` y el trigger `mpi_account_link_collect` que, al pasar a `approved`, llama a `_account_link_collect`. Ese camino sólo aceptaba el proveedor `mercadopago` (Checkout Pro). El cupón en efectivo (Edge `mp_cupon`, provider `mp_cupon`, Orders API) se acredita con la misma regla que el QR: la order se re-lee de la API y sólo vale `processed` + monto exacto + `external_reference` = intent (`applyOrderToIntent` → `_mp_intent_transition`, que hace el `UPDATE` de estado que dispara el trigger).
+
+### Decisión
+
+1. **Edge `mp_cupon` (`create`) acepta `purpose = 'account_collection'` y `customer_id`** (mismo parser `parseLinkPurpose` de `_shared/accountLink.ts`). Sin propósito todo sigue igual (cupón de venta del POS).
+   - Sólo dueño o encargado (`ACCOUNT_LINK_ROLES`), después de la membresía.
+   - Gating real: `cupones_efectivo` + `mercado_pago` (como siempre) + `cuenta_corriente` con `tenant_has_feature_for`.
+   - Cliente vivo del negocio; monto > 0 y **≤ saldo deudor del servidor** (`account_balance`, `accountLinkAmountError`) y **≤ tope del medio** en la cuenta de MP (`checkCuponAmount`, los topes que ya usaba el cupón de venta).
+   - El pagador (email, nombre, DNI / CUIT) sale del cuerpo o, si falta, de la ficha del cliente (lo que ya hacía `customer_id`).
+   - Intent con `purpose`, `customer_id` y `created_by`; descripción "Pago de cuenta corriente · <negocio>"; audita `mp_cupon_created` y `account_link_created` (con `provider_key = mp_cupon` y el medio).
+   - `cancel` de un cupón de cuenta corriente: también sólo dueño o encargado (anula la order en MP).
+2. **Vencimiento:** el del cupón de venta, `P3D` (3 días), la regla de la Orders API para ticket. El barrido de 72 h lo vence localmente; una aprobación verificada que llegue después **igual imputa**, una sola vez (regla de PAY-23).
+3. **Migración (sólo recrea dos funciones):**
+   - `trg_mpi_account_link_guard` (desde la definición viva de PAY-25): un intent de cuenta corriente puede ser `mercadopago` **o `mp_cupon`**; con `mp_cupon` exige además `cupones_efectivo`. El resto queda igual (propósitos de PAY-25, `qr_already_charged`, inmutables).
+   - `_account_link_collect` (desde PAY-23): al imputar un cupón vuelve a exigir `cupones_efectivo`; la nota del recibo dice "Cupón Rapipago / Pago Fácil de Mercado Pago · pago <id>" y la auditoría guarda el `provider_key`. Misma clave `mp_link:<mp_payment_id>`: **un recibo por pago de MP**, con lock del intent, FIFO y sin caja del turno.
+   - Sin tablas, columnas, FKs ni funciones nuevas: `grants.expected.json` y el manifiesto de roles no cambian. `create_sale` no se toca.
+4. **UI.** En la ficha (`/clientes/cuentas/[id]`), junto a "Cobrar por link", el botón **"Cupón Rapipago / Pago Fácil"** (dueño o encargado, con `mercado_pago` y `cupones_efectivo` y deuda). Abre el mismo `AccountLinkModal` en modo cupón: monto (por defecto la deuda, nunca más), el formulario del pagador del POS (`CuponPayerForm`, con el aviso del tope del medio) y el cupón emitido (`CuponVoucherPanel`: número, vencimiento, "Ver cupón", copiar y WhatsApp). La lista muestra links y cupones del cliente con su estado; anular un cupón lo hace en Mercado Pago (`mp_cupon cancel`), reintentar usa `account_link_retry`.
+
+### Alternativas descartadas
+
+- **Un propósito nuevo (`account_cupon`):** duplicaría el trigger, la RPC de reintento y la lista. El proveedor ya distingue link de cupón.
+- **Imputar desde `mp_orders_webhook`:** la regla quedaría en TypeScript; el trigger lo hace en la misma transacción que la aprobación.
+- **Medio `cash` en el recibo:** el efectivo lo cobra Rapipago / Pago Fácil y entra a Mercado Pago, no al cajón. Queda `qr` "a acreditar", como el link.
+
+### Riesgos / deuda
+
+- `account_link_cancel` (RPC de PAY-23) sigue pudiendo anular localmente un cupón de cuenta corriente sin anular la order en MP. La UI usa `mp_cupon cancel`; si se paga igual, se imputa (no se pierde plata).
+- Si el plan pierde `cupones_efectivo` entre la emisión y el pago, el pago queda aprobado con `account_error` y el dueño reintenta cuando el plan lo vuelve a incluir (mismo criterio que PAY-23 con `mercado_pago`).
+- Los cupones en prod de la tarjeta quedaron `rejected` (2): si la cuenta de MP no tiene habilitados los cupones, el error sale con el copy de `cuponErrorCopy` (`mp_cupon_forbidden`).
+
+### Deploy
+
+1. Migración `20270212190000_pay24_cupon_cuenta_corriente.sql` (después de PAY-23 y PAY-25).
+2. Redeploy de la Edge **`mp_cupon`** (`verify_jwt` sin cambio). `mp_orders_webhook` no cambia (no importa los archivos tocados).
+3. Front con el deploy de la tanda.
+
+### Verificación
+
+- `tests/integration/rls-account-cupon.test.ts` (Supabase local, pagos sintéticos): gating del alta (sin `cupones_efectivo`, otro proveedor; el link de PAY-23 sigue andando), 5 aprobaciones + 3 registros en paralelo dejan 1 recibo sin caja auditado con `mp_cupon`, nunca paga una venta, vencido + aprobación tardía imputa una vez, plan sin cupones → error y el dueño (no el cajero) reintenta una sola vez.
+- `tests/unit/pay24CuponCuentaCorriente.test.ts`: cableado de la Edge (rol, gating, saldo y tope, propósito, sin imputar en la Edge) y contrato de la migración.
+- `tests/components/AccountLinkButton.test.tsx`: visibilidad del botón del cupón.
+- `deno check` de `mp_cupon`, `pnpm lint`, `pnpm typecheck` y `pnpm test`.
+
+### Rollback
+
+Revertir el PR y redeployar `mp_cupon`. Para la parte SQL, una migración nueva vuelve a poner el guard de PAY-25 y `_account_link_collect` de PAY-23. Los cupones ya imputados quedan como recibos normales.
+
+---
+
+## ADR-301: Gift cards en el POS: vender, imprimir, consultar saldo por código y listado (PRD-09 · H55)
+
+**Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212170000_prd09_gift_card_lookup.sql` · **Edge:** no · **Base:** ADR-296 (PRD-08, gift cards como producto que emite un vale), ADR-112/119 (motor de comprobantes), ADR-151 (precio libre), H159 (ticket de cambio), ADR-267 (guard de rol antes de buscar)
+
+### Contexto
+
+PRD-08 dejó la emisión en la base (un `store_credit_vouchers` `origin = 'gift_card'` por unidad vendida, código `GC-XXXX-XXXX-XXXX-XXXX` de 80 bits) pero sin UI: no se podía marcar el producto, el ticket no mostraba el código y no había forma de consultar el saldo de una tarjeta sin canjearla. La tarjeta pide botón en el POS, tarjeta imprimible con Code 128 y vencimiento, consulta por código (`gift_card_lookup`, de miembro del negocio), listado en Clientes con XLSX y e2e.
+
+### Decisión
+
+1. **Producto:** switch "Es una gift card" en la ficha (pestaña Más → Tipo de producto) dentro de `FeatureGate("gift_cards")`: sin la feature se ve bloqueado y abre el upgrade. Es excluyente con kit y variantes (igual que el trigger `products_gift_card`) y apaga el stock. `is_gift_card` sólo viaja si el form lo tocó (como `price_mode`, ADR-151).
+2. **POS:** botón "Gift card" junto a "Canjear vale" (sólo con la feature). Pestaña **Vender**: elige entre los productos gift card del negocio, monto (precio fijo, o libre con mínimo y máximo), cantidad, y opcionales "Para" y "Mensaje"; suma la línea al carrito por el camino normal (`addProduct` / `addOpenPrice`), así el precio lo valida `create_sale` como cualquier otro. Pestaña **Consultar saldo**: por código, y con cliente en la venta "Pasar a saldo de X" con el canje de siempre (`redeem_store_credit_voucher`, ADR-296). El canje de vales existente también acepta códigos GC-.
+3. **Tarjeta imprimible:** al cobrar, la ventana del ticket muestra "La venta emitió N gift cards · Imprimir gift card" y abre `GiftCardTicketModal`: una tarjeta por unidad (monto, Code 128 con `lib/barcode/code128`, código en texto, vencimiento, dedicatoria, "No válido como factura"), en el rollo del perfil (58/80 mm). Sale por la impresión del navegador (`printTicketIsolated`, que también imprime en la térmica con su driver) o en PDF (`downloadInvoicePdf`, mismo export del motor de comprobantes). En modo silencioso ("Imprimir ticket al cobrar") la ventana queda abierta si hubo gift cards.
+4. **El código sólo se ve en la tarjeta imprimible.** Se pide al abrirla (`store_credit_vouchers` por `sale_id`, RLS del negocio) sin caché (`gcTime: 0`), no se escribe en consola ni en logs, y **no va por la cola ESC/POS**: esa cola persiste el trabajo (bytes) en el almacenamiento del equipo, y una gift card es un secreto al portador. El ticket de venta no lleva el código. Listados, consulta y XLSX muestran `GC-····-····-····-XXXX` (últimos 4).
+5. **Dedicatoria sin persistir:** "Para" y "Mensaje" se anotan en memoria de la pestaña al sumar la gift card y la ventana de impresión los toma una vez (editables antes de imprimir). No se guardan en la base: no hay columna y no se recrea `create_sale`. Reimprimir desde Ventas pide escribirla de nuevo.
+6. **RPC `gift_card_lookup(p_code)`** (SECURITY DEFINER, `search_path = public, extensions, pg_temp`, sólo `authenticated`): rol dueño, encargado o cajero (no solo lectura ni repartidor), cortado antes de mirar la tabla (ADR-267); normaliza el código (minúsculas, espacios, sin guiones) y rechaza otro formato con `gift_card_invalid_code`; busca **por código exacto** de una gift card del negocio (sin `like`: no hay nada que enumerar con 80 bits); **tope de 20 consultas por minuto por usuario y negocio** (`rate_limited`), contado sobre su propia auditoría con un advisory lock por usuario; **audita cada consulta** (`gift_card_lookup` con `code_hash`, `code_last4`, `found`), nunca el código; devuelve monto, estado efectivo (activa vencida = `expired`), vence, vendida, usada y anulada, **sin el código**. Sin feature gate (como el canje: una gift card vendida se honra aunque el negocio baje de plan). En `grants.expected.json` y en `rpcRoleManifest` (`min: cashier`).
+7. **Clientes → Gift cards** (`/clientes/gift-cards`, menú Gestión con la feature y botón en Clientes): KPIs de emitidas, disponibles, usadas y vencidas; filtro por estado; consulta por código; export XLSX (código enmascarado). El dueño o el encargado editan los días de validez de las nuevas (`pos_settings.gift_card_validity_days`, 365 por defecto, 1 a 3650 o "Sin vencimiento"); las ya vendidas conservan su vencimiento.
+
+### Fiscal (sin cambios · ADR-296 pregunta abierta 1 · PRD-10)
+
+No se toca el comportamiento fiscal. El form del producto (al marcarlo) y el POS (al vender) avisan la doble facturación: la gift card se factura como cualquier producto y la compra pagada con su saldo también. Sugieren cobrarla con **"Sólo ticket"** (venta no fiscal, ADR-155) o cargar el producto con alícuota **"No gravado"**, hasta que el contador decida (PRD-10).
+
+### Riesgos
+
+- La dedicatoria se pierde si se recarga la página antes de imprimir (se escribe de nuevo en la ventana).
+- Sin ESC/POS directo para la tarjeta: con un perfil en ESC/POS sale por el diálogo del navegador. Si hace falta, un trabajo ESC/POS que no se persista (o se borre al imprimir) es otra tarjeta.
+- El tope se cuenta sobre `audit_logs` (índice por actor y fecha): 20 consultas por minuto alcanzan para el mostrador; si molesta, se sube en la función.
+- La lectura de `store_credit_vouchers` (con el código) sigue abierta a todo miembro del negocio por la RLS de siempre (deuda previa, ADR-296); la RPC nueva no la amplía.
+
+### Rollback
+
+`drop function gift_card_lookup(text)`; sacar la entrada de `grants.expected.json` y del manifiesto. La UI se revierte con el PR (sin la RPC, la consulta contesta error y el resto sigue andando).
+
+### Verificación
+
+`tests/unit/prd09GiftCards.test.ts` (normalizar y enmascarar el código, estado efectivo, errores, dedicatoria de una vez, aviso fiscal, monto del precio libre, resumen y XLSX sin el código, y guard estático de la migración: DEFINER + search_path, rol antes de buscar, código exacto, tope con lock, auditoría con hash, sin el código en la respuesta, grants y manifiesto), `tests/components/GiftCardsPos.test.tsx` (tarjeta con Code 128, ventana de impresión una por unidad con la dedicatoria, consulta enmascarada y canje al cliente, tope, botón del POS con aviso fiscal y monto) y `tests/integration/rls-gift-card-lookup.test.ts` (dueño y cajero consultan, solo lectura `forbidden`, otro negocio null, formato inválido, auditoría sin el código, usada tras el canje, 21ª consulta `rate_limited`). E2E `tests/e2e/gift-cards.spec.ts` (sólo stack local): marca el producto, vende, imprime (snapshot de texto de la tarjeta) y en otra venta consulta y canjea al cliente.
+
+---
+
 ## ADR-302: create_sale aplica la seña de venta de una reserva con el pago `sena`, exacto, y la anulación la devuelve a `held` (PRD-13 · H30)
 
 **Fecha:** 2026-12-31 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270212180000_prd13_sena_create_sale.sql` · **Edge:** no · **Base:** ADR-299 (seña de venta), ADR-088 (pago `sena` de turnos), ADR-096 (create_sale entrega la reserva), ADR-187 (SEC-43), ADR-192 (PRD-62, última copia de create_sale)

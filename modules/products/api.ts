@@ -68,6 +68,8 @@ export type Product = Tables<"products"> & {
   service_type_id?: string | null;
   // ADR-151: precio a definir al cobrar ('open'); price queda como sugerido.
   price_mode?: "fixed" | "open" | null;
+  // ADR-296: el producto es una gift card (vender emite un código por unidad).
+  is_gift_card?: boolean;
   open_price_min?: number | null;
   open_price_max?: number | null;
   // F24 · H163: compra, venta o ambos (insumos fuera del POS).
@@ -484,6 +486,8 @@ export const productsApi = {
         favorite_order: input.favorite_order,
         // F24 · H158: producto no bonificable.
         no_discount: input.no_discount ?? false,
+        // PRD-09: la columna sólo viaja si el form la tocó (undefined = no).
+        ...(input.is_gift_card === undefined ? {} : { is_gift_card: input.is_gift_card }),
         // Servicio (H38): duración del turno + comisión (null = producto normal).
         service_duration_min: input.service_duration_min ?? null,
         commission_pct: input.commission_pct ?? null,
@@ -551,6 +555,8 @@ export const productsApi = {
         favorite_order: input.favorite_order,
         // F24 · H158: producto no bonificable.
         no_discount: input.no_discount ?? false,
+        // PRD-09: la columna sólo viaja si el form la tocó (undefined = no).
+        ...(input.is_gift_card === undefined ? {} : { is_gift_card: input.is_gift_card }),
         // Servicio (H38): duración del turno + comisión (null = producto normal).
         service_duration_min: input.service_duration_min ?? null,
         commission_pct: input.commission_pct ?? null,

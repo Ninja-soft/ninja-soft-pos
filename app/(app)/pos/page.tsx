@@ -182,6 +182,7 @@ const loadVariantPicker = () => import("@/components/pos/VariantPickerModal");
 const loadModifierPicker = () => import("@/components/pos/ModifierPickerModal");
 const loadTicketModal = () => import("@/components/sales/TicketModal");
 const loadVoucherRedeem = () => import("@/components/pos/VoucherRedeemModal");
+const loadGiftCard = () => import("@/components/pos/GiftCardPosModal");
 const loadRedeemPoints = () => import("@/components/loyalty/RedeemPointsModal");
 const loadSellPack = () => import("@/components/pos/SellPackModal");
 const loadBarcodeScanner = () => import("@/components/pos/BarcodeScanner");
@@ -202,6 +203,7 @@ const VariantPickerModal = dynamic(() => loadVariantPicker().then((m) => m.Varia
 const ModifierPickerModal = dynamic(() => loadModifierPicker().then((m) => m.ModifierPickerModal), { ssr: false });
 const TicketModal = dynamic(() => loadTicketModal().then((m) => m.TicketModal), { ssr: false });
 const VoucherRedeemModal = dynamic(() => loadVoucherRedeem().then((m) => m.VoucherRedeemModal), { ssr: false });
+const GiftCardPosModal = dynamic(() => loadGiftCard().then((m) => m.GiftCardPosModal), { ssr: false });
 const RedeemPointsModal = dynamic(() => loadRedeemPoints().then((m) => m.RedeemPointsModal), { ssr: false });
 const SellPackModal = dynamic(() => loadSellPack().then((m) => m.SellPackModal), { ssr: false });
 const BarcodeScanner = dynamic(() => loadBarcodeScanner().then((m) => m.BarcodeScanner), { ssr: false });
@@ -534,6 +536,9 @@ function PosPageInner() {
   const [newCustOpen, setNewCustOpen] = useState(false);
   const [newCustSearch, setNewCustSearch] = useState("");
   const [voucherOpen, setVoucherOpen] = useState(false);
+  // PRD-09 (ADR-301): vender y consultar gift cards (sólo con la feature).
+  const giftCardsOn = useFeature("gift_cards") === true;
+  const [giftCardOpen, setGiftCardOpen] = useState(false);
   const [sellPackOpen, setSellPackOpen] = useState(false);
   const [custSearch, setCustSearch] = useState("");
   const custSearchDebounced = useDebouncedValue(custSearch, 300);
@@ -2022,6 +2027,7 @@ function PosPageInner() {
       storeCredit={scBalance ?? 0}
       onCustomer={() => setCustOpen(true)}
       onVoucher={() => setVoucherOpen(true)}
+      onGiftCard={giftCardsOn ? () => setGiftCardOpen(true) : undefined}
       points={pointsChip}
       onRedeemPoints={() => setPointsOpen(true)}
       packsEnabled={packsEnabled}
@@ -2813,6 +2819,22 @@ function PosPageInner() {
       <MountWhenOpened open={voucherOpen}>
         <VoucherRedeemModal open={voucherOpen} onOpenChange={setVoucherOpen} customer={customer} storeId={register?.store_id ?? null} />
       </MountWhenOpened>
+      {giftCardsOn && (
+        <MountWhenOpened open={giftCardOpen}>
+          <GiftCardPosModal
+            open={giftCardOpen}
+            onOpenChange={setGiftCardOpen}
+            customer={customer}
+            storeId={register?.store_id ?? null}
+            canManageProducts={Boolean(myTenant?.canManage)}
+            onAdd={(g, amount, qty) => {
+              const base = { id: g.id, name: g.name, sku: g.sku, unit: g.unit ?? "un", warrantyMonths: 0, categoryId: g.category_id };
+              if (isOpenPrice(g)) addOpenPrice(base, amount, openPriceRange(g), qty);
+              else addProduct({ ...base, price: priceFor(g.id, null, g.price, qty) }, qty);
+            }}
+          />
+        </MountWhenOpened>
+      )}
       {customer && pointsBal && (
         <MountWhenOpened open={pointsOpen}>
           <RedeemPointsModal

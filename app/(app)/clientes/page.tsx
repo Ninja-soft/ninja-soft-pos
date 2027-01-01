@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Cake, Clock, Download, Pencil, Plus, Search, Trash2, Upload, UserRound, Wallet } from "lucide-react";
+import { Cake, Clock, Download, Gift, Pencil, Plus, Search, Trash2, Upload, UserRound, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Eyebrow, Display } from "@/components/ui/Typography";
 import { headerActionsRow } from "@/components/ui/PageHeader";
@@ -155,6 +155,15 @@ export default function ClientesPage() {
               onClick={() => router.push("/clientes/cuentas")}
             >
               <Wallet size={16} /> Cuentas corrientes
+            </GatedButton>
+            <GatedButton
+              feature="gift_cards"
+              featureLabel="Gift cards"
+              variant="secondary"
+              className="shrink-0"
+              onClick={() => router.push("/clientes/gift-cards")}
+            >
+              <Gift size={16} /> Gift cards
             </GatedButton>
             <Button variant="secondary" className="shrink-0" onClick={() => setBdayOpen(true)}>
               <Cake size={16} /> Cumpleaños

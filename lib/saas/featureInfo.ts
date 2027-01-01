@@ -283,6 +283,13 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     impact: "Sin esto no se puede cobrar con Mercado Pago ni vincular la cuenta del comercio.",
     minPlan: "Pro",
   },
+  links_pago: {
+    desc: "Links de pago reutilizables de Mercado Pago: creás un link con título, monto fijo o abierto (lo elige quien paga), cantidad de usos y vencimiento, y lo compartís por WhatsApp, redes o mail. Cada pago queda registrado una sola vez, el link se cierra solo al llegar al tope de usos o al vencer, y si entra un pago de más (un link ya pagado, agotado o vencido) te avisa para revisarlo.",
+    impact: "Desactivado, no se pueden crear links reutilizables y los existentes dejan de abrir el pago. Los pagos que ya entraron quedan registrados.",
+    minPlan: "Pro",
+    requires: ["mercado_pago"],
+    needs: "La cuenta de Mercado Pago conectada en Configuración > Medios de pago.",
+  },
   mercadopago_point: {
     desc: "Cobros con Mercado Point: terminal presencial de Mercado Pago para cobrar con tarjeta en el mostrador.",
     impact: "Desactivado, no se puede usar la terminal Point de Mercado Pago como medio de cobro.",

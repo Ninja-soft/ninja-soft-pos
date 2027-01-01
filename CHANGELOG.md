@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.19] - 2027-01-01
+
 ### Added
 - **Facturación · FCE MiPyME: tipos 201 a 213 detrás del flag `arca_fce`, apagado (FIS-015 · ADR-307).** Con el flag prendido por NinjaSoft y el switch del negocio, la factura a un cliente marcado como obligado (con CUIT) desde el monto mínimo con vigencia (`fce_min_amount`) sale FCE A, B o C con CBU, alias, transferencia SCA/ADC y vencimiento del pago; sus NC y ND salen FCE (con el opcional de anulación). El ticket y el PDF muestran "Factura de Crédito Electrónica MiPyMEs (FCE)". La FCE no sale por CAEA. RPC `arca_fce_settings_save`, `arca_fce_get` y `customer_set_fce_obligado` (apagado → `feature_disabled: arca_fce`), auditadas. Migración `20270213130000_fis015_fce.sql`. Redeploy: `arca_wsfe`, `platform_invoicing`, `platform_billing`, `arca_padron`.
 - **Importaciones · importaciones reversibles de productos y clientes (PRD-17 · ADR-306).** Cada importación aplicada de productos o clientes deja un **lote** con la imagen previa de cada fila que tocó (`import_batches` / `import_batch_rows`, sólo lectura para el dueño y el encargado). La nueva RPC `import_revert(lote, aplicar)` primero muestra qué va a pasar (dry-run) y después lo deshace: lo creado pasa a baja lógica (nunca se borra), lo actualizado vuelve a como estaba y lo que alguien cambió después de importar se **omite** y se informa. Es idempotente (lo revertido no se toca otra vez), vale hasta 30 días después del lote, queda auditada (`import_reverted`) y avisa si un producto o cliente creado ya tiene ventas. Sin feature nueva: usa los mismos permisos que importar. Migración `20270213120000_prd17_importaciones_reversibles.sql`. La pantalla "Deshacer" y las demás entidades llegan con PRD-18.

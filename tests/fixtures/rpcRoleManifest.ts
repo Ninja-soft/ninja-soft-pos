@@ -512,6 +512,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "sale_order_create(p_id uuid, p_store_id uuid, p_order jsonb)": { min: "cashier" },
   "sale_order_leave(p_id uuid)": { min: "manager", viewer: "datos", cashier: "datos", note: "Con IDs de relleno contesta order_not_found antes del guard de rol; falta probarla con una entidad real. Cajero: con IDs de relleno contesta order_not_found antes del guard de rol (OPS-27b)." },
   "sale_order_take(p_id uuid)": { min: "manager", viewer: "datos", cashier: "datos", note: "Con IDs de relleno contesta order_not_found antes del guard de rol; falta probarla con una entidad real. Cajero: con IDs de relleno contesta order_not_found antes del guard de rol (OPS-27b)." },
+  "sale_set_invoice_currency(p_sale_id uuid, p_currency text, p_fx numeric, p_pay_in_currency boolean)": { min: "manager" },
   "sale_ticket_only_clear()": { min: "member", note: "Descarta la marca de ticket no fiscal pendiente del propio usuario." },
   "sale_ticket_only_set(p_customer uuid, p_reason text)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta not_enabled antes del guard de rol; falta probarla con una entidad real." },
   "school_mark_lesson(p_course text, p_lesson text, p_done boolean)": { min: "member", note: "Progreso propio en la Escuela de ayuda (cualquier rol aprende)." },

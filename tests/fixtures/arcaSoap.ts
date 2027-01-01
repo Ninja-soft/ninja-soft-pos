@@ -99,3 +99,11 @@ export const CAEA_INFORME_RECHAZADO = (nro: number) =>
 export const CAEA_SIN_MOV_OK = env(
   `<FECAEASinMovimientoInformarResponse xmlns="http://ar.gov.afip.dif.FEV1/"><FECAEASinMovimientoInformarResult><CAEA>31423456789012</CAEA><FchProceso>20261101090000</FchProceso><PtoVta>90</PtoVta><Resultado>A</Resultado></FECAEASinMovimientoInformarResult></FECAEASinMovimientoInformarResponse>`,
 );
+
+// FIS-013: FEParamGetCotizacion (manual WSFEv1 v4.0: ResultGet con MonId,
+// MonCotiz y FchCotiz). Cotización sintética.
+export const COTIZACION = (monId = "DOL", cotiz = "1000.5", fch = "20261229") =>
+  env(`<FEParamGetCotizacionResponse xmlns="http://ar.gov.afip.dif.FEV1/"><FEParamGetCotizacionResult><ResultGet><MonId>${monId}</MonId><MonCotiz>${cotiz}</MonCotiz><FchCotiz>${fch}</FchCotiz></ResultGet></FEParamGetCotizacionResult></FEParamGetCotizacionResponse>`);
+
+export const COTIZACION_ERR = (code = "12000", msg = "Campo MonId debe ser algunos de los habilitados en el presente WS.") =>
+  env(`<FEParamGetCotizacionResponse xmlns="http://ar.gov.afip.dif.FEV1/"><FEParamGetCotizacionResult><Errors><Err><Code>${code}</Code><Msg>${msg}</Msg></Err></Errors></FEParamGetCotizacionResult></FEParamGetCotizacionResponse>`);

@@ -22,16 +22,21 @@ import {
   breakdownFromSale,
   conceptoFor,
   arDate,
+  cotizDate,
   debitBreakdown,
   fceOpcionales,
   fceVtoPago,
+  fmtCotiz,
+  fxWithinTolerance,
   isFceFactura,
+  isForeignCurrency,
   isFceTipo,
   isoToYmd,
   letterOfTipo,
   pickCbteDate,
   scaleBreakdown,
   serviceDates,
+  toCurrencyBreakdown,
   ymdToIso,
   type Breakdown,
   type TaxLine,
@@ -79,6 +84,14 @@ export interface SnapshotDoc {
   fce_transfer?: string | null;
   fce_payment_days?: number | null;
   fce_anulacion?: boolean | null;
+  /**
+   * FIS-013: moneda del comprobante (código de ARCA, FEParamGetTiposMonedas),
+   * la cotización cargada en la venta y si se cancela en esa moneda. null =
+   * pesos. Copiada al alta (trigger fiscal_documents_moneda).
+   */
+  mon_id?: string | null;
+  mon_fx?: number | string | null;
+  mon_cancela?: boolean | null;
 }
 
 export interface Receptor {
@@ -143,6 +156,12 @@ export interface Plan {
   condIva: number;
   breakdown: Breakdown;
   saleYmd: string;
+  /**
+   * FIS-013: comprobante en moneda extranjera. El desglose ya está en esa
+   * moneda (convertido con la cotización cargada); pesosTotal es el total en
+   * pesos, que sigue siendo el imp_total del comprobante en la base.
+   */
+  moneda?: { monId: string; fx: number; cancela: boolean; pesosTotal: number };
 }
 
 /** Importes y receptor del comprobante, o el código de lo que falta. */
@@ -174,6 +193,18 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
   }
   if (b.ImpTotal <= 0) return { ok: false, code: "nada_para_acreditar" };
   if (!breakdownCloses(b)) return { ok: false, code: "importes_no_cierran" };
+  // FIS-013: en moneda extranjera los importes van en esa moneda, convertidos
+  // con la cotización cargada en la venta (la de la lista, ADR-058).
+  let moneda: Plan["moneda"];
+  if (isForeignCurrency(doc)) {
+    const fx = Number(doc.mon_fx);
+    if (!(fx > 0)) return { ok: false, code: "moneda_sin_cotizacion" };
+    const pesosTotal = b.ImpTotal;
+    b = toCurrencyBreakdown(b, fx);
+    if (b.ImpTotal <= 0) return { ok: false, code: "nada_para_acreditar" };
+    if (!breakdownCloses(b)) return { ok: false, code: "importes_no_cierran" };
+    moneda = { monId: String(doc.mon_id).trim().toUpperCase(), fx, cancela: Boolean(doc.mon_cancela), pesosTotal };
+  }
   const r = s.sale.receptor ?? {};
   const docTipo = Number(r.arca_doc_type ?? 99) || 99;
   const docNro = docTipo === 99 ? "0" : String(r.doc_number ?? "0").replace(/\D/g, "") || "0";
@@ -206,6 +237,7 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
           (doc.origin === "sale" ? s.sale.offline_sold_at : null) ??
           s.sale.created_at,
       ),
+      ...(moneda ? { moneda } : {}),
     },
   };
 }
@@ -243,7 +275,11 @@ export function dateAdjustment(
   };
 }
 
-export function detalleFor(s: Snapshot, p: Plan, nro: number, fch: string, cuitEmisor: string | null): CbteDetalle {
+/**
+ * monCotiz (FIS-013): cotización de ARCA (FEParamGetCotizacion) para un
+ * comprobante en moneda extranjera; sin ella, la cargada en la venta.
+ */
+export function detalleFor(s: Snapshot, p: Plan, nro: number, fch: string, cuitEmisor: string | null, monCotiz?: number): CbteDetalle {
   const serv = p.concepto !== 1;
   // ADR-116: período y vencimiento de la venta (antes iba siempre fch).
   // FIS-001: si la fecha del comprobante no es la de la venta (acotada a la
@@ -272,8 +308,9 @@ export function detalleFor(s: Snapshot, p: Plan, nro: number, fch: string, cuitE
     FchServDesde: sd ? sd.desde : null,
     FchServHasta: sd ? sd.hasta : null,
     FchVtoPago: vto,
-    MonId: "PES",
-    MonCotiz: 1,
+    MonId: p.moneda ? p.moneda.monId : "PES",
+    MonCotiz: p.moneda ? (monCotiz ?? p.moneda.fx) : 1,
+    ...(p.moneda ? { CanMisMonExt: p.moneda.cancela ? ("S" as const) : ("N" as const) } : {}),
     CondicionIVAReceptorId: p.condIva,
     CbtesAsoc: s.assoc
       ? [{
@@ -393,7 +430,7 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   };
 
   const approve = async (
-    a: { nro: number; fch: string; cae: string; caeVto: string; cuit: string },
+    a: { nro: number; fch: string; cae: string; caeVto: string; cuit: string; ctz?: number | null },
     extra: Record<string, unknown>,
     outcome: DocOutcome,
   ) => {
@@ -404,6 +441,8 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
       tipoCmp: tipo,
       nroCmp: a.nro,
       importe: plan.breakdown.ImpTotal,
+      // FIS-013: el QR lleva la moneda y la cotización del comprobante.
+      ...(plan.moneda ? { moneda: plan.moneda.monId, ctz: a.ctz ?? plan.moneda.fx } : {}),
       tipoDocRec: plan.docTipo,
       nroDocRec: plan.docNro,
       tipoCodAut: "E",
@@ -425,7 +464,8 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   // Contingencia: sólo si el CAE seguro no salió.
   const tryCaea = async (code: string, msg: string, cuit: string | null): Promise<boolean> => {
     // FIS-015: la FCE no sale por CAEA (sin validar en homologación): reintenta por CAE.
-    if (uncertain || !set.caea_enabled || isFce(doc)) return false;
+    // FIS-013: tampoco en moneda extranjera (la cotización sale de ARCA).
+    if (uncertain || !set.caea_enabled || isFce(doc) || plan.moneda) return false;
     const issued = await deps.db.caeaIssue(id, {
       concepto: plan.concepto,
       doc_tipo: plan.docTipo,
@@ -490,7 +530,7 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
       const sameDoc = String(c.parsed.docNro ?? "").replace(/\D/g, "") === plan.docNro.replace(/\D/g, "") || plan.docTipo === 99;
       if (c.parsed.found && c.parsed.cae && c.parsed.resultado === "A" && sameTotal && sameDoc) {
         return await approve(
-          { nro: doc.cbte_nro, fch: c.parsed.cbteFch ?? isoToYmd(doc.cbte_fch) ?? arDate(now), cae: c.parsed.cae, caeVto: c.parsed.caeVto ?? "", cuit: auth.cuit },
+          { nro: doc.cbte_nro, fch: c.parsed.cbteFch ?? isoToYmd(doc.cbte_fch) ?? arDate(now), cae: c.parsed.cae, caeVto: c.parsed.caeVto ?? "", cuit: auth.cuit, ctz: c.parsed.monCotiz },
           { action: "FECompConsultar", response_xml: c.responseXml },
           "recuperado",
         );
@@ -522,7 +562,45 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   const seriesFch = isoToYmd(snap.last_fch);
   const lastFch = seriesFch && assocFch ? (seriesFch > assocFch ? seriesFch : assocFch) : (seriesFch ?? assocFch);
   const fch = pickCbteDate(plan.saleYmd, arDate(now), lastFch, plan.concepto);
-  const det = detalleFor(snap, plan, nro, fch, auth.cuit);
+
+  // FIS-013: cotización de ARCA del día hábil anterior (manual WSFEv1 v4.0,
+  // 10038). Si se aleja más del 10 % de la cargada en la venta, no sale.
+  let monCotiz: number | undefined;
+  if (plan.moneda) {
+    const m = plan.moneda;
+    const fchCotiz = cotizDate(fch, arDate(now));
+    const q = await ws.cotizacion(auth, m.monId, fchCotiz);
+    if (q.transport || !q.parsed) {
+      return await result("reintentar", "sin_respuesta", `ARCA no respondió la cotización (${q.error ?? "sin datos"})`);
+    }
+    if (q.parsed.monCotiz == null) {
+      if (q.parsed.errors.length > 0 && classifyWsfeErrors(q.parsed.errors) === "transient") {
+        return await result("reintentar", q.parsed.errors[0]?.code ?? "500", joinMsgs(q.parsed.errors));
+      }
+      const why = q.parsed.errors.length > 0 ? joinMsgs(q.parsed.errors) : `ARCA no informó la cotización de ${m.monId} del ${ymdToIso(fchCotiz)}`;
+      return await result("requiere_accion", "cotizacion_no_disponible", why);
+    }
+    const arca = q.parsed.monCotiz;
+    const on = ymdToIso(q.parsed.fchCotiz ?? fchCotiz);
+    if (!fxWithinTolerance(m.fx, arca)) {
+      return await result(
+        "requiere_accion",
+        "cotizacion_fuera_de_rango",
+        `Cotización de ARCA de ${m.monId} del ${on}: ${fmtCotiz(arca)}; la venta cargó ${fmtCotiz(m.fx)} (más del 10 % de diferencia).`,
+      );
+    }
+    monCotiz = arca;
+    try {
+      await deps.db.logEvent(id, {
+        action: "cotizacion_arca",
+        error_code: m.monId,
+        error_msg: `Cotización de ARCA de ${m.monId} del ${on}: ${fmtCotiz(arca)} (cargada en la venta: ${fmtCotiz(m.fx)}).`,
+      });
+    } catch {
+      // informativo: se ignora
+    }
+  }
+  const det = detalleFor(snap, plan, nro, fch, auth.cuit, monCotiz);
 
   // 5. Pedido de CAE (número guardado antes)
   const requestPreview = redactXml(buildFECAESolicitar(auth, pv, tipo, det));
@@ -532,7 +610,8 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
     concepto: plan.concepto,
     doc_tipo: plan.docTipo,
     doc_nro: plan.docNro,
-    imp_total: plan.breakdown.ImpTotal,
+    // FIS-013: imp_total sigue en pesos (Libro IVA, reportes); el XML, en la moneda.
+    imp_total: plan.moneda ? plan.moneda.pesosTotal : plan.breakdown.ImpTotal,
     request_xml: requestPreview,
   });
   const r = await ws.solicitar(auth, pv, tipo, det);
@@ -548,7 +627,7 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
   const extra = { observations: p.observaciones, events: p.events, ...io };
   if (p.resultado === "A" && p.cae) {
     const used = p.cbteFch ?? fch;
-    const out = await approve({ nro, fch: used, cae: p.cae, caeVto: p.caeVto ?? "", cuit: auth.cuit }, extra, "aprobado");
+    const out = await approve({ nro, fch: used, cae: p.cae, caeVto: p.caeVto ?? "", cuit: auth.cuit, ctz: monCotiz }, extra, "aprobado");
     // FIS-001: la fecha se movió (p. ej. venta offline fuera de la ventana de
     // ARCA): salió igual con la fecha permitida y queda el evento con la fecha
     // aprobada. Sólo por CAE: por CAEA la fecha es la de emisión

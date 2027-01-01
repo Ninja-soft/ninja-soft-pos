@@ -544,6 +544,13 @@ export function arcaErrorMessage(e: unknown): string {
     [/customer_without_cuit/, "El cliente necesita CUIT para recibir FCE."],
     [/customer_not_found/, "No encontramos el cliente."],
     [/use_customer_set_fce_obligado/, "La marca FCE del cliente se cambia desde su ficha."],
+    // FIS-013: factura en moneda extranjera.
+    [/feature_disabled: arca_moneda_extranjera/, "La factura en moneda extranjera todavía no está habilitada para tu negocio."],
+    [/invalid_currency/, "La moneda no es válida: usá el código de ARCA (por ejemplo DOL)."],
+    [/invalid_fx/, "La cotización tiene que ser mayor a cero."],
+    [/sale_voided/, "La venta está anulada."],
+    [/fiscal_document_already_sent/, "La factura de esta venta ya se envió a ARCA: la moneda no se puede cambiar."],
+    [/use_sale_set_invoice_currency/, "La moneda de la factura se cambia desde el detalle de la venta."],
     [/feature_disabled: arca_debit_notes/, "Las notas de débito todavía no están habilitadas para tu negocio."],
     [/owner_required/, "Sólo el dueño puede pasar a facturar en real."],
     [/forbidden/, "Sólo el dueño o un encargado pueden hacer esto."],

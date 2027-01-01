@@ -17,6 +17,7 @@ const FEATURE_LABELS: Record<string, string> = {
   ajustes_stock: "los ajustes de stock",
   aprobacion_ajustes: "la aprobación de ajustes",
   compras: "las compras y proveedores",
+  traslados: "los traslados entre sucursales",
 };
 
 const CODES: Record<string, string> = {
@@ -65,6 +66,19 @@ const CODES: Record<string, string> = {
   return_reason_warehouse_archived: "Ese depósito está archivado.",
   return_reason_warehouse_invalid: "Ese depósito no es de tu negocio.",
   import_supplier_ambiguous: "Hay más de un proveedor sin CUIT con esa razón social: poné la CUIT para saber cuál actualizar.",
+  // PRD-16: traslados.
+  import_transfer_origin_not_found: "No hay ninguna sucursal ni depósito con ese nombre o código en el origen.",
+  import_transfer_dest_not_found: "No hay ninguna sucursal ni depósito con ese nombre o código en el destino.",
+  import_transfer_ambiguous_warehouse: "Hay más de un depósito con ese nombre: usá el código o «Sucursal / Depósito».",
+  import_transfer_qty_invalid: "La cantidad tiene que ser mayor a cero.",
+  same_store: "El origen y el destino son la misma sucursal.",
+  same_warehouse: "El origen y el destino son el mismo depósito.",
+  different_store: "Esos depósitos son de sucursales distintas: para eso usá un traslado de sucursal a sucursal.",
+  single_store: "Para trasladar entre sucursales necesitás al menos dos sucursales activas.",
+  kit_not_transferable: "Los combos (kits) no se trasladan: trasladá sus componentes.",
+  untracked_not_transferable: "Ese producto no controla stock: no se traslada.",
+  stores_required: "Falta el origen o el destino.",
+  transfer_empty: "El traslado no tiene líneas.",
 };
 
 const CONSTRAINTS: Array<[RegExp, string]> = [
@@ -89,6 +103,9 @@ const NOTES: Record<string, string> = {
   scheduled: "Queda programado para la fecha indicada.",
   pending_approval: "Supera el umbral: queda esperando que lo apruebe el dueño o un auditor.",
   no_qty: "Sin cantidad: esta fila no se toca.",
+  // PRD-16: avisos de una línea de traslado (no la frenan).
+  transfer_pending_approval: "El traslado supera el umbral: queda esperando que lo apruebe el dueño o un encargado.",
+  origin_stock_short: "Hoy no alcanza el stock del origen: se crea igual, pero no se va a poder despachar hasta reponer.",
 };
 
 /** Traduce el error del servidor (código o texto de Postgres) a lenguaje simple. */

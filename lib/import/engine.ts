@@ -55,6 +55,40 @@ export function chunk<T>(items: T[], size = IMPORT_CHUNK_SIZE): T[][] {
   return out;
 }
 
+/**
+ * Como chunk, pero las filas con la misma clave quedan en el mismo envío
+ * (PRD-16: todas las líneas de un traslado). Respeta el orden de la primera
+ * aparición de cada clave; un grupo más grande que `size` va solo en su envío.
+ */
+export function chunkByGroup<T>(items: T[], keyOf: (item: T) => string, size = IMPORT_CHUNK_SIZE): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const it of items) {
+    const k = keyOf(it);
+    const g = groups.get(k);
+    if (g) g.push(it);
+    else groups.set(k, [it]);
+  }
+  const out: T[][] = [];
+  let cur: T[] = [];
+  for (const g of groups.values()) {
+    if (cur.length > 0 && cur.length + g.length > size) {
+      out.push(cur);
+      cur = [];
+    }
+    cur = cur.concat(g);
+  }
+  if (cur.length > 0) out.push(cur);
+  return out;
+}
+
+/** Filas válidas → envíos para la RPC (agrupados si la definición lo pide). */
+export function buildChunks<R>(def: ImportDefinition<R>, rows: ParsedRow<R>[]): Record<string, unknown>[][] {
+  const valid = rows.filter((r) => r.errors.length === 0);
+  if (!def.chunkGroup) return chunk(buildPayloads(def, valid));
+  const keyOf = def.chunkGroup;
+  return chunkByGroup(valid, (r) => keyOf(r.data)).map((part) => buildPayloads(def, part));
+}
+
 /** Une las respuestas de varios lotes. */
 export function mergeServerResults(parts: ServerImportResult[]): ServerImportResult {
   return parts.reduce<ServerImportResult>(
@@ -66,6 +100,14 @@ export function mergeServerResults(parts: ServerImportResult[]): ServerImportRes
       errors: acc.errors + (p.errors ?? 0),
       rows: acc.rows.concat(p.rows ?? []),
       batchIds: (acc.batchIds ?? []).concat(p.batch_id ? [p.batch_id] : (p.batchIds ?? [])),
+      // PRD-16: documentos y líneas de los traslados (sólo si el servidor los manda).
+      ...(acc.transfers != null || p.transfers != null
+        ? {
+            transfers: (acc.transfers ?? 0) + (p.transfers ?? 0),
+            moves: (acc.moves ?? 0) + (p.moves ?? 0),
+            lines: (acc.lines ?? 0) + (p.lines ?? 0),
+          }
+        : {}),
     }),
     { applied: false, created: 0, updated: 0, skipped: 0, errors: 0, rows: [], batchIds: [] },
   );

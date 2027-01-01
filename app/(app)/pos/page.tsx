@@ -65,6 +65,9 @@ import { useScanner } from "@/modules/pos/useScanner";
 import { useFeature } from "@/modules/saas/gating";
 import { usePointsBalance } from "@/modules/loyalty/hooks";
 import { useAppointmentDeposits } from "@/modules/agenda/hooks";
+import { useReservationDeposits } from "@/modules/stock/reservationDeposits";
+import { reservationDepositAvailable } from "@/lib/stock/reservationDeposits";
+import type { ReservationDepositTicketData } from "@/components/stock/reservations/ReservationDepositPrintable";
 import { depositAvailable } from "@/modules/agenda/deposits";
 import { useFeatureGate } from "@/components/saas/GatedAction";
 import { WarrantyOfferCard } from "@/components/pos/WarrantyOfferCard";
@@ -226,6 +229,12 @@ const PausedSalesPanel = dynamic(() => loadPausedPanel().then((m) => m.PausedSal
 const QuoteFromCartModal = dynamic(() => import("@/components/quotes/QuoteFromCartModal").then((m) => m.QuoteFromCartModal), { ssr: false });
 // H32 (ADR-129): "Pedido" junto a Pausar (chunk aparte, se baja al abrirlo).
 const OrderFromCartModal = dynamic(() => import("@/components/orders/OrderFromCartModal").then((m) => m.OrderFromCartModal), { ssr: false });
+// PRD-14 (ADR-304): "Reservar con seña" desde la hoja de cobro (chunk aparte).
+const ReserveWithDepositModal = dynamic(() => import("@/components/pos/ReserveWithDepositModal").then((m) => m.ReserveWithDepositModal), { ssr: false });
+const ReservationDepositTicketModal = dynamic(
+  () => import("@/components/stock/reservations/ReservationDepositTicketModal").then((m) => m.ReservationDepositTicketModal),
+  { ssr: false },
+);
 // ADR-136: entregas de la venta (chunk aparte, se baja al abrirlo).
 const FulfillmentModal = dynamic(() => import("@/components/pos/fulfillment/FulfillmentModal").then((m) => m.FulfillmentModal), { ssr: false });
 // ADR-146: entrega dentro de la hoja de cobro y remito después de cobrar.
@@ -510,6 +519,12 @@ function PosPageInner() {
   const orderGate = useFeatureGate("pedidos_despacho", "Pedidos de salón");
   const ordersFeature = useFeature("pedidos_despacho");
   const [orderOpen, setOrderOpen] = useState(false);
+  // PRD-14 (ADR-304): señas de venta (OPTIONAL Pro+; la base lo exige en
+  // stock_reservation_create_with_deposit).
+  const senasGate = useFeatureGate("senas_venta", "Señas de venta");
+  const senasFeature = useFeature("senas_venta");
+  const [reserveOpen, setReserveOpen] = useState(false);
+  const [reserveTicket, setReserveTicket] = useState<ReservationDepositTicketData | null>(null);
   const { data: posSettings, isFetched: posSettingsFetched } = usePosSettings();
   const offerWarranty = posSettings?.offerWarranty ?? true;
   // Garantías extendidas (ADR-139): los tipos y su alcance se piden recién con
@@ -954,6 +969,16 @@ function PosPageInner() {
     () => (apptAvailable > 0 ? { amount: apptAvailable, label: "Seña del turno" } : null),
     [apptAvailable],
   );
+  // PRD-14 (ADR-302/304): seña de la reserva que se retira. Mismo pago fijo
+  // 'sena' por least(disponible, total), calculado con las señas del servidor.
+  const depositReservationId = origins.reservationId ?? orderOrigin.reservationId ?? null;
+  const { data: resvDeposits } = useReservationDeposits([depositReservationId]);
+  const resvAvailable = reservationDepositAvailable(depositReservationId ? (resvDeposits ?? []) : []);
+  const resvPrepaid = useMemo(
+    () =>
+      resvAvailable > 0 ? { amount: resvAvailable, label: "Seña de la reserva", detail: "Cobrada al reservar" } : null,
+    [resvAvailable],
+  );
 
   // ── Stock de la sucursal del POS (F17 · H94) ───────────────────────────────
   // Con 2+ sucursales y stock_sucursales, la grilla muestra el saldo de ESTA
@@ -1083,7 +1108,7 @@ function PosPageInner() {
   // entrega (retira ahora, retira en una sucursal o envío). Sin reparto, la
   // venta va por create_sale como siempre. ─────────────────────────────────
   const entregasFeature = useFeature("entregas_remitos");
-  const { config: orderCfg } = useOrderConfig(entregasFeature === true);
+  const { config: orderCfg } = useOrderConfig(entregasFeature === true || senasFeature === true);
   const posStoreId = register?.store_id ?? branchStock.storeId ?? null;
   const fulfillEnabled =
     entregasFeature === true &&
@@ -1964,6 +1989,25 @@ function PosPageInner() {
               : editingCharge
                 ? "Estás editando un cobro en espera."
                 : null;
+  // PRD-14 (ADR-304): por qué el carrito no se reserva con seña ahora.
+  const reserveBlockedReason =
+    origins.tableOrderId || origins.deliveryOrderId
+      ? "Las mesas y el delivery se cobran desde su pantalla."
+      : origins.appointmentId
+        ? "El cobro de un turno no se reserva."
+        : origins.reservationId || orderOrigin.reservationId
+          ? "Esta venta ya tiene su reserva: cobrá el saldo."
+          : quoteOrigin.active
+            ? "Estás cobrando un presupuesto."
+            : orderOrigin.active
+              ? "Estás cobrando un pedido."
+              : editingCharge
+                ? "Estás editando un cobro en espera."
+                : deliveryChoice
+                  ? "Sacá la entrega elegida para reservar con seña."
+                  : lines.some((l) => !l.productId)
+                    ? "Los montos libres no se reservan: sacalos del carrito."
+                    : null;
   const posStoreForOrders = register?.store_id ?? null;
   const { data: openOrders } = useSaleOrders(
     posStoreForOrders,
@@ -2210,7 +2254,7 @@ function PosPageInner() {
         <ModeBanner
           icon={<PackageCheck size={18} />}
           title={`Retiro de la reserva #${origins.reservation.number}`}
-          text={`Cliente: ${origins.reservation.customer_name}. Cobrá los productos reservados: al confirmar, la reserva queda entregada con esta venta.`}
+          text={`Cliente: ${origins.reservation.customer_name}. ${resvAvailable > 0 ? `Seña cobrada: ${formatCurrency(resvAvailable)} (se descuenta sola, cobrá el saldo). ` : ""}Cobrá los productos reservados: al confirmar, la reserva queda entregada con esta venta.`}
           exitLabel="Cancelar retiro"
           onExit={origins.exitReservationMode}
         />
@@ -2457,6 +2501,42 @@ function PosPageInner() {
       {discountGate.modal}
       {quoteGate.modal}
       {orderGate.modal}
+      {senasGate.modal}
+      {reserveOpen && (
+        <ReserveWithDepositModal
+          open={reserveOpen}
+          onOpenChange={setReserveOpen}
+          storeId={register?.store_id ?? null}
+          storeName={registerStore?.name ?? null}
+          lines={lines.map((l) => ({
+            productId: l.productId,
+            variantId: l.variantId ?? null,
+            variantLabel: l.variantLabel ?? null,
+            name: l.name,
+            quantity: l.quantity,
+            unit: l.unit,
+          }))}
+          total={total}
+          customer={customer}
+          hasShift={hasShift}
+          offline={offline.isOffline}
+          minPct={orderCfg.sena.min_pct}
+          defaultDays={orderCfg.sena.days}
+          businessName={myTenant?.name ?? "nuestro negocio"}
+          onReserved={(_r, ticket) => {
+            setReserveOpen(false);
+            resetSaleRef.current();
+            setReserveTicket(ticket);
+          }}
+        />
+      )}
+      {reserveTicket && (
+        <ReservationDepositTicketModal
+          data={reserveTicket}
+          onOpenChange={(o) => !o && setReserveTicket(null)}
+          description="Imprimilo para el cliente. El saldo se cobra desde Reservas → Cobrar saldo."
+        />
+      )}
       {orderOpen && (
         <OrderFromCartModal
           open={orderOpen}
@@ -2692,7 +2772,22 @@ function PosPageInner() {
               />
             ) : null
           }
-          prepaid={origins.appointmentId ? apptPrepaid : null}
+          prepaid={origins.appointmentId ? apptPrepaid : depositReservationId ? resvPrepaid : null}
+          reserve={
+            preset === "caja_rapida" || senasFeature === undefined
+              ? null
+              : {
+                  locked: senasGate.locked,
+                  blockedReason: offline.isOffline
+                    ? "Sin conexión no se reserva con seña: la seña y el stock se validan en NinjaSoft."
+                    : (reserveBlockedReason ?? (hasShift ? null : "Abrí tu caja: la seña entra a tu turno.")),
+                  onReserve: () =>
+                    senasGate.run(() => {
+                      setCheckoutOpen(false);
+                      setReserveOpen(true);
+                    }),
+                }
+          }
           prefs={layout.payments}
           initialTenderId={checkoutTender}
           initialWarrantyId={offeredWarrantyId}

@@ -24,6 +24,8 @@ import {
   DELIVERY_TYPE_LABEL,
   ORDER_MINUTES_MAX,
   ORDER_MINUTES_MIN,
+  SENA_DAYS_MAX,
+  SENA_MIN_PCT_MAX,
   orderConfig,
   type ExpiryAction,
   type OrderConfig,
@@ -40,6 +42,8 @@ export function OrderSettingsCard() {
   const { config, raw } = useOrderConfig();
   // ADR-130: pedidos desde el catálogo público (OPTIONAL; el servidor lo exige).
   const catalogFeature = useFeature("catalogo_pedidos");
+  // PRD-14 (ADR-304): seña de venta (mínimo sugerido y vencimiento por defecto).
+  const senasFeature = useFeature("senas_venta");
   const { data: stores = [] } = useStores();
   const [c, setC] = useState<OrderConfig>(config);
   useEffect(() => setC(config), [config]);
@@ -237,6 +241,54 @@ export function OrderSettingsCard() {
           )}
         </div>
       </SettingRow>
+      {senasFeature === true && (
+        <SettingRow
+          label="Reservar con seña"
+          description="Seña mínima sugerida en el POS (porcentaje del total) y días que dura la reserva señada, de 1 a 30."
+          stacked
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm" htmlFor="o-sena-pct">
+              <input
+                id="o-sena-pct"
+                type="number"
+                min={0}
+                max={SENA_MIN_PCT_MAX}
+                disabled={!canEdit}
+                value={c.sena.min_pct}
+                onChange={(e) =>
+                  setC({
+                    ...c,
+                    sena: { ...c.sena, min_pct: Math.max(0, Math.min(SENA_MIN_PCT_MAX, Math.round(Number(e.target.value) || 0))) },
+                  })
+                }
+                className={`${field} max-w-[6rem]`}
+                aria-label="Seña mínima (%)"
+              />
+              <span className="text-muted-foreground">% mínimo</span>
+            </label>
+            <label className="flex items-center gap-2 text-sm" htmlFor="o-sena-days">
+              <input
+                id="o-sena-days"
+                type="number"
+                min={1}
+                max={SENA_DAYS_MAX}
+                disabled={!canEdit}
+                value={c.sena.days}
+                onChange={(e) =>
+                  setC({
+                    ...c,
+                    sena: { ...c.sena, days: Math.max(1, Math.min(SENA_DAYS_MAX, Math.round(Number(e.target.value) || 1))) },
+                  })
+                }
+                className={`${field} max-w-[6rem]`}
+                aria-label="Días de la reserva señada"
+              />
+              <span className="text-muted-foreground">días</span>
+            </label>
+          </div>
+        </SettingRow>
+      )}
       {!canEdit && <p className="px-1 text-xs text-muted-foreground">Sólo el dueño cambia esta configuración.</p>}
     </SettingsCard>
   );

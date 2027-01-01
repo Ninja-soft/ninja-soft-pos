@@ -8,21 +8,31 @@ import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
 import { pickupFailureMessage, reservationErrorMessage, type StockReservation } from "@/lib/stock/reservations";
 import { useReservationMutations } from "@/modules/stock/reservations";
+import { formatCurrency } from "@/lib/utils/format";
 
 // Entrega de una reserva (retiro en tienda). El cliente presenta el código
 // o su documento (sin ellos, sólo un dueño o encargado, con motivo). Lo
 // normal (ADR-096): validar y cobrar en el POS con la reserva cargada; la
 // venta la entrega en la misma transacción. Si ya se cobró aparte, se carga
 // el número de esa venta.
+// PRD-14 (ADR-304): con seña retenida es "Cobrar saldo": sólo por el POS (la
+// venta descuenta la seña, ADR-302); entregar contra una venta ya hecha no la
+// aplica, así que no se ofrece. Sin conexión no se valida ni se cobra.
 export function ReservationDeliverModal({
   reservation,
   onOpenChange,
   canOverride,
+  heldDeposit = 0,
+  offline = false,
 }: {
   reservation: StockReservation | null;
   onOpenChange: (o: boolean) => void;
   canOverride: boolean;
+  /** Seña retenida de la reserva (0 = sin seña). */
+  heldDeposit?: number;
+  offline?: boolean;
 }) {
+  const withDeposit = heldDeposit > 0;
   const { toast } = useToast();
   const router = useRouter();
   const m = useReservationMutations();
@@ -44,10 +54,10 @@ export function ReservationDeliverModal({
 
   const saleNumber = Number(sale.replace(/\D/g, ""));
   const identity = useOverride ? override.trim().length >= 3 : code.trim().length > 0 || doc.trim().length > 0;
-  const valid = identity && saleNumber > 0;
+  const valid = identity && saleNumber > 0 && !withDeposit && !offline;
 
   async function chargeInPos() {
-    if (!reservation || !identity) return;
+    if (!reservation || !identity || offline) return;
     try {
       const r = await m.verify.mutateAsync({
         id: reservation.id,
@@ -91,18 +101,28 @@ export function ReservationDeliverModal({
     <Modal
       open={reservation != null}
       onOpenChange={onOpenChange}
-      title={reservation ? `Entregar reserva #${reservation.number}` : "Entregar reserva"}
-      description="Validá al cliente y cobrá en el POS de esta sucursal: la venta entrega la reserva. Si ya la cobraste, cargá el número de esa venta."
+      title={
+        reservation
+          ? `${withDeposit ? "Cobrar saldo de la reserva" : "Entregar reserva"} #${reservation.number}`
+          : "Entregar reserva"
+      }
+      description={
+        withDeposit
+          ? "Validá al cliente y cobrá el saldo en el POS de esta sucursal: la seña se descuenta sola y la venta entrega la reserva."
+          : "Validá al cliente y cobrá en el POS de esta sucursal: la venta entrega la reserva. Si ya la cobraste, cargá el número de esa venta."
+      }
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancelar
           </Button>
-          <Button variant="secondary" onClick={submit} disabled={!valid} loading={m.deliver.isPending}>
-            Entregar con esa venta
-          </Button>
-          <Button onClick={chargeInPos} disabled={!identity || saleNumber > 0} loading={m.verify.isPending}>
-            Cobrar en el POS
+          {!withDeposit && (
+            <Button variant="secondary" onClick={submit} disabled={!valid} loading={m.deliver.isPending}>
+              Entregar con esa venta
+            </Button>
+          )}
+          <Button onClick={chargeInPos} disabled={!identity || saleNumber > 0 || offline} loading={m.verify.isPending}>
+            {withDeposit ? "Cobrar saldo en el POS" : "Cobrar en el POS"}
           </Button>
         </>
       }
@@ -148,12 +168,20 @@ export function ReservationDeliverModal({
               {useOverride ? "Volver a validar con código o documento" : "El cliente no tiene el código"}
             </button>
           )}
-          <Input
-            label="Número de la venta (sólo si ya se cobró)"
-            inputMode="numeric"
-            value={sale}
-            onChange={(e) => setSale(e.target.value)}
-          />
+          {withDeposit ? (
+            <p className="rounded-lg bg-muted p-3 text-sm" data-testid="reservation-held-deposit">
+              Seña retenida {formatCurrency(heldDeposit)}. Saldo a cobrar{" "}
+              {formatCurrency(Math.max(0, Number(reservation.total_value) - heldDeposit))} (con los precios de hoy).
+            </p>
+          ) : (
+            <Input
+              label="Número de la venta (sólo si ya se cobró)"
+              inputMode="numeric"
+              value={sale}
+              onChange={(e) => setSale(e.target.value)}
+            />
+          )}
+          {offline && <p className="text-sm text-warning">Sin conexión no se cobra ni se entrega: esperá a que vuelva.</p>}
           {failure && <p className="text-sm text-danger">{failure}</p>}
         </div>
       )}

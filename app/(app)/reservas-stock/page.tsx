@@ -30,6 +30,12 @@ import { useReservationMutations, useStockReservations } from "@/modules/stock/r
 import { fmtDateTime, selectCls } from "@/components/stock/transfers/shared";
 import { ReservationFormModal } from "@/components/stock/reservations/ReservationFormModal";
 import { ReservationDeliverModal } from "@/components/stock/reservations/ReservationDeliverModal";
+import { ReservationDepositsPanel } from "@/components/stock/reservations/ReservationDepositsPanel";
+import { ReservationDepositTicketModal } from "@/components/stock/reservations/ReservationDepositTicketModal";
+import type { ReservationDepositTicketData } from "@/components/stock/reservations/ReservationDepositPrintable";
+import { useReservationDeposits } from "@/modules/stock/reservationDeposits";
+import { useOnline } from "@/modules/logistics/reparto";
+import { reservationDepositAvailable, type ReservationDeposit } from "@/lib/stock/reservationDeposits";
 
 type Tab = "open" | "history";
 
@@ -61,6 +67,8 @@ export default function ReservasStockPage() {
   const [cancelling, setCancelling] = useState<StockReservation | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const m = useReservationMutations();
+  const online = useOnline();
+  const [ticket, setTicket] = useState<ReservationDepositTicketData | null>(null);
 
   const myStoreId = ctx.posStoreId ?? ctx.filterStoreId ?? stores.find((s) => s.is_default)?.id ?? null;
   useEffect(() => {
@@ -71,6 +79,34 @@ export default function ReservasStockPage() {
   const { data: list = [], isLoading } = useStockReservations(filter, tab === "open", enabled === true);
   const now = useMemo(() => new Date(), [list]); // eslint-disable-line react-hooks/exhaustive-deps
   const storeName = (id: string | null) => stores.find((s) => s.id === id)?.name ?? "Sucursal";
+  // PRD-14 (ADR-304): señas de las reservas listadas (RLS por negocio y sucursal).
+  const { data: deposits = [] } = useReservationDeposits(list.map((r) => r.id), enabled === true);
+  const depositsOf = useMemo(() => {
+    const by = new Map<string, ReservationDeposit[]>();
+    for (const d of deposits) by.set(d.reservation_id, [...(by.get(d.reservation_id) ?? []), d]);
+    return by;
+  }, [deposits]);
+  function ticketFor(r: StockReservation, deps: ReservationDeposit[]): ReservationDepositTicketData {
+    const live = deps.filter((d) => d.status === "held" || d.status === "applied");
+    return {
+      businessName: me?.name ?? "Nuestro negocio",
+      storeName: storeName(r.store_id),
+      number: r.number,
+      customerName: r.customer_name,
+      customerDoc: r.customer_doc,
+      items: r.items.map((it) => ({
+        name: it.variant_label ? `${it.product_name} (${it.variant_label})` : it.product_name,
+        qty: Number(it.qty),
+        unit: it.unit,
+      })),
+      total: Number(r.total_value),
+      deposit: reservationDepositAvailable(deps),
+      method: live[live.length - 1]?.method ?? null,
+      expiresAt: r.expires_at,
+      createdAt: deps[0]?.created_at ?? r.created_at,
+      pickupCode: null,
+    };
+  }
 
   async function prepare(r: StockReservation) {
     try {
@@ -181,6 +217,8 @@ export default function ReservasStockPage() {
             {list.map((r) => {
               const status = effectiveStatus(r, now);
               const open = status === "reservada" || status === "preparada";
+              const deps = depositsOf.get(r.id) ?? [];
+              const held = reservationDepositAvailable(deps);
               return (
                 <li key={r.id} className="py-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -216,7 +254,16 @@ export default function ReservasStockPage() {
                     Valor de referencia {formatCurrency(r.total_value)}
                     {r.customer_phone ? ` · ${r.customer_phone}` : ""}
                     {r.cancel_reason ? ` · Motivo: ${r.cancel_reason}` : ""}
+                    {held > 0 ? ` · Saldo ${formatCurrency(Math.max(0, Number(r.total_value) - held))}` : ""}
                   </div>
+                  <ReservationDepositsPanel
+                    reservationNumber={r.number}
+                    reservationOpen={open}
+                    deposits={deps}
+                    canManage={canOverride}
+                    offline={!online}
+                    onPrint={held > 0 ? () => setTicket(ticketFor(r, deps)) : undefined}
+                  />
                   {open && canOperate && (
                     <div className="mt-3 flex flex-wrap gap-2">
                       {status === "reservada" && (
@@ -225,7 +272,7 @@ export default function ReservasStockPage() {
                         </Button>
                       )}
                       <Button size="sm" onClick={() => setDelivering(r)}>
-                        Entregar
+                        {held > 0 ? "Cobrar saldo" : "Entregar"}
                       </Button>
                       <Button size="sm" variant="ghost" className="text-danger" onClick={() => setCancelling(r)}>
                         Cancelar
@@ -252,7 +299,11 @@ export default function ReservasStockPage() {
         reservation={delivering}
         onOpenChange={(o) => !o && setDelivering(null)}
         canOverride={canOverride}
+        heldDeposit={delivering ? reservationDepositAvailable(depositsOf.get(delivering.id) ?? []) : 0}
+        offline={!online}
       />
+
+      <ReservationDepositTicketModal data={ticket} onOpenChange={(o) => !o && setTicket(null)} />
 
       <Modal
         open={created != null}

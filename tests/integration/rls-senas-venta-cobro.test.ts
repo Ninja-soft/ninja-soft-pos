@@ -7,8 +7,9 @@
 //     cuadra (la seña entró al cobrarla, en la venta va como medio 'sena');
 //   · seña de menos, de más o sin pago 'sena': deposit_mismatch, sin efectos;
 //   · varias señas parciales se aplican todas, en orden;
-//   · reintento con la misma clave (SEC-43) y venta offline sincronizada con
-//     esa clave: una sola venta, la seña aplicada una vez;
+//   · reintento con la misma clave (SEC-43): una sola venta; la venta offline
+//     con seña queda para revisar (medio 'sena' no va offline): la seña se
+//     aplica una vez;
 //   · anular la venta: la seña vuelve a `held`, la reserva queda cancelada y
 //     el dueño la puede devolver;
 //   · otro negocio no usa la reserva ni la seña.
@@ -315,7 +316,7 @@ describe.skipIf(!enabled)("PRD-13 · create_sale aplica la seña de venta al cob
     ]);
   });
 
-  it("reintento con la misma clave y venta offline con esa clave: una venta y la seña aplicada una vez", async () => {
+  it("reintento con la misma clave: una venta; la offline con seña queda para revisar; la seña se aplica una vez", async () => {
     const r = await reserveVerified(2, 500);
     const key = randomUUID();
     const pays = [{ method: "sena", amount: 500 }, { method: "cash", amount: 3500 }];
@@ -344,7 +345,12 @@ describe.skipIf(!enabled)("PRD-13 · create_sale aplica la seña de venta al cob
       p_meta: { sold_at: new Date().toISOString(), user_id: ctx.cashier.id, integrity: "ok" },
     });
     expect(off.error).toBeNull();
-    expect((off.data as { status: string; sale_id: string }).sale_id).toBe(sale);
+    // Offline el medio 'sena' no se acepta (sólo efectivo, transferencia y
+    // tarjeta): la venta queda para que la revise el dueño y no se aplica la
+    // seña otra vez.
+    const offOut = off.data as { status: string; sale_id: string | null; reasons?: string[] };
+    expect(offOut.status).toBe("needs_review");
+    expect(offOut.sale_id ?? null).toBeNull();
 
     expect(await countRows("sales", "client_request_id", key)).toBe(1);
     expect(await countRows("payments", "sale_id", sale)).toBe(2);

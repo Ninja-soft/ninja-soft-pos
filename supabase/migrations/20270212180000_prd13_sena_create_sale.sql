@@ -17,8 +17,8 @@
 --     queda entregada y su propia cantidad no cuenta como reservada): sin doble
 --     descuento.
 --   · Idempotencia: el reintento con la misma clave (SEC-43) devuelve la venta
---     grabada antes de tocar nada; la venta offline sincronizada corre
---     create_sale una sola vez. Una seña ya aplicada no es `held`: no se aplica
+--     grabada antes de tocar nada; la venta offline con medio 'sena' no se
+--     registra sola (method_not_allowed_offline → needs_review). Una seña ya aplicada no es `held`: no se aplica
 --     dos veces.
 --   · Caja: la seña entró al cobrarla (income / deposit_in en el turno de
 --     quien la cobró). En la venta va como medio 'sena' (no es efectivo): el

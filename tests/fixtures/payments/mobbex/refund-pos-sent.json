@@ -1,0 +1,20 @@
+{
+  "_source": "doc oficial https://mobbex.dev/devoluciones (POST /p/operations/{ID}/refund, respuesta { result, status_message }); inferido: parseMobbexRefund (supabase/functions/_shared/mobbexRefund.ts); datos sintéticos, sin datos personales; NO grabado de sandbox",
+  "description": "Cobro con terminal: la devolución se mandó al POS para completarla.",
+  "kind": "mobbex.refund_response",
+  "intent": {
+    "id": "8d6b4f2a-0e9c-4a7b-b5d3-1f9e7c5a3b1d",
+    "amount": 12500,
+    "paymentId": "op_3kQ9z7Wm"
+  },
+  "httpStatus": 200,
+  "payload": {
+    "result": false,
+    "code": "POS:POS_ACTION_SENT_TO_POS",
+    "error": "x"
+  },
+  "expect": {
+    "refund": "initiated",
+    "code": null
+  }
+}

@@ -7,6 +7,8 @@
 // con el estado esperado del intent y el monto leído en centavos.
 // Sin red ni base: sólo lógica pura.
 import { describe, expect, it } from "vitest";
+import { parseMobbexRefund } from "@/supabase/functions/_shared/mobbexRefund";
+import { parseGetnetRefund } from "@/supabase/functions/_shared/getnetRefund";
 import {
   type MpOrder,
   amountsMatch,
@@ -473,6 +475,15 @@ const REFUND: Record<string, (fx: PaymentFixture) => Refund> = {
     const r = paywayRefundResponse(fx.httpStatus ?? 200, fx.payload, fx.expect.amountCents ?? 0);
     return { refund: r.state, code: r.code, ref: r.ref };
   },
+  // PAY-22: funciones puras sin Edge todavía (enabled:false en el registro).
+  "mobbex.refund_response": (fx) => {
+    const r = parseMobbexRefund(fx.httpStatus ?? 200, fx.payload, fx.intent?.paymentId ?? null);
+    return { refund: r.state, code: r.code, ref: r.ref };
+  },
+  "getnet.refund_response": (fx) => {
+    const r = parseGetnetRefund(fx.httpStatus ?? 200, fx.payload, need(fx.intent?.paymentId, "paymentId", fx));
+    return { refund: r.state, code: r.code, ref: r.ref };
+  },
 };
 
 // Avisos de webhook: sólo dan la pista (id a re-consultar), nunca el estado.
@@ -748,7 +759,7 @@ describe("PAY-07 · cobertura (Ualá Bis, Viumi, Talo, dLocal Go, MP cupón)", (
   );
 
   // Viumi no publica devoluciones por API y el cupón se cobra en efectivo.
-  it.each(["ualabis", "talo", "dlocalgo", "payway"])("%s tiene devolución", (p) => {
+  it.each(["ualabis", "talo", "dlocalgo", "payway", "mobbex", "getnet"])("%s tiene devolución", (p) => {
     expect(refunds.some((f) => f.provider === p)).toBe(true);
   });
 

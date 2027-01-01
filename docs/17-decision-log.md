@@ -11056,3 +11056,43 @@ PRD-12 deja las señas de venta (`reservation_deposits`) cobradas y `held`, pero
 ### Rollback
 
 Volver a aplicar la definición de `create_sale` de `20270129100000_prd62_coupon_base.sql` (misma firma) y `drop trigger reservation_deposits_on_sale_void on sales; drop function _reservation_deposits_on_sale_void();`. Las señas ya aplicadas quedan aplicadas (sus ventas existen).
+
+---
+
+## ADR-305: Devolución en Mobbex, Getnet, Nave y GO Cuotas: relevamiento, funciones puras donde hay API y "se devuelve desde el panel" donde no (PAY-22)
+
+**Fecha:** 2027-01-01 · **Estado:** propuesta (rama `feat/pay-22-devoluciones-proveedores`; sin migración ni Edge a desplegar) · **Base:** ADR-067 adendas PAY-20 y PAY-21 (registro de medios, `runReturnLeg`, idempotencia local) · Relevamiento vivo: [`payments/devoluciones.md`](./payments/devoluciones.md)
+
+### Contexto
+
+Ninguna de las Edges de Mobbex, Nave, GO Cuotas y Getnet pide devoluciones. La tarjeta pide relevar, por proveedor, si hay endpoint documentado; implementarlo como función pura con fixtures (sin desplegar) donde lo haya y, donde no, que el wizard diga "Se devuelve desde el panel de <proveedor>". Decisión por defecto: sin doc oficial no se implementa.
+
+### Matriz (fuente: doc pública del proveedor, leída 2027-01-01)
+
+| Proveedor | API documentada | Total / parcial | Queda |
+|---|---|---|---|
+| Mobbex | Sí: `POST /p/operations/{ID}/refund` `{ total }` en pesos ([mobbex.dev/devoluciones](https://mobbex.dev/devoluciones)) | total en el día (cancelación); parcial sólo desde D+1 | `_shared/mobbexRefund.ts`, `enabled: false` |
+| Getnet (credenciales "global") | Sí: `POST /digital-checkout/v1/payments/{id}/cancellation` (día, total) y `/refund` `{ amount }` centavos desde D+1 ([Getnet AR](https://docs.globalgetnet.com/en/products/online-payments/web-checkout?doc=cancell-or-refund-a-payment-wbc)) | total en el día; total o parcial desde D+1 | `_shared/getnetRefund.ts`, `enabled: false` |
+| Getnet Geopagos / Point | No publicada | — | panel |
+| Nave | No publicada (el plugin oficial de WooCommerce dice que los reembolsos se hacen desde el dashboard de Nave; el portal no se lee sin sesión) | — | panel |
+| GO Cuotas | No publicada en la API Redirect V1 oficial (sólo una doc de terceros menciona un endpoint de la API QR) | — | panel |
+
+### Decisión
+
+1. **Registro aparte, no mezclado con el integrado.** `PANEL_REFUND_PROVIDERS` en `lib/payments/refundProviders.ts` (una fila por proveedor con `api`, `partial`, `source` y `enabled: false`) y `panelRefundProviderFor(method)`. `REFUND_PROVIDERS` no cambia: los tests de PAY-20/21 lo comparan con la base y sumar filas sin servidor rompería ese espejo.
+2. **Wizard:** `buildRefundChoices` recibe los `payments.method` de la venta y agrega "Se devuelve desde el panel de <proveedor>." por cada medio del registro de panel. La devolución de la mercadería sigue en efectivo o vale, igual que hoy; no cambia ningún RPC.
+3. **Mobbex y Getnet, sólo lógica pura** (sin imports de red, no los importa ninguna Edge): `plan*` (monto siempre explícito, cancelación vs devolución según el día argentino, parcial en el día rechazado localmente), `parse*` (mismos estados `refunded` / `initiated` / `failed` y códigos `retry_*` / `needs_review:*` que Payway para no devolver dos veces) y `check*RefundTarget` (re-consulta antes de pedir). Fixtures sintéticos en `tests/fixtures/payments/{mobbex,getnet}/refund-*.json` dentro del contrato de `paymentContracts.test.ts`. Ninguno documenta idempotencia: cuando se habilite, la protección es local (tabla del medio con una devolución viva por cobro, `priorAttempt`), como Payway.
+4. **Sin feature nueva ni gating nuevo:** no hay escritura nueva; cuando se habilite, el gating es el de PAY-20 (`reintegro_mp` + la feature del medio en `return_sale_v2` y en la Edge).
+
+### Descartado
+
+- Implementar Nave o GO Cuotas con endpoints vistos en integraciones de terceros (Hyperswitch, Linx): no es doc oficial.
+- Habilitar Mobbex o Getnet ya: no hay caso real y ninguno documenta errores ni idempotencia; devolver de más o dos veces mueve plata.
+
+### Pendiente
+
+Por proveedor con API: primer cobro y devolución real (`docs/payments/primer-cobro.md`), migración que lo sume a `return_sale_v2` / `provider_refund_options` con su tabla de devoluciones, `action: "refund"` en la Edge (`mobbex_create_qr` / `getnet`) con `runReturnLeg`, y pasar la fila a `REFUND_PROVIDERS`. Nave y GO Cuotas: pedir a cada proveedor la doc de devolución.
+
+### Tests
+
+`tests/unit/pay22ProviderRefunds.test.ts` (planes, re-consulta, respuestas, registro y textos), `tests/unit/paymentContracts.test.ts` (fixtures de respuesta de Mobbex y Getnet), `tests/components/ProviderRefundWizard.test.tsx` (el paso Reintegro muestra "Se devuelve desde el panel de …").

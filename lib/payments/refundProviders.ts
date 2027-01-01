@@ -1,7 +1,8 @@
 // =============================================================================
 // PAY-20 · Registro de medios que reintegran una devolución por el medio
 // original (ADR-067, adenda): Mercado Pago, Talo, Ualá Bis, dLocal Go y
-// Payway (PAY-21).
+// Payway (PAY-21). PAY-22: Mobbex, Getnet, Nave y GO Cuotas se devuelven
+// desde el panel del proveedor (PANEL_REFUND_PROVIDERS).
 // Lógica pura para el wizard de devolución y el panel del reintegro. Sin red
 // ni React.
 //
@@ -121,6 +122,84 @@ export const REFUND_PROVIDERS: Record<RefundProviderKey, RefundProvider> = {
   }),
 };
 
+// ── PAY-22: medios que se devuelven desde el panel del proveedor ─────────────
+// Relevamiento en docs/payments/devoluciones.md (ADR-305). Mobbex y Getnet
+// documentan un endpoint de devolución: su dialecto vive en funciones puras
+// (_shared/mobbexRefund.ts, _shared/getnetRefund.ts) con fixtures sintéticos,
+// pero quedan `enabled: false` hasta validarlo con un caso real (no hay Edge
+// que lo pida ni rama en return_sale_v2). Nave y GO Cuotas no publican una API
+// de devolución: sin doc oficial no se implementa. Mientras tanto el wizard
+// explica que la plata se devuelve desde el panel y la devolución de la
+// mercadería sigue en efectivo o vale, como hoy.
+
+export type PanelRefundProviderKey = "mobbex" | "getnet" | "nave" | "gocuotas";
+
+export interface PanelRefundProvider {
+  key: PanelRefundProviderKey;
+  label: string;
+  /** payments.method / provider_key de los cobros de este medio. */
+  methods: readonly string[];
+  /** ¿El proveedor documenta un endpoint de devolución? */
+  api: "documented" | "none";
+  /** Reintegro integrado habilitado. false hasta validarlo con un caso real. */
+  enabled: false;
+  /** Según la doc: ¿devuelve una parte? null = no hay API. */
+  partial: boolean | null;
+  /** Doc pública que respalda la fila. */
+  source: string;
+}
+
+export const PANEL_REFUND_PROVIDERS: Record<PanelRefundProviderKey, PanelRefundProvider> = {
+  mobbex: {
+    key: "mobbex",
+    label: "Mobbex",
+    methods: ["mobbex"],
+    api: "documented",
+    enabled: false,
+    partial: true,
+    source: "https://mobbex.dev/devoluciones",
+  },
+  getnet: {
+    key: "getnet",
+    label: "Getnet",
+    methods: ["getnet", "getnet_point"],
+    api: "documented",
+    enabled: false,
+    partial: true,
+    source: "https://docs.globalgetnet.com/en/products/online-payments/web-checkout?doc=cancell-or-refund-a-payment-wbc",
+  },
+  nave: {
+    key: "nave",
+    label: "Nave",
+    methods: ["nave", "nave_point"],
+    api: "none",
+    enabled: false,
+    partial: null,
+    source: "https://wordpress.org/plugins/nave-for-woocommerce/",
+  },
+  gocuotas: {
+    key: "gocuotas",
+    label: "GO Cuotas",
+    methods: ["gocuotas"],
+    api: "none",
+    enabled: false,
+    partial: null,
+    source: "https://gocuotas-api.stoplight.io/docs/gocuotas",
+  },
+};
+
+/** Medio que se devuelve desde su panel para un payments.method (o null). */
+export function panelRefundProviderFor(method: string | null | undefined): PanelRefundProvider | null {
+  if (!method) return null;
+  const m = method.toLowerCase();
+  return Object.values(PANEL_REFUND_PROVIDERS).find((p) => p.methods.includes(m)) ?? null;
+}
+
+/** Texto del wizard para un medio sin reintegro integrado. */
+export function panelRefundMessage(p: PanelRefundProvider): string {
+  return `Se devuelve desde el panel de ${p.label}.`;
+}
+
 /** Medio del registro para el provider_key de un intent o una pata (o null). */
 export function refundProviderFor(key: string | null | undefined): RefundProvider | null {
   if (!key) return null;
@@ -172,6 +251,8 @@ export function buildRefundChoices(
   mp: MpRefundOptions | null | undefined,
   other: ProviderRefundOptions | null | undefined,
   returnTotal: number,
+  /** PAY-22: payments.method de la venta (medios que se devuelven desde su panel). */
+  saleMethods: readonly (string | null | undefined)[] = [],
 ): RefundChoices {
   const choices: RefundChoice[] = [];
   const reasons: string[] = [];
@@ -206,6 +287,12 @@ export function buildRefundChoices(
       continue;
     }
     choices.push({ provider: p, payment: pay, max: maxRefundAmount(p, returnTotal, pay) });
+  }
+
+  // PAY-22: sin reintegro integrado (Mobbex, Getnet, Nave, GO Cuotas).
+  for (const m of saleMethods) {
+    const p = panelRefundProviderFor(m);
+    if (p && !p.enabled) push(panelRefundMessage(p));
   }
 
   return {

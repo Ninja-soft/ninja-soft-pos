@@ -40,7 +40,14 @@ Pedí a OCA (0800-999-7700 o tu ejecutivo) una **cuenta e-Pak** con tu CUIT. Te 
 
 ### Envíopack (agregador, próximamente)
 
-Útil si no tenés contrato con cada logística: con una sola cuenta accedés a varios carriers con sus tarifas. Creá la cuenta con tu CUIT y generá la **API key** y la **secret key** en su panel.
+Útil si no tenés contrato con cada logística: con una sola cuenta accedés a varios correos (OCA, Andreani, Urbano y otros) con sus tarifas. Creá la cuenta con tu CUIT, copiá la **API key** y la **secret key** desde **Credenciales de API** y el **ID del depósito** desde **Configuración > Mis depósitos** (sin el depósito no se crean envíos). Elegí si el correo retira en tu depósito o si llevás los paquetes a una sucursal.
+
+- Al cotizar, cada correo de tu cuenta Envíopack aparece como una tarifa más, junto a Andreani o Correo, de la más barata a la más cara. Para envíos a sucursal, las sucursales que se listan son las del correo elegido.
+- Envíopack **no tiene ambiente de prueba**: en modo prueba sólo se cotiza; para crear envíos pasá la conexión a producción.
+- La etiqueta es **PDF** (no hay ZPL) y está lista cuando Envíopack procesa el envío con el correo. Cancelar desde NinjaSoft borra el pedido en Envíopack mientras no esté procesado; después se anula desde su panel.
+- Envíopack no permite consultar el seguimiento en forma periódica: NinjaSoft lo consulta cuando tocás **Actualizar seguimiento** (el aviso automático por webhook llega con LOG-04).
+
+El adaptador sigue la [documentación pública de la API de Envíopack](https://developers.enviopack.com.ar/) (ADR-320), pero no se validó con una cuenta real: se habilita por negocio con el flag `shipping_enviopack` (LOG-H01). Podés dejar las credenciales cargadas desde ya.
 
 ### Pickit, HOP, Andesmar, Urbano, Bluemail, Cabify Logistics, Moova, Zipnova
 
@@ -50,7 +57,8 @@ No publican su API: la documentación la entrega un comercial después del alta.
 
 - Crear un envío lo deja **Generando** y encola el alta en la logística; la pantalla lo procesa en el momento y, si la logística tarda, sigue un proceso cada 2 minutos.
 - **Nunca se crea dos veces**: la misma operación repetida (doble clic, reintento, corte de red) devuelve el mismo envío. Si la logística no respondió a tiempo al crear, el envío queda **Con error** con el aviso "No sabemos si la logística creó el envío": hay que revisar el panel del carrier antes de **Reintentar** (pide confirmación).
-- El seguimiento se consulta solo cada 2 horas (cada 30 minutos cuando está en reparto) durante 30 días; **Actualizar seguimiento** lo pide ya.
+- El seguimiento se consulta solo cada 2 horas (cada 30 minutos cuando está en reparto) durante 30 días; **Actualizar seguimiento** lo pide ya. Las logísticas sin `track` en sus capacidades (Correo Argentino, Envíopack) no entran en esa consulta automática.
+- Una logística en `skeleton` (Correo Argentino, Envíopack) sólo aparece para cotizar y crear en un negocio con su flag de piloto `shipping_<logística>` prendido (ADR-310, ADR-320).
 - La etiqueta se guarda en un almacenamiento privado y se entrega con un link que vence a los 2 minutos.
 - Roles: dueño y encargado conectan logísticas, reintentan y cancelan envíos ya creados; el cajero crea envíos, imprime y cancela los que todavía no están en la logística; solo lectura mira.
 
@@ -62,7 +70,8 @@ No publican su API: la documentación la entrega un comercial después del alta.
 | Andreani | Tarifa (`/v1/tarifas`) | **No verificada**: el contrato de prueba responde "No se pudo obtener la tarifa". Hay que probar con un contrato real |
 | Andreani | Estados intermedios del seguimiento | Verificados "Ingreso al circuito operativo" y "Entregado"; el resto se mapea por texto, a confirmar con envíos reales |
 | Correo Argentino (MiCorreo) | Nada contra la API real | Adaptador según el [manual público de la API MiCorreo](https://www.correoargentino.com.ar/MiCorreo/public/img/pag/apiMiCorreo.pdf) (ADR-310); fixtures con sus ejemplos en `tests/fixtures/shipping/correoArgentino.ts`. Se valida con una cuenta real en LOG-H01 |
-| OCA, Envíopack | Nada | Esqueletos documentados, endpoints A CONFIRMAR con la documentación de cada carrier |
+| Envíopack | Nada contra la API real | Adaptador según la [documentación pública de Envíopack](https://developers.enviopack.com.ar/) (ADR-320): auth, cotización multi-correo, sucursales, pedido + envío, etiqueta PDF, tracking y cancelación; fixtures con sus ejemplos en `tests/fixtures/shipping/enviopack.ts`. Se valida con una cuenta real en LOG-H01 |
+| OCA | Nada | Esqueleto documentado, endpoints A CONFIRMAR con la documentación del carrier |
 
 ## 5. Próximas fases
 

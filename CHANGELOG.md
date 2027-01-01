@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.18] - 2027-01-01
+
 ### Added
 - **Ventas · create_sale aplica la seña de venta al cobrar el saldo (PRD-13 · ADR-302).** El pago `sena` también vale con el extra `reservation`: tiene que ser exactamente la seña `held` de la reserva (hasta el total; de menos o de más, `deposit_mismatch`), se aplica en la misma transacción (señas `applied` con la venta, auditoría) y la caja no la cuenta dos veces. El reintento con la misma clave no la aplica otra vez y la venta offline con seña queda para revisar. Anular la venta devuelve la seña a `held` y cancela la reserva (trigger, sin recrear `void_sale`). `create_sale` es copia fiel de PRD-62 con bloques `-- PRD-13`, misma firma. Migración `20270212180000_prd13_sena_create_sale.sql`.
 - **Cuenta corriente · cupón Rapipago / Pago Fácil por la deuda (PAY-24 · ADR-303).** En la ficha del cliente (`/clientes/cuentas/[id]`), junto a **Cobrar por link**, el dueño o el encargado tocan **Cupón Rapipago / Pago Fácil**, eligen el monto (toda la deuda o una parte, nunca más ni por encima del tope del medio en la cuenta de Mercado Pago), completan los datos del pagador y comparten el cupón por WhatsApp. Vence a los 3 días, como el cupón de venta. Cuando Mercado Pago acredita el pago (la order se re-lee y se verifica), el mismo trigger de PAY-23 registra un solo recibo por pago, imputado FIFO, sin caja y sin venta; un cupón vencido que se paga igual también se imputa. Gating `cuenta_corriente` + `mercado_pago` + `cupones_efectivo` en la Edge y en la base, con auditoría. Migración `20270212190000_pay24_cupon_cuenta_corriente.sql` (recrea el guard del intent y `_account_link_collect`); redeploy de la Edge `mp_cupon`.

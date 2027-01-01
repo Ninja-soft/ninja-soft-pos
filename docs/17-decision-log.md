@@ -11702,6 +11702,50 @@ Revertir el PR. La migración es aditiva (columna con default y flag apagado); p
 
 Apagar `arca_moneda_extranjera` alcanza para que las facturas nuevas salgan en pesos (las NC / ND de una factura en moneda la siguen). Rollback completo: redeploy de `arca_wsfe`, `arca_padron`, `platform_billing` y `platform_invoicing` sin el cambio; migración nueva que borre los triggers `fiscal_documents_moneda`, `sales_invoice_currency_guard`, `sales_invoice_currency_guard_upd`, las funciones `sale_set_invoice_currency`, `arca_moneda_flag_on`, `trg_fiscal_documents_moneda`, `trg_sales_invoice_currency_guard` (y sus entradas de `grants.expected.json` y del manifiesto), restaure `arca_log_event` de `20270128100000`, y borre checks y columnas `invoice_*` / `mon_*` (sólo si no hay comprobantes en moneda emitidos) y la fila del flag.
 
+## ADR-320: Envíopack (agregador) por su API REST pública: cotización multi-correo, alta, etiqueta PDF, seguimiento y cancelación, detrás del flag de piloto `shipping_enviopack` (LOG-03 · H122 / F19)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270216140000_log03_enviopack.sql` · **Edge:** `shipping` · **Base:** ADR-103 (envíos y logística), ADR-310 (LOG-01, flag de piloto por logística)
+
+### Contexto
+
+`_shared/shipping/enviopack.ts` era un `skeletonAdapter` con endpoints "A CONFIRMAR" (deducidos de un SDK PHP comunitario). H120 todavía no eligió entre Envíopack y Zipnova; la tarjeta decide implementar primero Envíopack porque ya tenía esqueleto. La fuente pública y oficial es la documentación **"API Docs" de Envíopack Argentina**: https://developers.enviopack.com.ar/ (secciones Consideraciones iniciales, Autenticación, Cotizá un envío, Realizá un envío, Impresión de etiquetas, Tracking, Notificaciones, Pedidos, Envíos, Correos, Sucursales, Provincias y Localidades; consultada el 2027-01-01). **La API no publica número de versión**: la referencia es esa URL y la base `https://api.enviopack.com`. No tenemos credenciales para probar contra la API real.
+
+### Decisión
+
+1. **Adaptador real según la doc, sin endpoints inventados:** `POST /auth` (x-www-form-urlencoded `api-key` y `secret-key` → `access_token` JWT de 4 h; caché en el isolate y renovación ante un 401; el token va en la URL como `?access_token=`, como exige la doc), `GET /correos?filtrar_activos=1` (prueba de conexión), `GET /cotizar/costo` (lo que paga el vendedor, de todos los correos de la cuenta: provincia ISO 3166-2:AR sin "AR-", CP de 4 dígitos, peso total y `paquetes` "alto x ancho x largo" por bulto, `despacho`, `modalidad` y `direccion_envio`), `GET /sucursales?id_correo=` (las del CP más cercano primero), `POST /pedidos/obtener-ids` + `POST /pedidos` + `POST /envios` con `confirmado: true`, `GET /envios/:id`, `GET /envios/:id/etiqueta?formato=pdf`, `GET /envios/:id/tracking?formato=iso` y `DELETE /pedidos/:id`. `refresh_token` no se usa (se pide otro token, que la doc permite).
+2. **Multi-carrier:** cada tarifa de Envíopack es una cotización propia (`provider_key = enviopack`, nombre "OCA Estándar a sucursal") con `service_code = correo:modalidad:servicio:despacho`, que el alta necesita para elegir el correo. La Edge ya junta y ordena las cotizaciones de todas las logísticas; la lista del formulario se extrae a `components/shipping/QuoteComparison.tsx` y vuelve a ordenar en forma estable. `PointsQuery.service_code` (opcional) le dice al agregador de qué correo listar sucursales; la Edge `points` y el formulario lo reenvían.
+3. **Capacidades de la doc:** `quote`, `label` (sólo PDF: la doc ofrece PDF o JPG, **no ZPL**), `points` y `cancel`. `track = false` porque la doc **prohíbe consultar el tracking en forma repetitiva** (pide webhooks): `shipping_track_schedule` no lo encola, pero "Actualizar seguimiento" lo consulta a pedido. `webhooks = false` hasta que LOG-04 cree la Edge `shipping_webhook` (la notificación de Envíopack es un GET con `tipo` e `id`, sin firma documentada). `pickup = false`: no hay endpoint de retiro programado. La migración corrige la fila de `shipping_providers`.
+4. **Alta idempotente:** `id_externo` = id del envío de NinjaSoft sin guiones, recortado a los 30 caracteres que admite la doc. Antes de escribir se consulta `POST /pedidos/obtener-ids`: si el pedido ya tiene un envío se devuelve ese (el reintento manual de un alta en duda no duplica); si el pedido existe sin envío sólo se crea el envío. 5xx, corte o un 2xx sin id en `POST /pedidos` o `POST /envios` quedan **en duda** (`uncertain`), igual que Andreani y Correo. Todas las validaciones (depósito, servicio, sucursal, dirección) corren antes de la primera escritura.
+5. **Etiqueta y cancelación según el estado del envío:** la etiqueta existe sólo con estado `P` (procesado): antes responde `not_ready` y el worker reintenta con backoff. Cancelar borra el pedido (la doc lo permite mientras no tenga envíos procesados); procesado → `not_supported` ("anulalo desde el panel de Envíopack").
+6. **Sin ambiente de prueba:** la doc no documenta sandbox. Con la conexión en modo prueba el adaptador sólo consulta (cotizar, sucursales, etiqueta, seguimiento) y el alta y la cancelación responden `not_supported` sin llamar a la API, así "Prueba" nunca crea un envío que se cobra.
+7. **Rollout apagado, como LOG-01:** `enviopack` **sigue en `skeleton`**, la guía mantiene "Próximamente" hasta LOG-H01 y `ADAPTER_VERIFIED.enviopack = false`. Flag per_tenant **`shipping_enviopack`** (default false, flag de rollout, no feature de plan). `shipping_pilot_flag_on` y `_shipping_feature_check` de LOG-01 ya son genéricas por `'shipping_' || provider`: **no se redefinen**. La key de plan `enviopack` (OPTIONAL, Business y Enterprise, ADR-103) ya existe y se sigue exigiendo.
+8. **Un esqueleto con flag aparece para cotizar:** `shipping_effective_connections` (definición de `20261110300200_envios_rpc`, la única que la define) sólo listaba logísticas `active`, así que ni el piloto de LOG-01 cotizaba desde la pantalla Envíos. Se redefine con un único cambio marcado `-- LOG-03`: también lista una `skeleton` si `shipping_pilot_flag_on(tenant, key)`. Misma firma y grants: no cambia `grants.expected.json` ni el manifiesto de roles.
+9. **Credenciales en `shipping_secrets`** (`api_key`, `secret_key`); `direccion_envio` (id del depósito, obligatorio para crear) y `despacho` (D retiro en depósito, S lo lleva a sucursal) van en la config.
+
+### Alternativas descartadas
+
+- **Rutas del SDK PHP `enviopack/sdk` (2018), la gema Ruby comunitaria o el plugin de WooCommerce:** no son fuente oficial; se usó sólo la doc pública.
+- **`/cotizar/precio/a-domicilio` y `/a-sucursal`:** devuelven lo que paga el comprador (tarifas configuradas en el panel) y la de sucursal exige el id de localidad; para comparar carriers sirve el costo del vendedor.
+- **Cron de tracking cada 2 horas:** la doc lo prohíbe explícitamente.
+- **Pasar `enviopack` a `active`:** habilitaría un adaptador no probado para todos los negocios Business.
+
+### Deuda y riesgos
+
+- **LOG-H01:** validar con una cuenta real (auth, costo, sucursales, pedido, envío, etiqueta, tracking, borrar pedido) y recién ahí pasar a `active`, sacar "Próximamente" y marcar `verified: true`. Elegir agregador (Envíopack o Zipnova).
+- **LOG-04:** Edge `shipping_webhook` para `envio-procesado` y `envio-cambio-condicion` (re-consultar `GET /envios/:id`, no confiar en el cuerpo). Hasta entonces el **número de seguimiento** no se guarda (se asigna al procesar y el contrato del adaptador no tiene cómo actualizarlo desde la etiqueta o el tracking) y la etiqueta depende de los reintentos del worker: si Envíopack tarda más que el backoff, el dueño la pide con **Reintentar**.
+- Los fixtures son los ejemplos de la doc (con su JSON corregido), no respuestas capturadas. La doc no dice cómo responde `obtener-ids` cuando el pedido no existe: 404 o 4xx se toman como "no existe".
+- La respuesta de `GET /sucursales` no está documentada: se leen los campos del objeto `sucursal` del ejemplo de `/cotizar/precio/a-sucursal`.
+- Los estados del tracking se mapean por texto con los mensajes del ejemplo; el árbol real está en `GET /envios/condiciones` (a revisar en LOG-H01).
+- La UI de Configuración > Envíos sigue tratando `skeleton` como "Próximamente" aun con el flag prendido (misma deuda que ADR-310).
+
+### Verificación
+
+`tests/unit/shippingEnviopack.test.ts` (28 casos: payloads, service_code, provincias, peso y paquetes, pedido y envío a domicilio y a sucursal, validaciones antes de escribir, sucursales, tracking ISO, estados, token form-urlencoded en la URL y su caché, renovación ante 401, 429 y 5xx de lectura, alta completa, alta repetida sin duplicar, pedido sin envío, en duda, modo prueba sin llamadas, etiqueta `not_ready`/PDF/ZPL, seguimiento, cancelar y procesado, guía y migración), `tests/components/QuoteComparison.test.tsx` (3 tarifas de Andreani y Envíopack ordenadas, elegir, orden estable) y `tests/unit/shippingCatalog.test.ts` (capacidades de la semilla con el update de LOG-03). Todo con fetch falso: nunca se llama a Envíopack.
+
+### Rollback
+
+Migración nueva que recree `shipping_effective_connections` desde `20261110300200`, borre la fila `shipping_enviopack` de `feature_flags` (cascadea los overrides) y vuelva las capacidades de `enviopack` a las de `20261110300100`; revertir el adaptador al esqueleto y redeployar `shipping`.
+
 ## ADR-321: La IA propone un diseño de comprobante sin aplicarlo (`propose_invoice_style`, PLT-02 · H88 / F5)
 
 **Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** sí (`ai_assistant`) · **Base:** ADR-039 (tools del asistente), ADR-112 / ADR-119 (diseño de comprobantes en `tenant_branding.invoice_style`), ADR-171 (H158, tools con permisos)

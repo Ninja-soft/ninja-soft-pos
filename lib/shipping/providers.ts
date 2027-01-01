@@ -162,14 +162,34 @@ export const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
   },
   enviopack: {
     steps: [
-      "Creá una cuenta en Envíopack con tu CUIT: te da acceso a varios carriers con tarifas propias o tus contratos.",
-      "En el panel de Envíopack generá la API key y la secret key.",
+      "Creá una cuenta en Envíopack con tu CUIT: cotizás y despachás con varios correos (OCA, Andreani, Urbano y otros) desde una sola cuenta.",
+      "En el panel de Envíopack entrá a Credenciales de API y copiá la API key y la secret key.",
+      "En Configuración > Mis depósitos de Envíopack copiá el ID del depósito desde donde despachás (sin él no se crean envíos).",
+      "Importante: Envíopack no tiene ambiente de prueba. En modo prueba sólo cotizás; para crear envíos pasá la conexión a producción.",
+      "La etiqueta es PDF y está lista cuando Envíopack procesa el envío con el correo. Se puede cancelar mientras todavía no fue procesado.",
     ],
     fields: [
-      { key: "api_key", label: "API key", secret: true },
-      { key: "secret_key", label: "Secret key", secret: true },
+      { key: "api_key", label: "API key", secret: true, required: true },
+      { key: "secret_key", label: "Secret key", secret: true, required: true },
+      {
+        key: "direccion_envio",
+        label: "ID del depósito en Envíopack",
+        hint: "Configuración > Mis depósitos. Obligatorio para crear envíos.",
+        placeholder: "22",
+      },
+      {
+        key: "despacho",
+        label: "¿Cómo entregás los paquetes?",
+        type: "select",
+        options: [
+          { value: "D", label: "El correo los retira en mi depósito" },
+          { value: "S", label: "Los llevo a una sucursal del correo" },
+        ],
+      },
     ],
+    // LOG-03: se mantiene hasta validar con una cuenta real (LOG-H01).
     warning: "Próximamente: podés dejar cargadas las credenciales; todavía no se crean envíos con Envíopack.",
+    sandboxLabel: "Sólo cotizar (Envíopack no tiene ambiente de prueba)",
   },
 };
 

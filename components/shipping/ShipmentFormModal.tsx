@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { Calculator, MapPin, Plus, Search, Trash2 } from "lucide-react";
-import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Callout } from "@/components/ui/Callout";
 import { Input } from "@/components/ui/Input";
@@ -21,6 +20,7 @@ import {
   type QuoteChoice,
   type ShipmentForm,
 } from "@/lib/shipping/form";
+import { QuoteComparison } from "@/components/shipping/QuoteComparison";
 import { shipmentFormFromDispatch, splitAddress, type DispatchShipmentSource } from "@/lib/shipping/fromDispatch";
 import { shippingApi, type PickupPointView, type Shipment } from "@/modules/shipping/api";
 import { useShippingMutations, useShippingProviders } from "@/modules/shipping/hooks";
@@ -201,7 +201,7 @@ export function ShipmentFormModal({
     setPoints(null);
     if (q.service_type === "branch") {
       try {
-        const r = await shippingApi.points(form.store_id, q.provider_key, form.destination.postal_code, form.destination.province);
+        const r = await shippingApi.points(form.store_id, q.provider_key, form.destination.postal_code, form.destination.province, q.service_code);
         setPoints(r.points);
       } catch (e) {
         setPoints([]);
@@ -421,37 +421,7 @@ export function ShipmentFormModal({
                   Ninguna logística conectada pudo cotizar. Conectá una en Configuración &gt; Envíos o guardá el envío como borrador.
                 </Callout>
               )}
-              <ul className="space-y-2">
-                {(quotes ?? []).map((q) => {
-                  const on = choice?.provider_key === q.provider_key && choice.service_code === q.service_code;
-                  return (
-                    <li key={`${q.provider_key}-${q.service_code}`}>
-                      <button
-                        type="button"
-                        onClick={() => pick(q)}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-3 rounded-lg px-4 py-3 text-left transition",
-                          on ? "bg-ninja-flame/10 ring-2 ring-ninja-flameSoft" : "bg-muted/50 hover:bg-muted",
-                        )}
-                      >
-                        <span className="min-w-0">
-                          <span className="block font-medium">
-                            {providerName(q.provider_key)} · {q.service_name}
-                          </span>
-                          <span className="block text-xs text-muted-foreground">
-                            {q.service_type === "branch" ? "Retira en sucursal o punto" : "A domicilio"}
-                            {q.eta_days ? ` · ${q.eta_days.min} a ${q.eta_days.max} días hábiles` : ""}
-                          </span>
-                        </span>
-                        <span className="flex items-center gap-2">
-                          {q.sandbox && <Badge tone="info">Prueba</Badge>}
-                          <span className="font-semibold tabular-nums">{formatCurrency(q.cost)}</span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+              <QuoteComparison quotes={quotes ?? []} choice={choice} onPick={pick} providerName={providerName} />
               {quoteErrors.length > 0 && (
                 <ul className="space-y-1 text-xs text-muted-foreground">
                   {quoteErrors.map((e) => (

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **N° de despacho del lote en el comprobante de venta (FIS-019 · ADR-316).** Cada renglón cuyo lote tiene n° de despacho lleva "Despacho N° …" debajo del producto en el ticket, el A4, el PDF, el email y el ESC/POS (sale de `lot_sales`, ADR-059). Siempre que el lote lo tenga; sin migración ni Edges.
+
 ---
 
 ## [0.2.21] - 2027-01-01

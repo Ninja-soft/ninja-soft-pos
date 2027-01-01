@@ -52,10 +52,13 @@ export const hardwareApi = {
   list: async (): Promise<RegisterHardware[]> => {
     const t = await getCurrentTenantId();
     if (!t) return [];
-    const r = await loose()
+    const cols = "cash_register_id, store_id, scale, drawer, updated_at";
+    let r = await loose()
       .from<Record<string, unknown>[]>("register_hardware")
-      .select("cash_register_id, store_id, scale, drawer, updated_at")
+      .select(`${cols}, pole_display`)
       .eq("tenant_id", t);
+    // Sin la columna del visor (front antes que la base, HW-05): sin visor.
+    if (r.error) r = await loose().from<Record<string, unknown>[]>("register_hardware").select(cols).eq("tenant_id", t);
     // Sin la migración (front antes que la base): sin equipos cargados.
     if (r.error) return [];
     return (r.data ?? []).map(parseRegisterHardware);
@@ -65,11 +68,14 @@ export const hardwareApi = {
     registerId: string;
     scale?: Record<string, unknown> | null;
     drawer?: Record<string, unknown> | null;
+    poleDisplay?: Record<string, unknown> | null;
   }): Promise<RegisterHardware> => {
     const r = await loose().rpc<Record<string, unknown>>("register_hardware_set", {
       p_register_id: v.registerId,
       p_scale: v.scale ?? null,
       p_drawer: v.drawer ?? null,
+      // Sólo si se toca el visor: así sigue andando contra una base sin HW-05.
+      ...(v.poleDisplay ? { p_pole_display: v.poleDisplay } : {}),
     });
     return parseRegisterHardware(check(r) ?? {});
   },
@@ -113,7 +119,7 @@ export function hardwareErrorMessage(err: unknown): string {
   if (msg.includes("feature_not_in_plan: balanza")) return "Tu plan no incluye balanza y códigos pesables.";
   if (msg.includes("feature_not_in_plan: cajon_dinero")) return "Tu plan no incluye el cajón de dinero.";
   if (msg.includes("printer_not_found")) return "La impresora elegida no es de esta caja ni de su sucursal.";
-  if (msg.includes("invalid_scale") || msg.includes("invalid_drawer")) return "Revisá los datos: hay un valor fuera de rango.";
+  if (msg.includes("invalid_scale") || msg.includes("invalid_drawer") || msg.includes("invalid_pole_display")) return "Revisá los datos: hay un valor fuera de rango.";
   if (msg.includes("reason_required")) return "Escribí el motivo (al menos 3 letras).";
   if (msg.includes("register_not_found")) return "La caja ya no existe.";
   if (msg.includes("forbidden")) return "No tenés permiso para esa caja.";

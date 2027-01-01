@@ -11563,3 +11563,46 @@ El consumo por lote (ADR-059) ya guarda qué lotes se llevó cada venta y la vis
 ### Rollback
 
 Revertir el PR: no hay migración ni Edge.
+
+## ADR-318: Visor de cliente de 2 líneas por Web Serial o el puente local (HW-05 · H25 / F10)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** sí (`20270216120000_hw05_visor_cliente.sql`) · **Edge:** no · **Base:** ADR-053 (transportes de bytes: Web Serial, WebUSB, puente local), ADR-063 (balanza y cajón por caja, `register_hardware`), ADR-101 (simuladores y `lib/hardware/poleDisplay.ts`), HW-01 (driver de impresión por el puente)
+
+### Contexto
+
+`lib/hardware/poleDisplay.ts` ya armaba las dos líneas de 20 caracteres y los bytes del juego de comandos de visores Epson DM-D, pero el visor sólo existía emulado en Diagnóstico. El POS publica el estado de la venta para la pantalla del cliente (`lib/pos/customerDisplay.ts`) y `register_hardware` guarda los equipos de cada caja.
+
+### Decisión
+
+1. **FLAG-OPERATIVO, apagado por defecto.** No es feature de plan: el dueño lo prende para el negocio en Configuración → Hardware (`pos_settings.pole_display_enabled boolean not null default false`). Es sólo de negocio (no entra en `config_field_type`, sin herencia por sucursal): lo que varía por caja es el equipo.
+2. **Periférico `pole_display` por caja.** Columna `register_hardware.pole_display jsonb` (default `{"transport":"none"}`) con transporte `webserial | bridge | simulator | none`, juego de comandos `dmd | cd5220`, baudios y puerto del puente (sólo serie: el visor no va por red). Lo valida `register_hardware_error('pole_display', …)` (recreada, copia de `20261026100100` + la rama nueva) en un CHECK y en `register_hardware_set`, que gana `p_pole_display` (la firma de 3 argumentos se borra; se actualizan `rpcRoleManifest` y `grants.expected.json`). Sigue siendo sólo dueño o encargado y auditado (`register_hardware_changed` incluye `pole_display`). El front manda `p_pole_display` sólo si cambió el visor, así que funciona contra una base sin la migración.
+3. **Mismo transporte, sin inventar uno nuevo.** `poleDisplayTransport()` (en `lib/hardware/devices.ts`) arma `WebSerialTransport`, `BridgeTransport` (target serie, los mismos mensajes del puente) o el simulador en memoria. El emparejamiento es por PC (`ninja.hw.pair.<caja>.pole_display`). **El puente (`tools/bridge`) no cambia:** ya escribe bytes a un puerto serie.
+4. **Eventos del POS.** `publishDisplayState` ahora también avisa a oyentes de la misma pestaña (`onLocalDisplayState`). `usePoleDisplayMirror` (en `modules/hardware/pole.ts`) traduce con `poleStateFromDisplay`: ítem agregado o con cantidad cambiada, total al borrar una línea o al cobrar por QR o transferencia, vuelto al cerrar con efectivo, gracias al cerrar sin vuelto, espera sin venta. `PoleDisplaySender` junta cambios con throttle de 150 ms (el primero sale enseguida, el último de la ventana gana), no reenvía lo que ya está en pantalla y **nunca tira al POS**: si falla, cierra el puerto, avisa una vez por consola y reintenta a los 5 s.
+5. **Sin Web Serial.** El POS no intenta nada; en Equipos se oculta "USB / serie" y se sugiere el puente.
+6. **Prueba guiada.** `PoleDisplayTest` (en Diagnóstico → pruebas por caja y en Equipos) manda Espera, Ítem, Total, Vuelto y Gracias al visor configurado y el emulador de al lado dibuja `decodePole` de los bytes que recibió el transporte. Queda en el log local de diagnóstico (área `pole_display`).
+7. **Texto.** Sin acentos (NFD sin marcas) y sólo ASCII imprimible: lo que no existe en el visor sale `?`. Precio alineado a la derecha; el nombre se corta antes.
+
+### Juegos de comandos (fuentes públicas)
+
+- **Epson DM-D / ESC/POS de visores** (ya en ADR-101): `ESC @` (1B 40) inicializar, `CLR` (0C) limpiar, `US $ x y` (1F 24 x y) mover el cursor. Referencia: Epson ESC/POS Command Reference para visores de cliente (DM-D).
+- **CD5220:** `ESC @`, `CLR`, `ESC Q A <20> CR` (1B 51 41 … 0D) escribe la línea de arriba y `ESC Q B <20> CR` (1B 51 42 … 0D) la de abajo; mientras está en ese modo sólo acepta CLR o CAN, por eso cada envío empieza con `ESC @` + `CLR`. Fuentes: manual del Epson CD5220 ([manualslib](https://www.manualslib.com/manual/48077/Epson-Cd5220.html?page=19), [manualsdir](https://www.manualsdir.com/manuals/87094/epson-cd5220.html?page=19)) y del Partner Tech CD-5220 ([manualsdir](https://www.manualsdir.com/manuals/169811/partner-tech-customer-pole-display-cd-5220.html)). Son copias de terceros del manual, no el PDF oficial de Epson: **validar con un equipo real** antes de prometerlo.
+
+### Alternativas descartadas
+
+- **RPC aparte para el visor:** suma una firma más a la matriz; el visor es un equipo más de la caja, como balanza y cajón.
+- **Flag por sucursal con herencia:** obliga a recopiar `config_field_type`; con el equipo por caja alcanza el flag de negocio.
+- **Suscribirse por BroadcastChannel desde el POS:** el canal no le entrega al objeto que publica y suma latencia; el oyente local es directo.
+
+### Consecuencias
+
+- Sin visor cargado o con el flag apagado, nada cambia en el POS.
+- El puerto queda abierto mientras el POS está en pantalla: un visor por Web Serial no puede compartirse con otra pestaña (se avisa como "en uso").
+- Juegos de comandos propietarios (no DM-D ni CD5220) no entran: se usa el que el visor emule.
+
+### Verificación
+
+`tests/unit/poleDisplayVisor.test.ts` (20 columnas, acentos a ASCII, alineación de precios, bytes DM-D y CD5220, mapeo desde la pantalla del cliente, throttle de 150 ms, sin repetidos, fallas sin tirar y reintento, transporte fake = emulador, configuración y transportes) y `tests/components/PoleDisplayTest.test.tsx` (prueba guiada: cada paso, transporte fake y emulador con las mismas líneas).
+
+### Rollback
+
+Revertir el PR. La migración es aditiva (columna con default y flag apagado); para sacarla: restaurar `register_hardware_set(uuid, jsonb, jsonb)` y `register_hardware_error` de `20261026100100` y borrar las columnas.

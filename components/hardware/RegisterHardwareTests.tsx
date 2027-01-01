@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Inbox, Scale } from "lucide-react";
+import { Inbox, MonitorSmartphone, Scale } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils/cn";
@@ -19,10 +19,12 @@ import { formatKg } from "@/lib/hardware/scale/stable";
 import { useDiagnosticsLog } from "@/lib/hardware/diagnosticsLog";
 import { useDrawerOpener, useScaleReader } from "@/modules/hardware/hooks";
 import { hardwareErrorMessage } from "@/modules/hardware/api";
+import { PoleDisplayTest } from "./PoleDisplayTest";
 
 // Pruebas de hardware de UNA caja con su configuración efectiva (ADR-063):
 // "Probar balanza" (peso en vivo, estable, tara y trama cruda) y "Abrir cajón
-// de prueba" (pasa por el servidor, que lo registra, y manda el pulso).
+// de prueba" (pasa por el servidor, que lo registra, y manda el pulso). Y la
+// prueba guiada del visor de cliente (HW-05 · ADR-318).
 
 export function RegisterHardwareTests({ hw, label }: { hw: RegisterHardware; label: string }) {
   const { toast } = useToast();
@@ -172,6 +174,18 @@ export function RegisterHardwareTests({ hw, label }: { hw: RegisterHardware; lab
             </p>
           </>
         )}
+      </div>
+
+      <div className="space-y-2 rounded-lg bg-muted/50 p-3 sm:col-span-2">
+        <div className="flex items-center gap-2 text-sm font-medium">
+          <MonitorSmartphone size={15} aria-hidden /> Visor de cliente
+        </div>
+        <PoleDisplayTest
+          device={hw.poleDisplay}
+          registerId={hw.registerId}
+          business={null}
+          onLog={(result, detail) => log("pole_display", `Probar visor (${label})`, result, detail)}
+        />
       </div>
     </div>
   );

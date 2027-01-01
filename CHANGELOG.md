@@ -13,6 +13,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ### Added
 
+- **Hardware · visor de cliente de 2 líneas (HW-05 · ADR-318).** En Configuración → Hardware el dueño prende **Visor de cliente de 2 líneas** (apagado por defecto, no depende del plan) y en **Equipos** de cada caja elige cómo se conecta el visor (USB / serie por Web Serial, puente local NinjaPOS o simulador) y sus comandos (Epson DM-D o CD5220). El POS le manda el ítem que se agrega, el total al cobrar, el vuelto y el agradecimiento, sin acentos y con el precio a la derecha; si el visor falla, la venta sigue igual. Sin Web Serial en el navegador se usa el puente. Prueba guiada en Diagnóstico con emulador. Migración `20270216120000_hw05_visor_cliente.sql` (columna `register_hardware.pole_display`, flag `pos_settings.pole_display_enabled`; recrea `register_hardware_error` y cambia la firma de `register_hardware_set`). Sin Edges; el puente no cambia.
 - **N° de despacho del lote en el comprobante de venta (FIS-019 · ADR-316).** Cada renglón cuyo lote tiene n° de despacho lleva "Despacho N° …" debajo del producto en el ticket, el A4, el PDF, el email y el ESC/POS (sale de `lot_sales`, ADR-059). Siempre que el lote lo tenga; sin migración ni Edges.
 
 ---

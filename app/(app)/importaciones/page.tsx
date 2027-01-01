@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Download, FileSpreadsheet, Lock, Upload } from "lucide-react";
 import { PageContainer, PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
@@ -8,6 +9,8 @@ import { Callout } from "@/components/ui/Callout";
 import { useToast } from "@/components/ui/Toast";
 import { GatedButton } from "@/components/saas/GatedAction";
 import { ImportWizard } from "@/components/import/ImportWizard";
+import { ImportHistory } from "@/components/import/ImportHistory";
+import { IMPORT_HISTORY_KEY } from "@/modules/imports/history";
 import { downloadImportTemplate } from "@/lib/import/download";
 import type { ImportContext, ImportDefinition, ImportEntityKey } from "@/lib/import/types";
 import { IMPORT_DEFINITIONS } from "@/modules/imports/registry";
@@ -21,6 +24,7 @@ import { useRequiredCustomerFields } from "@/modules/customers/hooks";
 // Importar y exportar (TX-4, ADR-078): un lugar para bajar las plantillas,
 // importar cada entidad con el asistente de 3 pasos y exportar la base
 // completa en un solo Excel. Sólo dueño o encargado (el servidor lo exige).
+// PRD-18 (ADR-308): abajo, el historial de importaciones para deshacerlas.
 
 type AnyDef = ImportDefinition<Record<string, unknown>>;
 
@@ -76,6 +80,7 @@ function EntityRow({
 
 export default function ImportacionesPage() {
   const { toast } = useToast();
+  const qc = useQueryClient();
   const { data: me, isLoading } = useMyTenant();
   const canManage = Boolean(me?.canManage);
   const { data: branches } = useBranches();
@@ -155,6 +160,8 @@ export default function ImportacionesPage() {
               ))}
             </ul>
           </section>
+
+          <ImportHistory />
         </>
       )}
 
@@ -162,7 +169,12 @@ export default function ImportacionesPage() {
         <ImportWizard
           definition={activeDef}
           open={active !== null}
-          onOpenChange={(o) => !o && setActive(null)}
+          onOpenChange={(o) => {
+            if (o) return;
+            setActive(null);
+            // El import aplicado deja un lote nuevo en el historial.
+            void qc.invalidateQueries({ queryKey: IMPORT_HISTORY_KEY });
+          }}
           context={context}
         />
       )}

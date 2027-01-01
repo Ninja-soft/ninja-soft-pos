@@ -720,7 +720,7 @@ Objetivo: cubrir configuraciones de retail profesional inspiradas en POS lídere
   - [x] Plantillas descargables por entidad con columnas obligatorias y ejemplos.
   - [x] Preview antes de confirmar: filas válidas, errores.
   - [x] Modo dry-run formal y archivo de errores descargable. *(ADR-078)*
-  - [~] Importaciones auditadas y reversibles cuando sea posible. *(Auditadas por lote; reversión pendiente.)*
+  - [x] Importaciones auditadas y reversibles cuando sea posible. *(Auditadas por lote; cada importación aplicada de productos, clientes, stock, depósitos, listas, sucursales, garantías y motivos deja un lote reversible 30 días con `import_revert` y dry-run, ADR-306 y ADR-308. En stock el deshacer es un movimiento compensatorio. UI "Historial de importaciones" en `/importaciones`. Depósitos, ajustes y proveedores importados no se revierten.)*
   - [x] *Criterio:* un tenant carga productos, clientes, depósitos y stock inicial desde Excel sin tocar SQL. *(ADR-078 + ADR-085.)*
 
 ### F12 — Comercios simples y servicios
@@ -1912,7 +1912,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
 | **F9** | 20/20 | 0 | 0 | 100% | 100% |
 | **F10** | 32/48 | 13 | 3 | 67% | 80% |
-| **F11** | 82/93 | 10 | 1 | 88% | 94% |
+| **F11** | 83/93 | 9 | 1 | 89% | 94% |
 | **F12** | 47/58 | 7 | 4 | 81% | 87% |
 | **F13** | 41/74 | 25 | 8 | 55% | 72% |
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 758/1351 | 311 | 282 | 56% | 68% |
+| **Total** | 759/1351 | 310 | 282 | 56% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

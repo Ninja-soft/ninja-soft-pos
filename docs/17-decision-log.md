@@ -11056,3 +11056,157 @@ PRD-12 deja las señas de venta (`reservation_deposits`) cobradas y `held`, pero
 ### Rollback
 
 Volver a aplicar la definición de `create_sale` de `20270129100000_prd62_coupon_base.sql` (misma firma) y `drop trigger reservation_deposits_on_sale_void on sales; drop function _reservation_deposits_on_sale_void();`. Las señas ya aplicadas quedan aplicadas (sus ventas existen).
+
+---
+
+## ADR-304: Seña de venta en el POS: reservar desde la hoja de cobro, cobrar el saldo desde Reservas y devolver o perder con motivo (PRD-14 · H30)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-299 (PRD-12, seña de venta), ADR-302 (PRD-13, create_sale aplica la seña), ADR-096 (retiro de una reserva en el POS), ADR-088 (seña de turnos), ADR-077 (venta offline)
+
+### Contexto
+
+PRD-12 dejó las RPC de la seña de venta y PRD-13 hizo que `create_sale` la aplique con el pago `sena` exacto. Faltaba la UI: reservar con seña desde el POS, cobrar el saldo otro día, devolverla o darla por perdida, el comprobante y el bloqueo sin conexión.
+
+### Decisión
+
+1. **"Reservar con seña" vive en la hoja de cobro** (debajo de Cobrar y Pausar), como pide la card. Abre un modal propio (`components/pos/ReserveWithDepositModal.tsx`) que llama a `stock_reservation_create_with_deposit` (reserva + seña en una transacción) con una clave de idempotencia por apertura del modal: el reintento después de un corte devuelve la misma reserva (`replayed`, sin código). Se bloquea (con el motivo a la vista) si el carrito tiene otro origen (mesa, delivery, turno, reserva, pedido, presupuesto, cobro en espera), una entrega elegida, montos libres, pagos ya cargados o un cobro electrónico en curso, sin caja abierta y sin conexión. Queda fuera del preset Caja rápida.
+2. **Monto mínimo configurable en `pos_settings.order_config.sena`** (`min_pct`, 10 por defecto, decisión de la card; `days`, 7 por defecto como la extensión de ADR-299, tope 30). Se edita en Configuración → Pedidos (sólo el dueño, la RLS de `pos_settings` ya lo exige). **Es una guía de la UI**: el servidor no exige un mínimo (la seña va de $0,01 al valor de la reserva, ADR-299). Deuda: si el dueño quiere que el mínimo sea regla, va en `reservation_deposit_create` (migración nueva).
+3. **Cobrar el saldo reusa el retiro de ADR-096**: en Reservas, una reserva con seña retenida muestra "Cobrar saldo"; se valida el código, el documento o el motivo del encargado (`stock_reservation_pickup_verify`) y el POS abre `/pos?reservation=<id>`. La página lee las señas (`reservation_deposits`, RLS) y pasa a la hoja el pago fijo `sena` por `least(retenida, total)` con el mismo mecanismo que la seña de turnos (`prepaid`, ahora con `detail`). Vale también para la reserva de un pedido de salón. "Entregar con una venta ya hecha" se oculta si hay seña (`stock_reservation_deliver` no la aplica, ADR-302).
+4. **`deposit_mismatch` legible**: con una reserva, `usePosSale` muestra cuánto hay que descontar y cuánto traía el cobro, y vuelve a leer las señas (al reabrir la hoja el pago sale bien). `deposit_appointment_and_reservation` tiene su texto.
+5. **Sin conexión no hay seña**: `usePosSale` corta antes de la cola offline si la venta es el retiro de una reserva o lleva un pago `sena` (ADR-302: quedaría `needs_review`); el modal de reserva, la entrega con seña y devolver o perder también se bloquean con un mensaje claro.
+6. **Devolver y perder**: panel de señas en cada reserva (`ReservationDepositsPanel`), visible para todos; los botones sólo para dueño o encargado (`canManage`, el servidor exige owner/manager). Devolver sale de su caja; "Dar por perdida" sólo con la reserva cancelada o vencida. Motivo obligatorio (3 letras o más). No se gatea por plan (ADR-299).
+7. **Comprobante de seña** (`ReservationDepositPrintable` + modal): rollo 58/80 mm con la reserva, los productos, total, seña y medio, saldo a pagar, vencimiento y "No válido como factura"; impresión del navegador o PDF, como la gift card (ADR-301). El código de retiro sólo va en el que sale al reservar (el servidor lo devuelve una vez); reimpreso desde Reservas no lo lleva.
+8. **Gating**: `useFeatureGate("senas_venta")`: sin la feature el botón aparece con candado y abre el UpgradeModal. El gating real sigue en las RPC (ADR-299). Copy y comparación de planes ya estaban (PRD-12).
+
+### Riesgos
+
+- El saldo se cobra con el precio del día del retiro (el POS recarga los renglones con el precio actual, ADR-096); el comprobante no promete precio congelado.
+- El mínimo es sólo de la UI (punto 2).
+- La seña de un turno y la de una reserva no se combinan en la misma venta (el servidor lo rechaza).
+- El e2e (`tests/e2e/senas-venta.spec.ts`) corre sólo contra un stack local: reservar, cobrar el saldo en otra sesión y verificar que el stock baja una sola vez. "Otro día" no se simula con reloj.
+
+### Rollback
+
+Revertir el PR: sin migraciones. La clave `order_config.sena` que haya guardado el dueño queda en el JSON sin uso.
+
+---
+
+## ADR-305: Devolución en Mobbex, Getnet, Nave y GO Cuotas: relevamiento, funciones puras donde hay API y "se devuelve desde el panel" donde no (PAY-22)
+
+**Fecha:** 2027-01-01 · **Estado:** propuesta (rama `feat/pay-22-devoluciones-proveedores`; sin migración ni Edge a desplegar) · **Base:** ADR-067 adendas PAY-20 y PAY-21 (registro de medios, `runReturnLeg`, idempotencia local) · Relevamiento vivo: [`payments/devoluciones.md`](./payments/devoluciones.md)
+
+### Contexto
+
+Ninguna de las Edges de Mobbex, Nave, GO Cuotas y Getnet pide devoluciones. La tarjeta pide relevar, por proveedor, si hay endpoint documentado; implementarlo como función pura con fixtures (sin desplegar) donde lo haya y, donde no, que el wizard diga "Se devuelve desde el panel de <proveedor>". Decisión por defecto: sin doc oficial no se implementa.
+
+### Matriz (fuente: doc pública del proveedor, leída 2027-01-01)
+
+| Proveedor | API documentada | Total / parcial | Queda |
+|---|---|---|---|
+| Mobbex | Sí: `POST /p/operations/{ID}/refund` `{ total }` en pesos ([mobbex.dev/devoluciones](https://mobbex.dev/devoluciones)) | total en el día (cancelación); parcial sólo desde D+1 | `_shared/mobbexRefund.ts`, `enabled: false` |
+| Getnet (credenciales "global") | Sí: `POST /digital-checkout/v1/payments/{id}/cancellation` (día, total) y `/refund` `{ amount }` centavos desde D+1 ([Getnet AR](https://docs.globalgetnet.com/en/products/online-payments/web-checkout?doc=cancell-or-refund-a-payment-wbc)) | total en el día; total o parcial desde D+1 | `_shared/getnetRefund.ts`, `enabled: false` |
+| Getnet Geopagos / Point | No publicada | — | panel |
+| Nave | No publicada (el plugin oficial de WooCommerce dice que los reembolsos se hacen desde el dashboard de Nave; el portal no se lee sin sesión) | — | panel |
+| GO Cuotas | No publicada en la API Redirect V1 oficial (sólo una doc de terceros menciona un endpoint de la API QR) | — | panel |
+
+### Decisión
+
+1. **Registro aparte, no mezclado con el integrado.** `PANEL_REFUND_PROVIDERS` en `lib/payments/refundProviders.ts` (una fila por proveedor con `api`, `partial`, `source` y `enabled: false`) y `panelRefundProviderFor(method)`. `REFUND_PROVIDERS` no cambia: los tests de PAY-20/21 lo comparan con la base y sumar filas sin servidor rompería ese espejo.
+2. **Wizard:** `buildRefundChoices` recibe los `payments.method` de la venta y agrega "Se devuelve desde el panel de <proveedor>." por cada medio del registro de panel. La devolución de la mercadería sigue en efectivo o vale, igual que hoy; no cambia ningún RPC.
+3. **Mobbex y Getnet, sólo lógica pura** (sin imports de red, no los importa ninguna Edge): `plan*` (monto siempre explícito, cancelación vs devolución según el día argentino, parcial en el día rechazado localmente), `parse*` (mismos estados `refunded` / `initiated` / `failed` y códigos `retry_*` / `needs_review:*` que Payway para no devolver dos veces) y `check*RefundTarget` (re-consulta antes de pedir). Fixtures sintéticos en `tests/fixtures/payments/{mobbex,getnet}/refund-*.json` dentro del contrato de `paymentContracts.test.ts`. Ninguno documenta idempotencia: cuando se habilite, la protección es local (tabla del medio con una devolución viva por cobro, `priorAttempt`), como Payway.
+4. **Sin feature nueva ni gating nuevo:** no hay escritura nueva; cuando se habilite, el gating es el de PAY-20 (`reintegro_mp` + la feature del medio en `return_sale_v2` y en la Edge).
+
+### Descartado
+
+- Implementar Nave o GO Cuotas con endpoints vistos en integraciones de terceros (Hyperswitch, Linx): no es doc oficial.
+- Habilitar Mobbex o Getnet ya: no hay caso real y ninguno documenta errores ni idempotencia; devolver de más o dos veces mueve plata.
+
+### Pendiente
+
+Por proveedor con API: primer cobro y devolución real (`docs/payments/primer-cobro.md`), migración que lo sume a `return_sale_v2` / `provider_refund_options` con su tabla de devoluciones, `action: "refund"` en la Edge (`mobbex_create_qr` / `getnet`) con `runReturnLeg`, y pasar la fila a `REFUND_PROVIDERS`. Nave y GO Cuotas: pedir a cada proveedor la doc de devolución.
+
+### Tests
+
+`tests/unit/pay22ProviderRefunds.test.ts` (planes, re-consulta, respuestas, registro y textos), `tests/unit/paymentContracts.test.ts` (fixtures de respuesta de Mobbex y Getnet), `tests/components/ProviderRefundWizard.test.tsx` (el paso Reintegro muestra "Se devuelve desde el panel de …").
+
+## ADR-306: Importaciones reversibles: lotes con imagen previa de productos y clientes, y `import_revert` con dry-run (PRD-17 · H34 / TX-4)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270213120000_prd17_importaciones_reversibles` · **Edge:** no · **Base:** ADR-078 (motor único de importación XLSX, dry-run NJDRY), ADR-052 (`internal_scope()`), ADR-219 (manifiesto de RPC × rol)
+
+### Contexto
+
+Las importaciones se auditaban "por lote; reversión pendiente": `import_*` dejaba una entrada en `audit_logs` por llamada y nada más, así que una planilla equivocada se corregía a mano fila por fila.
+
+### Decisión
+
+1. **Lote = una llamada aplicada.** `import_products` e `import_customers` (misma firma) pasan por `_import_with_batch`: con `p_apply = true` corren las guardas, crean `import_batches` (entidad, archivo, usuario, conteos, estado `applied` / `partially_reverted` / `reverted`) y fijan `ninja.import_batch` (local a la transacción) antes de `_import_exec`, que no cambia. El dry-run no crea lote. La UI manda el archivo en tramos de 250 filas, así que un archivo grande deja varios lotes; la respuesta trae `batch_id` y el cliente junta `batchIds` (`mergeServerResults`) para que la pantalla de PRD-18 los deshaga juntos.
+2. **Imagen previa por fila.** `_import_products_run` y `_import_customers_run` (copias de 20261104100100 con bloques `-- PRD-17`) registran cada fila aplicada en `import_batch_rows` (`entity_id`, `create` | `update`, `before` = imagen de los campos importables, null al crear, y `after_hash` = md5 de la imagen recién aplicada, releída después de los triggers). La auditoría `imported` ahora lleva `batch_id`.
+3. **"Nadie lo tocó después" = mismo hash, no `updated_at`.** La tarjeta pedía comparar `updated_at` con el del lote, pero una venta o un ajuste de stock tocan la fila (stock, `updated_at`) sin cambiar nada importado, y la decisión por defecto dice que las ventas posteriores no impiden la baja. Se compara la imagen de los campos importables (+ `deleted_at`, así una baja manual cuenta como cambio). Con ventas posteriores (productos en `sale_items`, clientes en `sales`) se revierte igual con el aviso `had_sales`.
+4. **`import_revert(p_batch_id, p_apply default false)`**, dry-run con la misma técnica NJDRY. Recorre las filas pendientes de la última a la primera: lo creado pasa a baja lógica (`deleted_at`, nunca DELETE), lo actualizado vuelve campo por campo a `before`, lo cambiado después queda "omitido: cambiado después" (`skipped_changed`), lo que ya no existe `skipped_missing` y una escritura que falla (p. ej. el código de barras lo tomó otro producto) `error`. Estado del lote: todo revertido → `reverted`; algo → `partially_reverted`.
+5. **Idempotente.** Lo revertido nunca se vuelve a tocar; lo omitido o con error se reintenta en la siguiente reversión; un lote `reverted` contesta `already_reverted` sin escribir ni auditar. El lote se bloquea `FOR UPDATE`.
+6. **Plazo: 30 días** desde el lote (`import_revert_expired`), decisión por defecto de la tarjeta.
+7. **Auditoría `import_reverted`** (entity_type = entidad, entity_id = lote) con los conteos, en cada reversión aplicada.
+8. **Plan y permisos: sin feature nueva.** Revertir es parte de importar: mismas guardas (`_import_guard`: negocio, dueño o encargado, `importacion_excel`) antes de leer el lote, y la feature de la entidad (`productos` / `clientes`). El cajero no importa ni revierte. Manifiesto: `import_revert` con mínimo `manager`.
+9. **Seguridad.** RLS por negocio (`current_tenant_id()` o `internal_scope()`) + policy RESTRICTIVE de rol (dueño, encargado o staff en el panel interno: `before` trae datos de clientes). Sólo SELECT para `authenticated`; sin policies ni grants de escritura (sin DELETE). Todas las funciones con `search_path` fijo; las helpers sin grant.
+
+### Consecuencias
+
+- Categorías y marcas creadas por el import no se revierten (quedan en el catálogo).
+- El stock inicial de un producto creado no se toca: la baja lógica lo saca del catálogo. Stock, listas, sucursales, garantías y motivos son PRD-18, igual que la UI "Deshacer".
+- Las demás `import_*` no dejan lote (`_import_audit` escribe `batch_id: null`).
+
+### Rollback
+
+Migración nueva que vuelva `import_products` / `import_customers` a llamar a `_import_exec` directo y restaure `_import_products_run` / `_import_customers_run` / `_import_audit` de 20261104100100. Las tablas pueden quedar (sólo lectura).
+
+---
+
+---
+
+## ADR-307: FCE MiPyME: emisión de los tipos 201 a 213 detrás del flag `arca_fce` (FIS-015 · H107)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270213130000_fis015_fce.sql` · **Edge:** sí (`arca_wsfe`, `platform_invoicing`, `platform_billing`, `arca_padron`: comparten `_shared/arca/*`) · **Base:** ADR-072, ADR-288 (FIS-012 / FIS-012b), ADR-105 (parámetros con vigencia)
+
+### Contexto
+
+H107 pedía la Factura de Crédito Electrónica MiPyMEs (Ley 27.440, RG 4367 y modificatorias): si el emisor es MiPyME y el cliente es una empresa obligada a recibirla, desde el monto mínimo de la actividad la factura tiene que ser FCE (201 A, 206 B, 211 C) con el CBU del emisor y el vencimiento del pago, y sus NC / ND son FCE (203/208/213, 202/207/212). Una FCE emitida en producción no se deshace y el circuito todavía no pasó por homologación (FIS-018, humano).
+
+**Fuente (lectura, sin llamar a ARCA):** ARCA, *Manuales para el desarrollador · Facturación Electrónica · RG 4291 · Proyecto FE v4.0* (revisión del 15/01/2025, PDF público en afip.gob.ar/fe/documentos), tabla de validaciones de `FECAESolicitar`: 10151 y 10158 (CbteAsoc con Cuit y CbteFch en NC/ND FCE), 10153 y 10157 (NC/ND FCE sin anulación asocian la factura 201/206/211), 10154 (opcional 22 = "S" sólo si el comprador rechazó la FCE asociada, "N" si no), 10159 (fecha del asociado ≤ fecha del comprobante), 10162 (Opcionales obligatorio), 10163 y 10164 (FchVtoPago obligatorio en 201/206/211 y ≥ fecha de emisión), 10165 (2101 = CBU de 22 dígitos), 10166 (2102 = alias de 6 a 20 caracteres), 10167 (22 = S/N), 10168 (la factura FCE lleva CBU), 10169 (un comprobante común no informa 2101, 2102, 22 ni 27), 10171 (la factura no lleva 22), 10172 y 10173 (NC/ND: sin CBU, alias ni transferencia, y con 22), 10174 (CBU registrado del emisor), 10175 (NC/ND FCE sin FchVtoPago salvo de anulación), 10177 y 10180 (receptor activo, GRANDE o que optó por PyME), 10178 (no "No categorizado"), 10214 a 10216 (27 = SCA o ADC, obligatorio en la factura). El orden de `Opcionales` dentro de `FECAEDetRequest` (después de `Iva`, antes de `Compradores` y `PeriodoAsoc`) es el del WSDL, ya documentado en `wsfe.ts`.
+
+### Decisión
+
+1. **Flag `arca_fce`** (ADR-003, `per_tenant`, `default_enabled = false`), con el mismo orden que FIS-012b (override del negocio → default del catálogo → `false`, `arca_fce_flag_on`). No es una feature de plan: es parte de `facturacion_afip` (OPTIONAL), como la ND. Además el negocio prende su switch `arca_settings.fce_enabled` (declara ser MiPyME); con cualquiera de los dos apagados, la venta sale con la factura común de siempre.
+2. **Datos:** `arca_settings.fce_enabled / fce_cbu / fce_alias / fce_transfer (SCA | ADC, default SCA) / fce_payment_days (0 a 365, default 30)` con check (encendido exige CBU); `customers.fce_obligado` (a mano; padrón posterior); parámetro con vigencia **`fce_min_amount`** en `tax_parameters` (plantilla 0 = sin configurar, porque depende de la actividad) con la versión del negocio en `tax_custom_values` (`tax_param_for`). La decisión queda **congelada en el comprobante**: `fiscal_documents.fce` + `fce_cbu / fce_alias / fce_transfer / fce_payment_days / fce_anulacion`, con check `fce = (tipo ∈ 201..213)`. `arca_snapshot` ya devuelve la fila entera, así que el worker la lee sin recrearlo.
+3. **Decisión del tipo en un trigger** (`fiscal_documents_fce`, BEFORE INSERT / UPDATE de las columnas de tipo y FCE, `SECURITY DEFINER`): así la toman todos los caminos de alta existentes sin recrearlos (`arca_enqueue_sale`, manual, `arca_enqueue_return`, `arca_enqueue_void_nc`, `arca_enqueue_debit_note`, NC financiera, ML) y **la idempotencia no cambia** (mismas claves e índices; el trigger sólo cambia el tipo de la misma fila).
+   - Factura: flag + switch + CBU + letra A/B/C + receptor con DocTipo 80 y cliente `fce_obligado` + importe ≥ mínimo vigente a la fecha de la venta → `arca_fce_cbte_tipo(letra, 'factura')`; copia CBU, alias, transferencia y días. Espejo puro: `fceApplies` / `decideCbteTipo` (`_shared/arca/comprobante.ts`) con la tabla de casos en el test.
+   - NC / ND con comprobante asociado FCE → 203/208/213 o 202/207/212 **siempre, aunque el flag esté apagado hoy** (una FCE no se acredita con una NC común, 10157). Opcional 22 = "N": "S" corresponde sólo cuando el comprador rechazó la FCE (10154), un estado de `wsfecred` que llega con FIS-016.
+   - Reproceso: `arca_document_retry` recalcula el tipo común; el trigger lo vuelve al FCE. La marca no se puede prender ni apagar después del alta.
+4. **RPC** (`SECURITY DEFINER`, `search_path = public, pg_temp`, revoke de `public, anon`, `grant` a `authenticated`, auditadas): `arca_fce_settings_save(p_enabled, p_cbu, p_alias, p_transfer, p_payment_days, p_min_amount, p_min_from)` y `customer_set_fce_obligado(p_customer_id, p_obligado)`: negocio activo → `arca_can_manage()` (dueño o encargado; `forbidden`) → plan `facturacion_afip` → flag (`feature_disabled: arca_fce`, sin escribir) → personal operativo y cuenta activa → validaciones (CBU con dígitos verificadores `_cbu_valid`, alias, transferencia, días, mínimo > 0; encender exige CBU y mínimo vigente; el cliente necesita CUIT). `arca_fce_get()` para la pantalla (con el flag apagado devuelve `{flag:false}`). `customers.fce_obligado` sólo cambia por la RPC: por REST lo rechaza `customers_fce_guard` (`use_customer_set_fce_obligado`).
+5. **Worker y WSFE:** `detalleXml` serializa `Opcionales` (después de `Iva`) y, con `Fce`, informa `FchVtoPago` siempre en la factura (aunque sea de productos) y nunca en NC/ND. `detalleFor` arma 2101 / 2102 / 27 en la factura y 22 en NC/ND (`fceOpcionales`); el vencimiento es el `payment_due` de la venta si no es anterior al comprobante, o la fecha + `fce_payment_days` (`fceVtoPago`). `planDocument` exige CUIT (`fce_receptor_sin_cuit`), CBU (`fce_sin_cbu`) y la FCE asociada en NC/ND (`fce_sin_factura_asociada`), con su texto en `HUMAN_ERRORS`. **La FCE no sale por CAEA**: si ARCA no responde, reintenta por CAE.
+6. **Ticket y PDF:** `CBTE_LABEL` de 201 a 213 lleva la leyenda "Factura de Crédito Electrónica MiPyMEs (FCE)" (ticket, PDF, monitor); `letterOfTipo` las reconoce; la clase del PDF distingue "Nota de crédito" de "Factura de Crédito" (`lib/invoices/fromTicket.ts`); el Libro IVA resta 203/208/213.
+7. **UI** (escondida mientras el flag no esté prendido o cargue): tarjeta "FCE MiPyME" en Configuración → Facturación electrónica (`components/arca/FceSettingsCard.tsx`) y marca "Obligado a recibir FCE" en la ficha del cliente (`components/customers/FceObligadoToggle.tsx`).
+
+**Cómo prenderla:** panel interno → Negocios → el negocio → Feature flags → `arca_fce`; después el dueño carga CBU, transferencia, días y el monto mínimo de su actividad y prende el switch, y marca a sus clientes obligados. Primero en un negocio de homologación; en negocios reales recién con FIS-018.
+
+### Alternativas descartadas
+
+- **Sólo el switch `fce_enabled`** (decisión por defecto de la tarjeta): un negocio podría prender algo irreversible que no se homologó. El flag lo decide NinjaSoft por negocio, como la ND.
+- **Recrear cada RPC de alta** con la decisión: seis funciones vivas grandes para tocar y copiar; el trigger cubre todas y no toca la idempotencia.
+- **Calcular la FCE en el worker**: el tipo define la serie y la numeración; tiene que estar decidido antes de `arca_claim`.
+- **Opcional 22 = "S" en la anulación de la venta**: el manual lo reserva para la FCE rechazada por el comprador (10154); con "N", la NC asocia la factura (10157).
+
+### Deuda y riesgos
+
+- Sin homologar (FIS-018): que ARCA acepte el CBU (10174), el receptor (10177, 10180) y las percepciones en `Tributos` de una FCE.
+- No hay `wsfecred` (aceptación / rechazo, FIS-016): sin la NC de anulación "S", sin el estado de la FCE ni su vínculo con la cuenta corriente. Tampoco se consulta el monto mínimo de ARCA (`consultarMontoObligadoRecepcion`): lo carga el dueño.
+- `customers.fce_obligado` es a mano; un padrón lo reemplazaría.
+- La serie de control (`tiposForEmitter`, FIS-009) no suma 201 a 213; la FCE no va por CAEA.
+- Moneda extranjera fuera de alcance (10181 pide la misma moneda que la asociada).
+
+### Verificación
+
+`tests/unit/fis015Fce.test.ts` (tabla de casos de la decisión, tipos y leyenda, CBU, Opcionales, vencimiento, orden del XML, worker de punta a punta con ARCA falso y sin CAEA, ticket), `tests/unit/fis015Migration.test.ts` (flag apagado, orden guard → plan → flag antes de escribir, atributos, espejo de tipos y de la decisión, trigger, grants y manifiesto), `tests/components/FceSettingsCard.test.tsx`, `tests/integration/rls-fis015-fce.test.ts` (job `rls`: apagado → `feature_disabled` y venta común, REST rechazado, cajero `forbidden`, configuración auditada, 201 sobre el mínimo y 1 debajo, ND 202 idempotente y reprocesada, apagado otra vez). `pnpm lint`, `pnpm typecheck`, `pnpm test`, `deno check` de las cuatro Edges. CBU y CUIT sintéticos; nunca se llama a ARCA.
+
+### Rollback
+
+Apagar `arca_fce` en los negocios (o dejarlo apagado) alcanza para volver a la factura común. Rollback completo: redeploy de `arca_wsfe`, `platform_invoicing`, `platform_billing` y `arca_padron` sin el cambio; migración nueva que borre los triggers `fiscal_documents_fce` y `customers_fce_guard`, las funciones `arca_fce_settings_save`, `arca_fce_get`, `customer_set_fce_obligado`, `arca_fce_flag_on`, `arca_fce_cbte_tipo`, `_arca_fce_applies`, `_cbu_valid`, `trg_fiscal_documents_fce`, `trg_customers_fce_guard` (y sus entradas de `grants.expected.json` y del manifiesto), los checks y columnas `fce*` (sólo si no hay comprobantes FCE emitidos), la fila `fce_min_amount` de `tax_parameters` y la del flag (cascadea los overrides).

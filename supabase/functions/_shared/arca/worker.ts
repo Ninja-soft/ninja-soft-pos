@@ -23,6 +23,10 @@ import {
   conceptoFor,
   arDate,
   debitBreakdown,
+  fceOpcionales,
+  fceVtoPago,
+  isFceFactura,
+  isFceTipo,
   isoToYmd,
   letterOfTipo,
   pickCbteDate,
@@ -68,6 +72,13 @@ export interface SnapshotDoc {
   approved_at?: string | null;
   /** FIS-012: alta del comprobante (fecha de la nota de débito). */
   created_at?: string | null;
+  /** FIS-015: FCE MiPyME (201 a 213), decidida al alta (trigger fiscal_documents_fce). */
+  fce?: boolean | null;
+  fce_cbu?: string | null;
+  fce_alias?: string | null;
+  fce_transfer?: string | null;
+  fce_payment_days?: number | null;
+  fce_anulacion?: boolean | null;
 }
 
 export interface Receptor {
@@ -167,6 +178,13 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
   const docTipo = Number(r.arca_doc_type ?? 99) || 99;
   const docNro = docTipo === 99 ? "0" : String(r.doc_number ?? "0").replace(/\D/g, "") || "0";
   if ((letter === "A" || letter === "M") && docTipo !== 80) return { ok: false, code: "receptor_sin_cuit" };
+  // FIS-015: la FCE va siempre a una CUIT; la factura lleva el CBU del emisor
+  // y la NC/ND, su FCE asociada.
+  if (isFce(doc)) {
+    if (docTipo !== 80) return { ok: false, code: "fce_receptor_sin_cuit" };
+    if (isFceFactura(doc.cbte_tipo) && !/^\d{22}$/.test(doc.fce_cbu ?? "")) return { ok: false, code: "fce_sin_cbu" };
+    if (!isFceFactura(doc.cbte_tipo) && !s.assoc) return { ok: false, code: "fce_sin_factura_asociada" };
+  }
   return {
     ok: true,
     plan: {
@@ -190,6 +208,11 @@ export function planDocument(s: Snapshot): { ok: true; plan: Plan } | { ok: fals
       ),
     },
   };
+}
+
+/** FIS-015: el comprobante es FCE MiPyME (marca y tipo 201 a 213). */
+export function isFce(doc: Pick<SnapshotDoc, "fce" | "cbte_tipo">): boolean {
+  return Boolean(doc.fce) && isFceTipo(doc.cbte_tipo);
 }
 
 /**
@@ -226,6 +249,18 @@ export function detalleFor(s: Snapshot, p: Plan, nro: number, fch: string, cuitE
   // FIS-001: si la fecha del comprobante no es la de la venta (acotada a la
   // ventana de ARCA o al último autorizado), el período no empieza después.
   const sd = serv ? serviceDates(s.sale, fch, fch !== p.saleYmd) : null;
+  // FIS-015: la factura FCE informa siempre el vencimiento del pago; la NC/ND
+  // FCE, nunca (lo resuelve detalleXml con Fce).
+  const fce = isFce(s.document) ? (isFceFactura(s.document.cbte_tipo) ? "factura" : "nota") : undefined;
+  const vto =
+    fce === "factura"
+      ? fceVtoPago(s.sale.payment_due, fch, s.document.fce_payment_days)
+      : fce === "nota"
+        ? null
+        : sd
+          ? sd.vto
+          : null;
+  const opcionales = fce ? fceOpcionales(s.document) : [];
   return {
     ...p.breakdown,
     Concepto: p.concepto,
@@ -236,7 +271,7 @@ export function detalleFor(s: Snapshot, p: Plan, nro: number, fch: string, cuitE
     CbteFch: fch,
     FchServDesde: sd ? sd.desde : null,
     FchServHasta: sd ? sd.hasta : null,
-    FchVtoPago: sd ? sd.vto : null,
+    FchVtoPago: vto,
     MonId: "PES",
     MonCotiz: 1,
     CondicionIVAReceptorId: p.condIva,
@@ -253,6 +288,7 @@ export function detalleFor(s: Snapshot, p: Plan, nro: number, fch: string, cuitE
     // primer día del mes del comprobante a su fecha). A validar en
     // homologación (PLT-54).
     PeriodoAsoc: !s.assoc && s.document.origin === "financial_credit" ? periodoAsocFor(fch) : undefined,
+    ...(fce ? { Fce: fce, Opcionales: opcionales } : {}),
   };
 }
 
@@ -388,7 +424,8 @@ export async function processDocument(deps: WorkerDeps, id: string, recovering =
 
   // Contingencia: sólo si el CAE seguro no salió.
   const tryCaea = async (code: string, msg: string, cuit: string | null): Promise<boolean> => {
-    if (uncertain || !set.caea_enabled) return false;
+    // FIS-015: la FCE no sale por CAEA (sin validar en homologación): reintenta por CAE.
+    if (uncertain || !set.caea_enabled || isFce(doc)) return false;
     const issued = await deps.db.caeaIssue(id, {
       concepto: plan.concepto,
       doc_tipo: plan.docTipo,

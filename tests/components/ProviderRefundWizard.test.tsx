@@ -61,6 +61,14 @@ describe("paso Reintegro del wizard", () => {
     expect(screen.getByText(/Ualá Bis sólo devuelve el cobro completo/)).toBeTruthy();
   });
 
+  it("PAY-22: venta con Nave y Mobbex: explica que se devuelve desde el panel", () => {
+    const o = buildRefundChoices(null, null, 400, ["nave", "mobbex", "gocuotas", "getnet"]);
+    render(<ProviderRefundChoice mp={{ ...step([], 400), reasons: o.reasons, available: false, choice: null }} />);
+    expect(screen.queryByRole("button", { name: /Reintegrar por/ })).toBeNull();
+    for (const l of ["Nave", "Mobbex", "GO Cuotas", "Getnet"])
+      expect(screen.getByText(`Se devuelve desde el panel de ${l}.`)).toBeTruthy();
+  });
+
   it("devolución total de una venta Ualá: ofrece el cobro completo sin monto editable", () => {
     const props = step([pay({ provider_key: "ualabis" })], 1000, { on: true });
     render(<ProviderRefundChoice mp={props} />);

@@ -74,6 +74,12 @@ export interface OrderConfig {
    * reserva y se cobra (null = la principal) y si se ofrece pagar con link.
    */
   catalog: { enabled: boolean; store_id: string | null; pay_link: boolean };
+  /**
+   * Seña de venta (PRD-14 · ADR-304): % mínimo sugerido sobre el total y días
+   * de vencimiento por defecto de la reserva señada. Sólo lo usa la UI (el
+   * servidor no exige un mínimo: la seña va de $1 al valor de la reserva).
+   */
+  sena: { min_pct: number; days: number };
 }
 
 export const ORDER_MINUTES_MIN = 5;
@@ -89,7 +95,16 @@ export const DEFAULT_ORDER_CONFIG: OrderConfig = {
     envio: { enabled: true, cross_branch: false },
   },
   catalog: { enabled: false, store_id: null, pay_link: false },
+  sena: { min_pct: 10, days: 7 },
 };
+
+export const SENA_MIN_PCT_MAX = 100;
+export const SENA_DAYS_MAX = 30;
+
+function intIn(x: unknown, min: number, max: number, d: number): number {
+  const n = typeof x === "number" ? x : typeof x === "string" && /^[0-9]{1,3}$/.test(x) ? Number(x) : NaN;
+  return Number.isInteger(n) ? Math.min(Math.max(n, min), max) : d;
+}
 
 const UUID_LOWER_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -115,6 +130,7 @@ export function orderConfig(raw: unknown): OrderConfig {
   const ret = obj(dt.retiro);
   const env = obj(dt.envio);
   const cat = obj(r.catalog);
+  const sena = obj(r.sena);
   return {
     reservation_minutes: Math.min(Math.max(n, ORDER_MINUTES_MIN), ORDER_MINUTES_MAX),
     expiry_action: r.expiry_action === "cancel" ? "cancel" : "release",
@@ -132,6 +148,10 @@ export function orderConfig(raw: unknown): OrderConfig {
       enabled: bool(cat, "enabled", false),
       store_id: typeof cat.store_id === "string" && UUID_LOWER_RE.test(cat.store_id) ? cat.store_id : null,
       pay_link: bool(cat, "pay_link", false),
+    },
+    sena: {
+      min_pct: intIn(sena.min_pct, 0, SENA_MIN_PCT_MAX, DEFAULT_ORDER_CONFIG.sena.min_pct),
+      days: intIn(sena.days, 1, SENA_DAYS_MAX, DEFAULT_ORDER_CONFIG.sena.days),
     },
   };
 }

@@ -180,7 +180,14 @@ export function ReturnModal({
 
   // H21h · PAY-20: parte por el medio original (hasta lo devuelto y lo
   // disponible del cobro; Ualá Bis y dLocal Go, sólo el cobro completo).
-  const refundOpts = buildRefundChoices(mpOpts, provOpts, total);
+  // PAY-22: Mobbex, Getnet, Nave y GO Cuotas avisan que se devuelve desde
+  // su panel.
+  const refundOpts = buildRefundChoices(
+    mpOpts,
+    provOpts,
+    total,
+    (data?.payments ?? []).map((p) => p.method),
+  );
   const mpChoice: RefundChoice | null =
     refundOpts.choices.find((c) => c.payment.payment_id === mpPaymentId) ?? refundOpts.choices[0] ?? null;
   const mpProvider = mpChoice?.provider ?? REFUND_PROVIDERS.mercadopago;

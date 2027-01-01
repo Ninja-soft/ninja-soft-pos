@@ -13,6 +13,7 @@ import { formatCurrency } from "@/lib/utils/format";
 import { cardVoucherErrorTitle } from "@/lib/payments/voucherRules";
 import { toSalePayments, type CreateSaleResult, type SaleServiceInput } from "@/modules/pos/api";
 import { fulfillmentErrorMessage, type PlanPayload } from "@/lib/stock/fulfillment";
+import { reservationDepositMismatchMessage } from "@/lib/stock/reservationDeposits";
 import type { OfflineQueueEntry } from "@/lib/pos/offline/queue";
 import { isNetworkError, type OfflinePos } from "@/modules/pos/offline/useOfflinePos";
 import {
@@ -69,6 +70,8 @@ export function saleErrorTitle(msg: string): string {
   // ADR-088: depósitos (el salón manda) y seña del turno.
   if (msg.includes("insufficient_stock_salon"))
     return "No hay suficiente en el salón: reponé desde el depósito (Depósitos) y volvé a cobrar";
+  if (msg.includes("deposit_appointment_and_reservation"))
+    return "Un turno con seña y una reserva con seña no se cobran en la misma venta";
   if (msg.includes("deposit_mismatch")) return "La seña del turno cambió: cerrá el cobro y volvé a abrirlo";
   if (msg.includes("appointment_already_charged")) return "Este turno ya se cobró";
   if (msg.includes("appointment_not_active")) return "El turno está cancelado: no se puede cobrar";
@@ -280,6 +283,18 @@ export function usePosSale(ctx: {
     const deviceOffline = typeof navigator !== "undefined" && !navigator.onLine;
     const plan = ctx.fulfillmentRef?.current ?? null;
     if (ctx.offline && (ctx.offline.isOffline || deviceOffline)) {
+      // ADR-302/304: la seña (de turno o de reserva) se aplica en NinjaSoft.
+      // Sin conexión no se guarda: quedaría needs_review y cobraría dos veces.
+      if (ctx.reservationId || payments.some((p) => p.method === "sena")) {
+        toast({
+          title: "Sin conexión no se cobra una seña",
+          description: ctx.reservationId
+            ? "El saldo de una reserva se cobra con conexión: la seña se descuenta en NinjaSoft. Esperá a que vuelva."
+            : "La seña se descuenta en NinjaSoft. Esperá a que vuelva la conexión para cobrar.",
+          variant: "error",
+        });
+        return;
+      }
       if (plan) {
         toast({
           title: "Sin conexión no se reparten entregas",
@@ -407,6 +422,14 @@ export function usePosSale(ctx: {
         return;
       }
       if (ctx.onError?.(msg)) return;
+      // PRD-14 (ADR-302/304): la seña de la reserva cambió (otra caja la
+      // devolvió o se sumó otra). Se vuelven a leer las señas y se avisa con
+      // los montos; al reabrir el cobro el pago 'sena' sale actualizado.
+      if (ctx.reservationId && msg.includes("deposit_mismatch")) {
+        void qc.invalidateQueries({ queryKey: ["reservation-deposits"] });
+        toast({ title: reservationDepositMismatchMessage(msg) ?? "La seña de la reserva cambió", variant: "error" });
+        return;
+      }
       // ADR-136: errores del reparto de entregas.
       const planMsg = plan ? fulfillmentErrorMessage(msg) : null;
       if (planMsg) {

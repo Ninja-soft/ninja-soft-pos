@@ -1,3 +1,4 @@
+import type { FceState, FceTransfer } from "@/lib/arca/fce";
 import { createClient } from "@/lib/supabase/client";
 import type { ArcaEnv, AuthMode, ConnectionState, FiscalStatus } from "@/lib/arca/labels";
 import type { TicketMode } from "@/lib/billing/ticketMode";
@@ -361,6 +362,22 @@ export const arcaApi = {
       p_amount: v.amount,
       p_reason: v.reason,
       p_idempotency_key: v.idempotencyKey,
+    }),
+  /** FIS-015: FCE MiPyME (detrás del flag arca_fce). */
+  fceGet: () => rpc<FceState>("arca_fce_get"),
+  fceSave: (v: { enabled: boolean; cbu: string | null; alias: string | null; transfer: FceTransfer; paymentDays: number; minAmount: number | null }) =>
+    rpc<FceState & { ok: boolean }>("arca_fce_settings_save", {
+      p_enabled: v.enabled,
+      p_cbu: v.cbu,
+      p_alias: v.alias,
+      p_transfer: v.transfer,
+      p_payment_days: v.paymentDays,
+      p_min_amount: v.minAmount,
+    }),
+  customerSetFceObligado: (customerId: string, obligado: boolean) =>
+    rpc<{ ok: boolean; changed: boolean; fce_obligado: boolean }>("customer_set_fce_obligado", {
+      p_customer_id: customerId,
+      p_obligado: obligado,
     }),
   deleteCertificate: (id: string) => rpc<{ ok: boolean }>("arca_certificate_delete", { p_id: id }),
 

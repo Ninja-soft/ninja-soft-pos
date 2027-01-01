@@ -21,6 +21,7 @@ const REASON_LABELS: Record<string, string> = {
   transfer_out: "Traslado enviado",
   transfer_in: "Traslado recibido",
   transfer_return: "Traslado devuelto",
+  import_revert: "Importación deshecha",
 };
 
 interface Props {

@@ -69,6 +69,8 @@ describe("PointCheckoutModal · rechazo (PAY-13)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Probar otro medio" }));
 
     expect(h.onTryOther).toHaveBeenCalledTimes(1);
+    // PAY-18: un rechazo no sugiere el respaldo (sólo la caída del proveedor).
+    expect(h.onTryOther).toHaveBeenCalledWith("rejected");
     expect(h.onApproved).not.toHaveBeenCalled();
     expect(useCartStore.getState().lines).toEqual(before);
     expect(useCartStore.getState().lines).toHaveLength(1);
@@ -86,6 +88,8 @@ describe("PointCheckoutModal · rechazo (PAY-13)", () => {
     expect(alert.textContent).not.toContain("mp_error");
     fireEvent.click(screen.getByRole("button", { name: "Probar otro medio" }));
     expect(h.onTryOther).toHaveBeenCalledTimes(1);
+    // PAY-18: la hoja pone primero el respaldo configurado.
+    expect(h.onTryOther).toHaveBeenCalledWith("provider_down");
     expect(useCartStore.getState().lines).toHaveLength(1);
   });
 

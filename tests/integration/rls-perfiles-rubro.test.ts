@@ -25,7 +25,10 @@ type Ctx = {
   admin: SupabaseClient;
   tenantA: string;
   tenantB: string;
+  tenantC: string;
   owner: User;
+  cashier: User;
+  ownerC: User;
   manager: User;
   ownerB: User;
   userIds: string[];
@@ -75,16 +78,20 @@ describe.skipIf(!enabled)("perfiles por rubro · RLS y RPC", () => {
       .insert([
         { name: `Perf A ${STAMP}`, slug: `perfa-${STAMP}`, status: "active", industry: "otro" },
         { name: `Perf B ${STAMP}`, slug: `perfb-${STAMP}`, status: "active", industry: "otro" },
+        { name: `Perf C ${STAMP}`, slug: `perfc-${STAMP}`, status: "active", industry: "heladeria" },
       ])
       .select("id, slug");
     if (error || !tenants) throw error ?? new Error("tenants");
     ctx.tenantA = tenants.find((t) => t.slug === `perfa-${STAMP}`)!.id;
     ctx.tenantB = tenants.find((t) => t.slug === `perfb-${STAMP}`)!.id;
+    ctx.tenantC = tenants.find((t) => t.slug === `perfc-${STAMP}`)!.id;
 
     ctx.owner = await makeUser(admin, `owner-${STAMP}@test.local`, ctx.tenantA, "owner");
     ctx.manager = await makeUser(admin, `mgr-${STAMP}@test.local`, ctx.tenantA, "manager");
     ctx.ownerB = await makeUser(admin, `owner-b-${STAMP}@test.local`, ctx.tenantB, "owner");
-    ctx.userIds.push(ctx.owner.id, ctx.manager.id, ctx.ownerB.id);
+    ctx.cashier = await makeUser(admin, `cash-${STAMP}@test.local`, ctx.tenantA, "cashier");
+    ctx.ownerC = await makeUser(admin, `owner-c-${STAMP}@test.local`, ctx.tenantC, "owner");
+    ctx.userIds.push(ctx.owner.id, ctx.manager.id, ctx.ownerB.id, ctx.cashier.id, ctx.ownerC.id);
 
     // Una categoría previa con otra capitalización: no se duplica.
     const { error: cErr } = await admin.from("categories").insert({ tenant_id: ctx.tenantA, name: "FRUTAS" });
@@ -94,7 +101,7 @@ describe.skipIf(!enabled)("perfiles por rubro · RLS y RPC", () => {
   afterAll(async () => {
     const { admin } = ctx;
     if (!admin) return;
-    for (const t of [ctx.tenantA, ctx.tenantB].filter(Boolean)) {
+    for (const t of [ctx.tenantA, ctx.tenantB, ctx.tenantC].filter(Boolean)) {
       await admin.from("tenant_business_profiles" as never).delete().eq("tenant_id", t);
       await admin.from("categories").delete().eq("tenant_id", t);
       await admin.from("pos_settings").delete().eq("tenant_id", t);
@@ -111,7 +118,10 @@ describe.skipIf(!enabled)("perfiles por rubro · RLS y RPC", () => {
   it("el catálogo de perfiles se lee y no se escribe", async () => {
     const { data, error } = await ctx.owner.client.from("business_profiles" as never).select("key");
     expect(error).toBeNull();
-    expect((data as unknown as { key: string }[]).length).toBe(11);
+    const keys = (data as unknown as { key: string }[]).map((r) => r.key);
+    expect(keys.length).toBe(14);
+    // PLT-01 · ADR-309 (migración 20270214110000).
+    expect(keys).toEqual(expect.arrayContaining(["heladeria", "estetica", "mayorista"]));
     const ins = await ctx.owner.client.from("business_profiles" as never).insert([
       { key: "hackeo", version: 1, label: "X", definition: {}, is_active: true, sort: 99 },
       { key: "hackeo2", version: 1, label: "Y", definition: {}, is_active: true, sort: 100 },
@@ -122,6 +132,8 @@ describe.skipIf(!enabled)("perfiles por rubro · RLS y RPC", () => {
   it("sólo el dueño aplica un perfil", async () => {
     const r = await rpc(ctx.manager.client, "apply_business_profile", { p_key: "kiosco" });
     expect(r.error?.message).toMatch(/forbidden/);
+    const cash = await rpc(ctx.cashier.client, "apply_business_profile", { p_key: "heladeria" });
+    expect(cash.error?.message).toMatch(/forbidden/);
     const bad = await rpc(ctx.owner.client, "apply_business_profile", { p_key: "no_existe" });
     expect(bad.error?.message).toMatch(/invalid_profile/);
   });
@@ -232,5 +244,46 @@ describe.skipIf(!enabled)("perfiles por rubro · RLS y RPC", () => {
       .eq("tenant_id", ctx.tenantA)
       .single();
     expect(still).toEqual({ profile_key: "verduleria" });
+  });
+  it("PLT-01: aplica heladería, crea sus categorías y no otorga features de plan", async () => {
+    const FEATS = ["pos_quick_keys_pro", "balanza", "agenda", "cuenta_corriente", "listas_precios_pro"];
+    const has = async () => {
+      const out: Record<string, unknown> = {};
+      for (const k of FEATS) {
+        const r = await rpc(ctx.admin, "tenant_has_feature_for", { p_tenant: ctx.tenantC, p_key: k });
+        expect(r.error).toBeNull();
+        out[k] = r.data;
+      }
+      return out;
+    };
+    const flagsCount = async () => {
+      const { count } = await ctx.admin
+        .from("tenant_feature_flags" as never)
+        .select("*", { count: "exact", head: true })
+        .eq("tenant_id", ctx.tenantC);
+      return count ?? 0;
+    };
+    const before = await has();
+    const flagsBefore = await flagsCount();
+
+    const r = await rpc(ctx.ownerC.client, "apply_business_profile", { p_key: "heladeria", p_create_categories: true });
+    expect(r.error).toBeNull();
+    const res = r.data as Applied;
+    expect(res.profile).toBe("heladeria");
+    expect(res.categories_created).toEqual(["Helados", "Postres", "Bebidas", "Envases"]);
+    expect(res.industry).toBe("heladeria");
+    // Balanza: activada sólo si el plan la incluye; si no, informada como bloqueada.
+    expect([...res.activated, ...res.locked]).toContain("scale_enabled");
+    expect(res.locked.includes("scale_enabled")).toBe(before.balanza !== true);
+
+    const { data: cats } = await ctx.admin
+      .from("categories")
+      .select("name")
+      .eq("tenant_id", ctx.tenantC)
+      .is("deleted_at", null);
+    expect((cats ?? []).map((c) => c.name).sort()).toEqual(["Bebidas", "Envases", "Helados", "Postres"]);
+
+    expect(await has()).toEqual(before);
+    expect(await flagsCount()).toBe(flagsBefore);
   });
 });

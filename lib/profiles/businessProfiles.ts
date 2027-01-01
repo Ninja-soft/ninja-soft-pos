@@ -31,6 +31,9 @@ export const PROFILE_KEYS = [
   "verduleria",
   "libreria",
   "servicios",
+  "heladeria",
+  "estetica",
+  "mayorista",
   "otro",
 ] as const;
 export type ProfileKey = (typeof PROFILE_KEYS)[number];
@@ -120,11 +123,15 @@ export function profileForVertical(industry: string | null | undefined): Profile
     case "restaurante":
       return "gastronomia";
     case "cafeteria":
-    case "heladeria":
     case "panaderia":
       return "cafeteria";
+    case "heladeria":
+      return "heladeria";
     case "peluqueria":
     case "estetica":
+      return "estetica";
+    case "mayorista":
+      return "mayorista";
     case "servicios":
       return "servicios";
     case "retail":

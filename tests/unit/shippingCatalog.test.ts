@@ -21,6 +21,8 @@ import { enqueueZplLabel, zplBytes } from "@/lib/shipping/print";
 const MIG = path.join(process.cwd(), "supabase", "migrations");
 const nucleo = fs.readFileSync(path.join(MIG, "20261110300100_envios_nucleo.sql"), "utf8");
 const features = fs.readFileSync(path.join(MIG, "20261110300000_features_envios.sql"), "utf8");
+// LOG-01 (ADR-310): capacidades de Correo Argentino corregidas por el manual MiCorreo.
+const log01 = fs.readFileSync(path.join(MIG, "20270214120000_log01_correo_argentino.sql"), "utf8");
 
 type Seed = { key: string; status: string; caps: Record<string, boolean>; formats: string[] };
 function seed(): Seed[] {
@@ -33,6 +35,12 @@ function seed(): Seed[] {
       caps: JSON.parse(m[4]!),
       formats: m[5]!.startsWith("array") ? Array.from(m[5]!.matchAll(/'([a-z]+)'/g)).map((x) => x[1]!) : [],
     });
+  }
+  // Updates posteriores de capacidades (LOG-01).
+  const up = /update shipping_providers\s+set capabilities = '(\{[^']*\})'::jsonb,\s*label_formats = '\{\}'\s+where key = '([a-z_]+)';/g;
+  for (const m of log01.matchAll(up)) {
+    const row = out.find((r) => r.key === m[2]);
+    if (row) Object.assign(row, { caps: JSON.parse(m[1]!), formats: [] });
   }
   return out;
 }
@@ -64,7 +72,7 @@ describe("catálogo vs. adaptadores", () => {
   it("los esqueletos fallan con not_implemented en todo", async () => {
     const ctx = { sandbox: true, config: {}, secrets: {}, fetch: async () => new Response(""), now: () => new Date() };
     const ref = { reference: "r", external_id: "e", tracking_number: "t", service_type: "door" as const, created_at: "" };
-    for (const key of ["correo_argentino", "oca", "enviopack"]) {
+    for (const key of ["oca", "enviopack"]) {
       const a = ADAPTERS[key]!;
       await expect(a.testConnection(ctx)).rejects.toMatchObject({ code: "not_implemented" });
       await expect(a.quote(ctx, { origin: { postal_code: "1" }, destination: { postal_code: "1" }, packages: [], declared_value: 0 })).rejects.toMatchObject({
@@ -74,6 +82,13 @@ describe("catálogo vs. adaptadores", () => {
       expect(a.mapStatus("Entregado")).toBe("delivered");
     }
     expect(GENERIC_STATUS_MAP.length).toBeGreaterThan(5);
+  });
+
+  it("Correo Argentino (LOG-01) ya no es esqueleto en código pero sigue 'skeleton' en la base", async () => {
+    const ctx = { sandbox: true, config: {}, secrets: {}, fetch: async () => new Response(""), now: () => new Date() };
+    await expect(ADAPTERS.correo_argentino!.testConnection(ctx)).rejects.toMatchObject({ code: "missing_config" });
+    expect(rows.find((r) => r.key === "correo_argentino")?.status).toBe("skeleton");
+    expect(rows.find((r) => r.key === "correo_argentino")?.caps.track).toBe(false);
   });
 });
 

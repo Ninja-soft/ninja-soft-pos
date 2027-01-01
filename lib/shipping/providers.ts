@@ -121,26 +121,30 @@ export const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
   },
   correo_argentino: {
     steps: [
-      "MiCorreo (pymes): creá tu cuenta en MiCorreo con tu CUIT y pedí las credenciales de API por el formulario de contacto.",
-      "PAQ.AR (empresas): pedile a tu ejecutivo de cuentas el Agreement y la API key.",
-      "Importante: con MiCorreo el envío se importa a tu cuenta y la etiqueta se paga e imprime en la web de MiCorreo.",
+      "Creá tu cuenta en MiCorreo (pymes) con tu CUIT en correoargentino.com.ar.",
+      "Pedile a Correo Argentino la credencial de la API MiCorreo (usuario y contraseña de API, una por ambiente: prueba y producción).",
+      "Cargá también el email y la contraseña de tu cuenta MiCorreo: con ellos obtenemos tu número de cliente.",
+      "Importante: el envío se importa a tu cuenta MiCorreo; la etiqueta se paga e imprime en la web de MiCorreo y el seguimiento también se ve ahí.",
+      "PAQ.AR (empresas con acuerdo comercial) todavía no está integrado.",
     ],
     fields: [
+      { key: "api_user", label: "Usuario de la API MiCorreo", secret: true, required: true },
+      { key: "api_password", label: "Contraseña de la API MiCorreo", secret: true, required: true },
+      { key: "username", label: "Email de tu cuenta MiCorreo", secret: true, required: true },
+      { key: "password", label: "Contraseña de tu cuenta MiCorreo", secret: true, required: true },
       {
-        key: "api",
-        label: "Tipo de cuenta",
-        type: "select",
-        options: [
-          { value: "micorreo", label: "MiCorreo (pymes)" },
-          { value: "paqar", label: "PAQ.AR (empresas)" },
-        ],
+        key: "customer_id",
+        label: "Número de cliente MiCorreo (opcional)",
+        hint: "Si lo dejás vacío lo obtenemos con tu email y contraseña.",
+        placeholder: "0090000025",
       },
-      { key: "username", label: "Usuario MiCorreo", secret: true },
-      { key: "password", label: "Contraseña MiCorreo", secret: true },
-      { key: "agreement", label: "Agreement (PAQ.AR)", secret: true },
-      { key: "api_key", label: "API key (PAQ.AR)", secret: true },
+      ...SENDER_FIELDS,
+      ...ORIGIN_FIELDS,
     ],
-    warning: "Próximamente: podés dejar cargadas las credenciales; todavía no se crean envíos con Correo Argentino.",
+    // LOG-01: se mantiene hasta validar con una cuenta real (LOG-H01).
+    warning:
+      "Próximamente: podés dejar cargadas las credenciales; todavía no se crean envíos con Correo Argentino. Con MiCorreo la etiqueta se paga e imprime en su web.",
+    sandboxLabel: "Prueba (QA de MiCorreo)",
   },
   oca: {
     steps: [

@@ -11210,3 +11210,152 @@ H107 pedía la Factura de Crédito Electrónica MiPyMEs (Ley 27.440, RG 4367 y m
 ### Rollback
 
 Apagar `arca_fce` en los negocios (o dejarlo apagado) alcanza para volver a la factura común. Rollback completo: redeploy de `arca_wsfe`, `platform_invoicing`, `platform_billing` y `arca_padron` sin el cambio; migración nueva que borre los triggers `fiscal_documents_fce` y `customers_fce_guard`, las funciones `arca_fce_settings_save`, `arca_fce_get`, `customer_set_fce_obligado`, `arca_fce_flag_on`, `arca_fce_cbte_tipo`, `_arca_fce_applies`, `_cbu_valid`, `trg_fiscal_documents_fce`, `trg_customers_fce_guard` (y sus entradas de `grants.expected.json` y del manifiesto), los checks y columnas `fce*` (sólo si no hay comprobantes FCE emitidos), la fila `fce_min_amount` de `tax_parameters` y la del flag (cascadea los overrides).
+
+---
+
+## ADR-308: Reversión de importaciones de stock, depósitos, listas, sucursales, garantías y motivos, y UI "Historial de importaciones" (PRD-18 · H34 / TX-4)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270214100000_prd18_reversion_importaciones` · **Edge:** no · **Base:** ADR-306 (PRD-17: lotes e `import_revert`), ADR-078 (motor de importación), ADR-085 (depósitos), ADR-052 (`internal_scope()`)
+
+### Contexto
+
+PRD-17 dejó lotes reversibles sólo para productos y clientes. Las demás `import_*` (`import_stock`, `import_warehouse_stock`, `import_price_lists`, `import_stores`, `import_warranty_plans`, `import_return_reasons`) seguían sin lote y no había pantalla para deshacer.
+
+### Decisión
+
+1. **Las 6 importaciones pasan por `_import_with_batch`** (recreada desde 20270213120000 con la lista de entidades ampliada). Sus `_import_*_run` son copias de la última definición (20261104100100; `_import_warehouse_stock_run` de 20261107200300) con bloques `-- PRD-18` que registran cada fila con `_import_track_row` (imagen previa + `meta` + hash de la imagen aplicada, releída después de los triggers + `label` legible). `_import_track` (PRD-17) ahora también guarda `label`.
+2. **Stock: movimiento compensatorio, nunca reescribir el saldo** (decisión por defecto de la tarjeta). La fila (`action = adjust`) guarda la cantidad anterior y la diferencia aplicada (`meta.delta`, medida contra `product_stock` después de escribir). Deshacer inserta un `stock_movements` por `-delta` con motivo nuevo **`import_revert`** (`reference_id` = lote, nota "Deshacer importación") por `_import_stock_compensate`, que sigue el mismo camino que `adjust_store_stock` (total del producto o variante + movimiento; `product_stock` se mueve por trigger y la conciliación al commit sigue valiendo). Lo vendido o ajustado después se respeta; si el saldo no es el que dejó el lote se avisa `later_movements`. Mínimo, máximo y ubicación vuelven con `set_store_stock_settings` sólo si nadie los cambió después (si no: `settings_kept`). Depósitos: `warehouse_apply` por `-delta`, validando el disponible del salón (`insufficient_warehouse_stock` → error de la fila) y auditado (`warehouse_import_reverted`). `stock_movements_reason_check` se recrea (copia de 20261022100000 + `import_revert`, `not valid` como antes).
+3. **Listas de precios, igual que `price_bulk_revert`:** el precio (base, de variante o de lista) vuelve al anterior si sigue siendo el que dejó el lote; el precio de lista que creó el lote se borra de `price_list_items` (único DELETE físico: es configuración sin `deleted_at`, como en `price_bulk_revert`); el precio programado (`action = schedule`) se cancela si todavía no se aplicó y se omite (`schedule_applied`) si ya se aplicó.
+4. **Sucursales, garantías y motivos:** lo creado pasa a baja lógica (`deleted_at`; la sucursal con `archived_reason = 'Deshacer importación'`) y lo actualizado vuelve campo por campo. Una sucursal creada que ya tiene ventas, turnos o stock distinto de cero **no se archiva**: estado nuevo `skipped_in_use` (queda pendiente, como las omitidas). Plan de garantía creado que ya se vendió: se da de baja igual con aviso `had_sales`. `_import_warranty_plans_run` ahora busca sólo planes vivos (`deleted_at is null`) para que reimportar después de deshacer cree uno nuevo en vez de editar el borrado.
+5. **"Cambiado después" = hash distinto** (misma regla que ADR-306), con la imagen de `_import_row_image(entidad, negocio, id, meta)`.
+6. **`import_revert` recreado** (desde 20270213120000): feature por entidad con `_import_entity_feature` (stock → `stock`, depósitos → `depositos`, garantías → `garantias`, motivos → `devoluciones`; listas y sucursales sin feature propia, igual que al importar), conteo `skipped_in_use`, aviso = fila revertida con mensaje, y cada fila devuelve `row_id` y `label`. Resto igual: guardas antes de leer, dry-run NJDRY por defecto, 30 días, idempotente, `FOR UPDATE`, auditoría `import_reverted`.
+7. **UI `/importaciones` → "Historial de importaciones"** (`components/import/ImportHistory.tsx`, `modules/imports/history.ts`): los últimos 50 lotes del negocio (lectura por RLS, filtrada por `getCurrentTenantId()`), "Ver detalle" (filas con acción y estado), "Simular deshacer" (abre y corre el dry-run: qué vuelve, qué se omite y por qué) y recién ahí "Deshacer N filas". Sólo dueño o encargado (la página ya lo exige; la RLS restrictiva y `_import_guard` lo hacen cumplir). El asistente de importación avisa que el lote se puede deshacer desde el historial.
+8. **Sin feature nueva** (como ADR-306): deshacer es parte de importar.
+
+### Consecuencias
+
+- `import_warehouses`, `import_stock_adjustments` e `import_suppliers` siguen sin lote (la tarjeta no los pide; los ajustes ya tienen su propio circuito de aprobación).
+- El kardex, el reporte de gestión y el historial de stock muestran el motivo `import_revert` como "Importación deshecha".
+- **Antes de aplicar en prod:** verificar que el md5 de las funciones recreadas en prod coincide con su migración de origen (`_import_track`, `_import_with_batch`, `_import_revert_run`, `import_revert` de 20270213120000; `_import_stock_run`, `_import_price_lists_run`, `_import_stores_run`, `_import_warranty_plans_run`, `_import_return_reasons_run` y sus `import_*` de 20261104100100; `_import_warehouse_stock_run` e `import_warehouse_stock` de 20261107200300).
+- e2e `tests/e2e/importaciones.spec.ts` corre sólo con `E2E_IMPORTS=1` y stack local (escribe datos y necesita el addon `importacion_excel` en el tenant QA).
+
+### Rollback
+
+Migración nueva que vuelva las 6 `import_*` a llamar a `_import_exec` directo, restaure sus `_import_*_run` de 20261104100100 / 20261107200300 y `_import_track`, `_import_with_batch`, `_import_revert_run`, `import_revert` de 20270213120000, y borre las funciones nuevas (y sus entradas de `grants.expected.json`). Columnas `meta` / `label`, los checks ampliados y el motivo `import_revert` pueden quedar (sólo agregan valores).
+
+---
+
+## ADR-309: Perfiles propios de heladería, estética y mayorista (PLT-01 · F5)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270214110000_plt01_perfiles_rubro.sql` · **Edge:** no · **Base:** ADR-075 (perfiles por rubro), ADR-089 (recorridos por rubro)
+
+### Contexto
+
+El catálogo de perfiles de ADR-075 tenía 11 perfiles. `profileForVertical` mandaba heladería y panadería a `cafeteria`, y peluquería y estética a `servicios`; no había un perfil para mayoristas. El roadmap F5 marcaba heladería, peluquería / estética y pyme como `[~]`.
+
+### Decisión
+
+1. **Tres perfiles nuevos** en `lib/profiles/business-profiles.json` (fuente de verdad), antes de `otro`, y la misma semilla en la migración nueva (upsert `on conflict (key) do update`, `version = 1`, `otro` pasa a `sort = 14`). Sólo datos: no cambia `apply_business_profile`, ningún grant ni el manifiesto de RPC.
+   - `heladeria` (rubro `heladeria`): mostrador, venta libre y **balanza opcional** (`scale_enabled`), categorías Helados, Postres, Bebidas y Envases, unidades `un` y `kg`; sugiere `pos_quick_keys_pro`.
+   - `estetica` (rubro `estetica`): servicios sin stock, packs y productos de reventa; sugiere `agenda`, `agenda_senas` y `packs`.
+   - `mayorista` (rubro `pyme`): sugiere `cuenta_corriente`, `listas_precios_pro`, `presupuestos` y `medidas_bultos`.
+2. **`profileForVertical`:** heladería → `heladeria`, peluquería y estética → `estetica`, `mayorista` → `mayorista` (panadería sigue en `cafeteria`, servicios en `servicios`, pyme en `otro`).
+3. **Los perfiles sólo sugieren** (ADR-075, CLAUDE.md §6): los flags son FLAG-OPERATIVO de `pos_settings`; las features de plan y los medios se muestran como "disponible en plan X" y nunca se activan. Si el plan no tiene `balanza`, `scale_enabled` queda informado como bloqueado (lo chequea la RPC con `tenant_has_feature_for`).
+4. **Modificadores y comisiones** no son features de plan: no existen keys `modificadores` ni `comisiones`. Los modificadores (modelo Sabores) se explican en los atajos de heladería y la comisión por profesional (`commission_pct` de la agenda) en la ayuda de estética. No se inventan keys de plan.
+5. **Recorrido "Heladería: favoritos y sabores"** (ADR-089): su audiencia es `industries: ["heladeria"]`, y aplicar el perfil `heladeria` deja `tenants.industry = heladeria`, así que queda asociado sin tocar el recorrido.
+6. **Checklist de activación:** el paso "Primer turno en la agenda" sale para todo perfil que sugiere `agenda` (servicios y estética), no sólo para el rubro `servicios`.
+7. "Cambiar rubro" y el paso de onboarding listan los perfiles desde el JSON: no hubo copy a mano que actualizar.
+
+### Alternativas descartadas
+
+- **Rubro nuevo `mayorista` en `VERTICALS`:** obliga a recrear `_assert_valid_industry`, el check de `tenants.industry` y los presets de rubro. `pyme` describe lo mismo.
+- **Sin balanza en heladería:** el helado suelto por kilo es común; queda prendido si el plan la tiene y bloqueado e informado si no.
+
+### Deuda y riesgos
+
+- `pyme` sigue sugiriendo `otro` en el registro: el dueño elige `mayorista` a mano en "Cambiar rubro".
+- Los negocios que ya aplicaron `cafeteria` o `servicios` siendo heladería o estética no se migran solos: pueden cambiar de perfil (nunca borra ni apaga nada).
+
+### Verificación
+
+`tests/unit/businessProfiles.test.ts` (14 perfiles, semilla de las dos migraciones = JSON, forma de los perfiles nuevos, balanza bloqueada sin plan, migración sólo de datos), `tests/unit/registroOnboarding.test.ts` (agenda en estética), `tests/components/ProfileOnboardingPicker.test.tsx` (sugerencia por rubro, 14 opciones, aplicar sólo manda la key), `tests/integration/rls-perfiles-rubro.test.ts` (14 en el catálogo, cajero `forbidden`, `apply_business_profile('heladeria', true)` crea las categorías y no cambia ninguna feature).
+
+### Rollback
+
+Migración nueva que ponga `is_active = false` en `heladeria`, `estetica` y `mayorista` (no se borran: `tenant_business_profiles` las referencia) y revertir el JSON y `profileForVertical`.
+
+## ADR-310: Correo Argentino por la API MiCorreo: cotizar e importar el envío, detrás del flag de piloto `shipping_correo_argentino` (LOG-01 · H122 / F19)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270214120000_log01_correo_argentino.sql` · **Edge:** `shipping` · **Base:** ADR-103 (envíos y logística)
+
+### Contexto
+
+`_shared/shipping/correoArgentino.ts` era un `skeletonAdapter` (todo `not_implemented`) con endpoints "A CONFIRMAR". La única fuente pública y oficial es el manual **"Correo Argentino: API MiCorreo"** (8/8/2022): https://www.correoargentino.com.ar/MiCorreo/public/img/pag/apiMiCorreo.pdf. Documenta la base QA `https://apitest.correoargentino.com.ar/micorreo/v1`, la de producción `https://api.correoargentino.com.ar/micorreo/v1` y cinco recursos además del token: `/register`, `/users/validate`, `/agencies`, `/rates` y `/shipping/import`. No documenta seguimiento, etiqueta ni cancelación. No tenemos credenciales para probar contra la API real.
+
+### Decisión
+
+1. **Adaptador real según el manual, sin endpoints inventados:** `POST /token` (HTTP Basic con la credencial de API que da Correo por ambiente, JWT con caché en el isolate y renovación ante un 401), `POST /users/validate` (email y contraseña de la cuenta MiCorreo → `customerId`, o `customer_id` cargado en la config), `POST /rates` (CP de 4 dígitos, un bulto, gramos y cm enteros con los topes del manual de 25 kg y 150 cm; sin `deliveredType` trae domicilio y sucursal), `GET /agencies` (por provincia: código de una letra de la tabla del manual, desde la provincia del destino o el CPA; sólo activas con `pickupAvailability`, las más cercanas al CP primero) y `POST /shipping/import` (`extOrderId` = id del envío de NinjaSoft, email del destinatario obligatorio, `agency` a sucursal, `address` a domicilio). `/register` no se usa: el dueño crea su cuenta en la web.
+2. **Capacidades del manual:** `quote` y `points`; `label`, `track` y `cancel` en false. La migración corrige la fila de `shipping_providers` (`track` estaba en true) y deja `label_formats` vacío, así `shipping_track_schedule` no encola seguimientos. El aviso "la etiqueta se paga e imprime en la web de MiCorreo" queda en la guía de conexión.
+3. **Importación idempotente:** un 402 "La orden ya fue importada con anterioridad." se toma como alta hecha (el reintento manual de un alta en duda no duplica). 5xx, corte o un 2xx sin `createdAt` quedan **en duda** (`uncertain`), igual que Andreani. Los POST de lectura (`/users/validate`, `/rates`) con 5xx se pueden reintentar.
+4. **Sin número de seguimiento:** MiCorreo no lo devuelve al importar. El worker guarda `tracking_number = null` cuando el adaptador lo devuelve vacío, no agenda `next_track_at` si el carrier no tiene `track` y el evento de alta lo explica.
+5. **Rollout apagado:** nada se validó con una cuenta real, así que `correo_argentino` **sigue en `skeleton`**, la advertencia "Próximamente" se mantiene hasta LOG-H01 y el registro lo marca `ADAPTER_VERIFIED.correo_argentino = false`. Flag per_tenant **`shipping_correo_argentino`** (default false, FLAG de rollout, no feature de plan): `shipping_pilot_flag_on(tenant, provider)` (SECURITY DEFINER, sólo service_role) y `_shipping_feature_check` acepta un esqueleto si el negocio tiene el flag. La key de plan `correo_argentino` (OPTIONAL, ADR-103) se sigue exigiendo. La Edge `shipping` no llama al carrier en `test_connection` sin el flag (las credenciales igual se guardan). Así un negocio piloto puede validar en QA sin habilitarlo para todos.
+6. **Credenciales en `shipping_secrets`** (mecanismo existente, nunca en config ni en logs): `api_user` / `api_password` (credencial de API) y `username` / `password` (cuenta MiCorreo). Se quitan los campos de PAQ.AR del formulario; `config.api = 'paqar'` responde `not_supported`.
+7. **Puntos de retiro por provincia:** `PointsQuery.province` (opcional) y la Edge `points` la reenvía; el formulario de envío manda la provincia del destino.
+8. **Estados:** `mapCorreoArgentinoStatus` mapea los textos del seguimiento público de Correo Argentino a los estados de `status.ts` (A CONFIRMAR, no hay seguimiento por API).
+
+### Alternativas descartadas
+
+- **PAQ.AR:** requiere acuerdo corporativo y su documentación no es pública; queda fuera hasta que un negocio la consiga (decisión por defecto de la tarjeta).
+- **Rutas del wrapper comunitario (`YamilEzequiel/correo-argentino`) o de plugins de WooCommerce:** no son fuente oficial; se usó sólo el manual.
+- **Pasar `correo_argentino` a `active`:** habilitaría un adaptador no probado para todos los negocios con la key de plan.
+
+### Deuda y riesgos
+
+- **LOG-H01:** validar con una cuenta MiCorreo real (token, validate, rates, agencies, import) y recién ahí pasar a `active`, sacar "Próximamente" y marcar `verified: true`.
+- Los fixtures son los ejemplos textuales del manual, no respuestas capturadas.
+- La UI de Configuración > Envíos sigue tratando `skeleton` como "Próximamente" aun con el flag prendido: el piloto opera igual (cotizar, importar), pero la pantalla de conexión no exige los obligatorios.
+- MiCorreo acepta un bulto por envío: los envíos con varios bultos dan error de validación.
+
+### Verificación
+
+`tests/unit/shippingCorreo.test.ts` (43 casos: payloads del manual, CP inválido, topes, provincias, sucursales, estados, token y renovación ante 401, usuario inexistente, 402 de tarifa, importar OK, duplicado, sucursal inválida, en duda, sin etiqueta/seguimiento/cancelación, PAQ.AR, guía y migración), `tests/unit/shippingCatalog.test.ts` (capacidades de la semilla con el update de LOG-01), `tests/unit/shippingWorker.test.ts` (alta sin número ni seguimiento). Todo con fetch falso: nunca se llama a Correo Argentino.
+
+### Rollback
+
+Migración nueva que recree `_shipping_feature_check` desde `20261110300200`, borre `shipping_pilot_flag_on` y la fila `shipping_correo_argentino` de `feature_flags` (cascadea los overrides) y vuelva las capacidades a las de `20261110300100`; revertir el adaptador al esqueleto y redeployar `shipping`.
+
+## ADR-311: Medio de respaldo sugerido cuando el proveedor de cobro no responde (PAY-18 · H21b / F8)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-293 (PAY-17, alarma de proveedor caído), PAY-13 (`toChargeOutcome` y "Probar otro medio")
+
+### Contexto
+
+H21b pide un "router con fallback". Con PAY-13 la hoja de cobro ya distingue `provider_down` y ofrece "Probar otro medio", pero vuelve a la lista sin orden propio: el cajero busca a mano con qué cobrar mientras el cliente espera. No había preferencia de respaldo por medio.
+
+### Decisión
+
+1. **Dónde vive:** `tenant_payment_methods.config.fallback` de la fila de la **conexión** (`tender.connection ?? tender.provider`: `mercadopago` cubre QR, link, cupón y Point de Mercado Pago). Es jsonb: **sin migración**. El valor es el id estable del tender (`cash`, `transfer`, `modo:qr`…, el mismo de `pos_layout.payments`); también se acepta una `payment_providers.key` (primer tender usable de ese proveedor). Es del negocio: no se resuelve por sucursal (`config_overrides`).
+2. **Selector** en el modal de la conexión (`ConnectProviderModal`, vista "Administrar", slot `fallbackSlot`), sólo con la conexión del negocio conectada y sin sucursal elegida: `FallbackMethodPicker`. Las opciones salen de `fallbackOptions`: medios habilitados, conectados (`tenderReady`), de **otra** conexión (uno de la misma cae con el proveedor) y con el plan **confirmado** (`featureKey` y `providerFeature`, estricto: mientras el gating carga no se lista nada gateado). No entran vale ni cuenta corriente (dependen del cliente). Un respaldo guardado que dejó de valer se muestra como "Sin respaldo" con aviso. Guarda releyendo la config (no pisa lo que escriben las Edge de conexión), como `PaymentPlansGridModal`; RLS `tpm_update` corta a quien no es del negocio.
+3. **POS:** `paymentMethodsStatus` lee `fallback`; `resolveTenders` calcula `fallbackTenderId` para los tenders QR / Point con la misma validación (apagado, sin plan, plan cargando o de la misma conexión → `null`). `onTryOther` de `QrCheckoutModal` / `PointCheckoutModal` ahora informa el `kind` del resultado; con **`provider_down`** la hoja pone el respaldo primero en la sección **"Respaldo sugerido"** (`checkoutSections({ suggested })`, el resto pasa a "Otros medios"). Un rechazo del cliente no sugiere nada. La sugerencia se limpia al abrir la hoja o al iniciar otro cobro electrónico. Nunca habilita un tender oculto por el diseño.
+4. **Sólo sugerencia, nunca ruteo automático** (evita el doble cobro): el cajero toca el medio y cobra como siempre. El gating real no cambia: el trigger de `payments` (`payment_method_plan_key`) y cada Edge siguen cortando un medio sin plan.
+5. **Clasificación:** FLAG-OPERATIVO del dueño. No hay feature nueva, ni key en `features`, ni cambio en `plans.limits.modules`, `featureInfo.ts` o `planComparison.ts`.
+6. **Auditoría:** la tarjeta no la pide; es un ajuste operativo como el modo de planes o el recargo (que tampoco se auditan). Queda el `updated_at` de la fila.
+
+### Alternativas descartadas
+
+- **Ruteo automático al respaldo:** con un proveedor que tarda, el cobro original puede acreditarse después y el cliente paga dos veces.
+- **Columna nueva o tabla de preferencias:** innecesario para un valor por conexión; `config` jsonb ya guarda `plan_mode` y los números de comercio.
+- **Guardar sólo la `payment_providers.key`:** una key como `mercadopago` o `payway` abarca varios canales (QR, link, Point, posnet); el id del tender es exacto. Se acepta igual por compatibilidad.
+
+### Deuda y riesgos
+
+- El respaldo es uno por conexión (no por canal): QR y Point de Mercado Pago comparten respaldo.
+- El respaldo no se valida en el server al guardarlo (es sólo un string en `config`); la validación está al resolverlo en el cliente, y un respaldo inválido simplemente no se ofrece.
+
+### Verificación
+
+`tests/unit/pay18MedioRespaldo.test.ts` (lectura de config, herencia por conexión y Point, apagado / sin plan / plan cargando / misma conexión no se ofrecen, key de proveedor, opciones del selector, sección sugerida primero sin duplicar y sin habilitar ocultos), `tests/components/Pay18MedioRespaldo.test.tsx` (selector guarda, quita y avisa uno inválido; la hoja muestra "Respaldo sugerido" primero y sólo cobra al tocarlo), `tests/components/PointCheckoutRechazo.test.tsx` (`onTryOther` informa `rejected` / `provider_down`).
+
+### Rollback
+
+Revertir el PR. Los `config.fallback` guardados quedan inertes (nadie los lee).

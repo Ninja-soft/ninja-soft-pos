@@ -360,12 +360,24 @@ Deno.serve(withJobLog("shipping-worker", async (req: Request) => {
         if (action === "test_connection") {
           const ctx: CarrierContext = { sandbox, config, secrets, fetch: fetcher, now: () => new Date() };
           let result: { ok: boolean; detail?: string; error?: string };
-          try {
-            const r = await withTimeout(adapter.testConnection(ctx), CARRIER_TIMEOUT_MS, adapter.name);
-            result = { ok: true, detail: r.detail };
-          } catch (e) {
-            const ce = toCarrierError(e);
-            result = { ok: false, error: ce.message, detail: ce.code };
+          // LOG-01: una logística "skeleton" sólo habla con el carrier si el
+          // negocio tiene su flag de piloto (shipping_pilot_flag_on). Si no,
+          // la prueba no sale a la red (las credenciales igual se guardan).
+          const { data: avail } = await admin.rpc("_shipping_feature_check", {
+            p_tenant: tenantId,
+            p_provider: provider,
+            p_allow_skeleton: false,
+          });
+          if (avail === "provider_not_available") {
+            result = { ok: false, error: `${adapter.name} todavía no está habilitada para tu negocio.`, detail: "not_implemented" };
+          } else {
+            try {
+              const r = await withTimeout(adapter.testConnection(ctx), CARRIER_TIMEOUT_MS, adapter.name);
+              result = { ok: true, detail: r.detail };
+            } catch (e) {
+              const ce = toCarrierError(e);
+              result = { ok: false, error: ce.message, detail: ce.code };
+            }
           }
           if (existing) {
             await admin
@@ -543,6 +555,8 @@ Deno.serve(withJobLog("shipping-worker", async (req: Request) => {
         if (err) return json({ error: err }, errStatus(err));
         const cp = String(body.postal_code ?? "").replace(/\D/g, "").slice(0, 4);
         if (cp.length !== 4) return json({ error: "invalid_postal_code" }, 400);
+        // Correo Argentino busca sucursales por provincia (LOG-01).
+        const province = typeof body.province === "string" ? body.province.trim().slice(0, 60) : "";
         const connId = await connectionFor(admin, {
           tenant_id: tenantId,
           store_id: body.store_id,
@@ -553,7 +567,7 @@ Deno.serve(withJobLog("shipping-worker", async (req: Request) => {
         if (!cred) return json({ error: "carrier_not_connected" }, 400);
         try {
           const points = await withTimeout(
-            adapter.listPoints({ ...cred, fetch: fetcher, now: () => new Date() }, { postal_code: cp }),
+            adapter.listPoints({ ...cred, fetch: fetcher, now: () => new Date() }, { postal_code: cp, ...(province ? { province } : {}) }),
             CARRIER_TIMEOUT_MS,
             adapter.name,
           );

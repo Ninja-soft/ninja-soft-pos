@@ -561,6 +561,11 @@ export interface ProviderStatus {
   surcharge_pct?: number;
   /** config.plan_mode del medio: "global" = recargo único. */
   plan_mode?: string | null;
+  /**
+   * PAY-18: config.fallback del medio. Id del tender (o payment_providers.key)
+   * que la hoja sugiere primero cuando este proveedor no responde.
+   */
+  fallback?: string | null;
 }
 
 // Medios con checkout propio: medio y cuotas se resuelven en su pantalla, así
@@ -585,6 +590,12 @@ export interface ResolvedTender extends TenderDef {
    * único). Sólo para mostrarlo antes de generar: la hoja NO lo suma.
    */
   qrSurchargePct: number;
+  /**
+   * PAY-18: medio de respaldo sugerido si este cobro electrónico falla por el
+   * proveedor (`provider_down`). Sólo un tender usable de otra conexión y con
+   * su plan confirmado; null = sin respaldo.
+   */
+  fallbackTenderId?: string | null;
 }
 
 function featureAllowed(key: string | null, features: Record<string, boolean> | undefined) {
@@ -656,8 +667,10 @@ export function resolveTenders(ctx: TenderContext): ResolvedTender[] {
   const globalMode = new Set(
     (ctx.providers ?? []).filter((r) => r.plan_mode === "global").map((r) => r.provider_key),
   );
-  return TENDERS.filter((t) => tenderReady(t, ctx)).map((t) => ({
+  const ready = TENDERS.filter((t) => tenderReady(t, ctx));
+  return ready.map((t) => ({
     ...t,
+    fallbackTenderId: t.flow === "qr" || t.flow === "point" ? configuredFallback(t, ready, ctx) : null,
     // Recargo global del medio: sólo efectivo y transferencia (los QR lo
     // aplica su propio modal; las tarjetas usan planes de cuotas).
     surchargePct:
@@ -669,6 +682,94 @@ export function resolveTenders(ctx: TenderContext): ResolvedTender[] {
         ? (pct.get(t.qrProvider) ?? 0)
         : 0,
   }));
+}
+
+// ── Medio de respaldo (PAY-18) ───────────────────────────────────────────────
+//
+// El dueño elige, en la conexión de un proveedor, otro medio para cuando ese
+// proveedor no responde. Se guarda en tenant_payment_methods.config.fallback
+// de la fila de la conexión (FLAG-OPERATIVO, sin migración). Es sólo una
+// sugerencia en la hoja de cobro: nunca se cobra solo con el respaldo (evita
+// el doble cobro) y el trigger de `payments` sigue gateando el medio elegido.
+
+/** Fila de tenant_payment_methods donde vive el respaldo de un tender. */
+export function fallbackOwnerKey(t: Pick<TenderDef, "connection" | "provider">): string | null {
+  return t.connection ?? t.provider ?? null;
+}
+
+/** Lee config.fallback (string no vacío) de la config de un medio. */
+export function readFallbackConfig(config: unknown): string | null {
+  const v = (config as { fallback?: unknown } | null | undefined)?.fallback;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+// Plan confirmado (estricto): mientras el gating carga no se sugiere nada.
+function fallbackPlanOk(t: TenderDef, features: Record<string, boolean> | undefined): boolean {
+  const keys = [t.featureKey, t.provider ? providerFeature(t.provider) : null].filter(
+    (k): k is string => Boolean(k),
+  );
+  return keys.every((k) => features?.[k] === true);
+}
+
+// Un respaldo de la MISMA conexión caería con el proveedor: no sirve.
+function sameOwner(t: TenderDef, owner: string): boolean {
+  return fallbackOwnerKey(t) === owner || t.provider === owner;
+}
+
+/**
+ * Resuelve el respaldo guardado (`value`) contra los tenders usables. Acepta
+ * el id del tender ("cash", "mercadopago:qr") o una payment_providers.key
+ * (primer tender usable de ese proveedor). Apagado, sin plan o de la misma
+ * conexión → null.
+ */
+export function resolveFallbackTender<T extends TenderDef>(
+  value: string | null | undefined,
+  owner: string,
+  ready: T[],
+  features: Record<string, boolean> | undefined,
+): T | null {
+  if (!value) return null;
+  const pool = ready.filter((t) => !sameOwner(t, owner) && fallbackPlanOk(t, features));
+  const id = normalizeTenderId(value);
+  return pool.find((t) => t.id === id) ?? pool.find((t) => t.provider === value) ?? null;
+}
+
+function configuredFallback(t: TenderDef, ready: TenderDef[], ctx: TenderContext): string | null {
+  const owner = fallbackOwnerKey(t);
+  if (!owner) return null;
+  const rows = ctx.providers ?? [];
+  const value =
+    rows.find((r) => r.provider_key === owner)?.fallback ??
+    (t.provider ? rows.find((r) => r.provider_key === t.provider)?.fallback : null) ??
+    null;
+  return resolveFallbackTender(value, owner, ready, ctx.features)?.id ?? null;
+}
+
+/** Rótulo de un tender fuera de su grupo ("Efectivo", "Mercado Pago QR"). */
+export function tenderFullLabel(t: Pick<TenderDef, "group" | "label" | "brandLabel">): string {
+  return t.label === t.brandLabel ||
+    t.group === "cash" ||
+    t.group === "transfer" ||
+    t.group === "card" ||
+    t.group === "customer"
+    ? t.label
+    : `${t.brandLabel} ${t.label}`;
+}
+
+/**
+ * Medios que se pueden elegir como respaldo de la conexión `owner` en
+ * Configuración: habilitados, conectados, con el plan confirmado y de otra
+ * conexión. No entran los que dependen del cliente (vale, cuenta corriente).
+ */
+export function fallbackOptions(
+  owner: string,
+  providers: ProviderStatus[] | undefined,
+  features: Record<string, boolean> | undefined,
+): TenderDef[] {
+  const ctx: TenderContext = { providers, features, hasCustomer: false, storeCreditBalance: 0 };
+  return TENDERS.filter(
+    (t) => t.group !== "customer" && tenderReady(t, ctx) && !sameOwner(t, owner) && fallbackPlanOk(t, features),
+  );
 }
 
 // ── Preferencias del negocio (pos_layout.payments) ───────────────────────────
@@ -774,9 +875,14 @@ export interface CheckoutPickerPrefs {
   favorites?: string[];
   /** Grupos que no se muestran en el selector. */
   hiddenGroups?: string[];
+  /**
+   * PAY-18: respaldo sugerido tras la caída de un proveedor. Va primero, en su
+   * propia sección, si el tender está visible (nunca habilita uno oculto).
+   */
+  suggested?: string | null;
 }
 
-export type CheckoutSectionKey = TenderGroupKey | "favorites";
+export type CheckoutSectionKey = TenderGroupKey | "favorites" | "suggested";
 
 export interface CheckoutSection {
   key: CheckoutSectionKey;
@@ -796,18 +902,23 @@ export function checkoutSections(
 ): CheckoutSection[] {
   const base = groupTenders(tenders, prefs);
   const byId = new Map(base.flatMap((s) => s.tenders).map((t) => [t.id, t]));
+  const suggested = picker.suggested ? (byId.get(normalizeTenderId(picker.suggested)) ?? null) : null;
   const favs = normalizeIds(picker.favorites)
     .map((id) => byId.get(id))
-    .filter((t): t is ResolvedTender => Boolean(t));
-  const favIds = new Set(favs.map((t) => t.id));
+    .filter((t): t is ResolvedTender => Boolean(t) && t !== suggested);
+  const taken = new Set([...favs.map((t) => t.id), ...(suggested ? [suggested.id] : [])]);
   const hidden = new Set(picker.hiddenGroups ?? []);
   const build = (hide: boolean): CheckoutSection[] => {
     const rest = base
       .filter((s) => !hide || !hidden.has(s.key))
-      .map((s) => ({ ...s, tenders: s.tenders.filter((t) => !favIds.has(t.id)) }))
+      .map((s) => ({ ...s, tenders: s.tenders.filter((t) => !taken.has(t.id)) }))
       .filter((s) => s.tenders.length > 0);
-    return favs.length > 0 ? [{ key: "favorites", label: "Favoritos", tenders: favs }, ...rest] : rest;
+    const head: CheckoutSection[] = [
+      ...(suggested ? [{ key: "suggested" as const, label: "Respaldo sugerido", tenders: [suggested] }] : []),
+      ...(favs.length > 0 ? [{ key: "favorites" as const, label: "Favoritos", tenders: favs }] : []),
+    ];
+    return [...head, ...rest];
   };
   const out = build(true);
-  return out.length > 0 ? out : build(false);
+  return out.some((s) => s.key !== "suggested") ? out : build(false);
 }

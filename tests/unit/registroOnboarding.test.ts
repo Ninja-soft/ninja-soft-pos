@@ -242,6 +242,13 @@ describe("puesta en marcha (ADR-154)", () => {
     expect(svc.map((s) => s.key)).toContain("agenda");
   });
 
+  it("estética también suma la agenda; heladería no (PLT-01)", () => {
+    const est = buildActivationChecklist({ profile: getProfile("estetica"), features: { agenda: true } });
+    expect(est.map((s) => s.key)).toContain("agenda");
+    const hel = buildActivationChecklist({ profile: getProfile("heladeria"), features: { agenda: true } });
+    expect(hel.map((s) => s.key)).not.toContain("agenda");
+  });
+
   it("estado con datos reales y caída sin la migración", () => {
     expect(checklistStatusFromSignals({ mp: true })).toMatchObject({
       pagos: true,

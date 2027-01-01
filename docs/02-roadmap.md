@@ -231,9 +231,9 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
   - [x] **Retail:** promociones complejas (2x1, descuentos por volumen). *Hecho: NxM, segunda unidad y escalas por cantidad en el motor de promociones (ADR-074).*
   - [x] **Restaurante / resto-bar:** mesas, salones, comandas, cocina/KDS, cursos, división de cuenta y propina.
   - [x] **Cafetería / take away:** mostrador rápido, nombre del cliente, comandas de barra/cocina, combos y modificadores.
-  - [~] **Heladería:** productos por botón, tamaños, sabores/modificadores, balanza opcional y comanda de preparación. *Usa el perfil cafetería; perfil propio pendiente.*
-  - [~] **Peluquería / estética:** servicios, agenda, profesional, comisión y venta de productos complementarios. *Usa el perfil servicios (agenda y packs sugeridos); perfil propio pendiente.*
-  - [~] **Pyme genérica:** módulo de cuenta corriente de clientes. *Perfil otro; la cuenta corriente se sugiere en almacén y ferretería.*
+  - [x] **Heladería:** productos por botón, tamaños, sabores/modificadores, balanza opcional y comanda de preparación. *Perfil propio `heladeria` (PLT-01, ADR-309): mostrador, balanza opcional, categorías Helados, Postres, Bebidas y Envases, teclas rápidas Pro sugeridas y el recorrido "Heladería: favoritos y sabores" por rubro.*
+  - [x] **Peluquería / estética:** servicios, agenda, profesional, comisión y venta de productos complementarios. *Perfil propio `estetica` (PLT-01, ADR-309): agenda, señas de turnos y packs sugeridos, comisión por profesional en la agenda y productos de reventa.*
+  - [x] **Pyme genérica:** módulo de cuenta corriente de clientes. *Perfil `mayorista` (PLT-01, ADR-309) con cuenta corriente, listas de precios profesionales, presupuestos y medidas y bultos sugeridos; el perfil otro queda para el resto.*
 - [x] **Motor de promociones** configurable: *Hecho: ADR-074 (`lib/promotions/engine.ts` y `_promo_eval_core`).*
   - [x] Reglas declarativas (no código). *Hecho: tipos, alcance y condiciones como columnas validadas (ADR-074).*
   - [x] Vigencia por fecha/horario. *Hecho: vigencia, días y franja horaria (ADR-074).*
@@ -1906,7 +1906,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 24/29 | 4 | 1 | 83% | 90% |
 | **F4** | 14/29 | 13 | 2 | 48% | 71% |
-| **F5** | 38/70 | 12 | 20 | 54% | 63% |
+| **F5** | 41/70 | 9 | 20 | 59% | 65% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 755/1351 | 314 | 282 | 56% | 68% |
+| **Total** | 758/1351 | 311 | 282 | 56% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

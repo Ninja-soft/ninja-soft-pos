@@ -11210,3 +11210,44 @@ H107 pedía la Factura de Crédito Electrónica MiPyMEs (Ley 27.440, RG 4367 y m
 ### Rollback
 
 Apagar `arca_fce` en los negocios (o dejarlo apagado) alcanza para volver a la factura común. Rollback completo: redeploy de `arca_wsfe`, `platform_invoicing`, `platform_billing` y `arca_padron` sin el cambio; migración nueva que borre los triggers `fiscal_documents_fce` y `customers_fce_guard`, las funciones `arca_fce_settings_save`, `arca_fce_get`, `customer_set_fce_obligado`, `arca_fce_flag_on`, `arca_fce_cbte_tipo`, `_arca_fce_applies`, `_cbu_valid`, `trg_fiscal_documents_fce`, `trg_customers_fce_guard` (y sus entradas de `grants.expected.json` y del manifiesto), los checks y columnas `fce*` (sólo si no hay comprobantes FCE emitidos), la fila `fce_min_amount` de `tax_parameters` y la del flag (cascadea los overrides).
+
+---
+
+## ADR-309: Perfiles propios de heladería, estética y mayorista (PLT-01 · F5)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270214110000_plt01_perfiles_rubro.sql` · **Edge:** no · **Base:** ADR-075 (perfiles por rubro), ADR-089 (recorridos por rubro)
+
+### Contexto
+
+El catálogo de perfiles de ADR-075 tenía 11 perfiles. `profileForVertical` mandaba heladería y panadería a `cafeteria`, y peluquería y estética a `servicios`; no había un perfil para mayoristas. El roadmap F5 marcaba heladería, peluquería / estética y pyme como `[~]`.
+
+### Decisión
+
+1. **Tres perfiles nuevos** en `lib/profiles/business-profiles.json` (fuente de verdad), antes de `otro`, y la misma semilla en la migración nueva (upsert `on conflict (key) do update`, `version = 1`, `otro` pasa a `sort = 14`). Sólo datos: no cambia `apply_business_profile`, ningún grant ni el manifiesto de RPC.
+   - `heladeria` (rubro `heladeria`): mostrador, venta libre y **balanza opcional** (`scale_enabled`), categorías Helados, Postres, Bebidas y Envases, unidades `un` y `kg`; sugiere `pos_quick_keys_pro`.
+   - `estetica` (rubro `estetica`): servicios sin stock, packs y productos de reventa; sugiere `agenda`, `agenda_senas` y `packs`.
+   - `mayorista` (rubro `pyme`): sugiere `cuenta_corriente`, `listas_precios_pro`, `presupuestos` y `medidas_bultos`.
+2. **`profileForVertical`:** heladería → `heladeria`, peluquería y estética → `estetica`, `mayorista` → `mayorista` (panadería sigue en `cafeteria`, servicios en `servicios`, pyme en `otro`).
+3. **Los perfiles sólo sugieren** (ADR-075, CLAUDE.md §6): los flags son FLAG-OPERATIVO de `pos_settings`; las features de plan y los medios se muestran como "disponible en plan X" y nunca se activan. Si el plan no tiene `balanza`, `scale_enabled` queda informado como bloqueado (lo chequea la RPC con `tenant_has_feature_for`).
+4. **Modificadores y comisiones** no son features de plan: no existen keys `modificadores` ni `comisiones`. Los modificadores (modelo Sabores) se explican en los atajos de heladería y la comisión por profesional (`commission_pct` de la agenda) en la ayuda de estética. No se inventan keys de plan.
+5. **Recorrido "Heladería: favoritos y sabores"** (ADR-089): su audiencia es `industries: ["heladeria"]`, y aplicar el perfil `heladeria` deja `tenants.industry = heladeria`, así que queda asociado sin tocar el recorrido.
+6. **Checklist de activación:** el paso "Primer turno en la agenda" sale para todo perfil que sugiere `agenda` (servicios y estética), no sólo para el rubro `servicios`.
+7. "Cambiar rubro" y el paso de onboarding listan los perfiles desde el JSON: no hubo copy a mano que actualizar.
+
+### Alternativas descartadas
+
+- **Rubro nuevo `mayorista` en `VERTICALS`:** obliga a recrear `_assert_valid_industry`, el check de `tenants.industry` y los presets de rubro. `pyme` describe lo mismo.
+- **Sin balanza en heladería:** el helado suelto por kilo es común; queda prendido si el plan la tiene y bloqueado e informado si no.
+
+### Deuda y riesgos
+
+- `pyme` sigue sugiriendo `otro` en el registro: el dueño elige `mayorista` a mano en "Cambiar rubro".
+- Los negocios que ya aplicaron `cafeteria` o `servicios` siendo heladería o estética no se migran solos: pueden cambiar de perfil (nunca borra ni apaga nada).
+
+### Verificación
+
+`tests/unit/businessProfiles.test.ts` (14 perfiles, semilla de las dos migraciones = JSON, forma de los perfiles nuevos, balanza bloqueada sin plan, migración sólo de datos), `tests/unit/registroOnboarding.test.ts` (agenda en estética), `tests/components/ProfileOnboardingPicker.test.tsx` (sugerencia por rubro, 14 opciones, aplicar sólo manda la key), `tests/integration/rls-perfiles-rubro.test.ts` (14 en el catálogo, cajero `forbidden`, `apply_business_profile('heladeria', true)` crea las categorías y no cambia ninguna feature).
+
+### Rollback
+
+Migración nueva que ponga `is_active = false` en `heladeria`, `estetica` y `mayorista` (no se borran: `tenant_business_profiles` las referencia) y revertir el JSON y `profileForVertical`.

@@ -64,6 +64,8 @@ const feature = (ctx: ChecklistContext, key: string) => ctx.features[key] !== fa
 const always = () => true;
 
 const isServices = (ctx: ChecklistContext) => ctx.profile?.vertical === "servicios";
+// Rubros con turnos (servicios, estética): el perfil sugiere la agenda (ADR-309).
+const usesAgenda = (ctx: ChecklistContext) => ctx.profile?.planFeatures.includes("agenda") ?? false;
 
 const STEP_DEFS: StepDef[] = [
   {
@@ -165,7 +167,7 @@ const STEP_DEFS: StepDef[] = [
     cta: "Ir a la agenda",
     href: "/agenda",
     helpId: "agenda-turnos",
-    when: (ctx) => isServices(ctx) && feature(ctx, "agenda"),
+    when: (ctx) => usesAgenda(ctx) && feature(ctx, "agenda"),
   },
   {
     key: "escuela",

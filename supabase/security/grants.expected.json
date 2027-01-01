@@ -11814,7 +11814,7 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
-      "sig": "register_hardware_set(p_register_id uuid, p_scale jsonb, p_drawer jsonb)"
+      "sig": "register_hardware_set(p_register_id uuid, p_scale jsonb, p_drawer jsonb, p_pole_display jsonb)"
     },
     {
       "anon": false,

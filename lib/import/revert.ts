@@ -19,7 +19,8 @@ export type ImportBatchEntity =
   | "price_lists"
   | "stores"
   | "warranty_plans"
-  | "return_reasons";
+  | "return_reasons"
+  | "stock_transfers";
 
 export type ImportBatchRowAction = "create" | "update" | "adjust" | "schedule";
 
@@ -117,6 +118,7 @@ export const IMPORT_BATCH_ENTITY_LABEL: Record<ImportBatchEntity, string> = {
   stores: "Sucursales",
   warranty_plans: "Garantías extendidas",
   return_reasons: "Motivos de devolución",
+  stock_transfers: "Traslados de stock",
 };
 
 export const IMPORT_BATCH_STATUS_LABEL: Record<ImportBatchStatus, string> = {
@@ -164,6 +166,8 @@ const ROW_MESSAGES: Record<string, string> = {
   schedule_applied: "El precio programado ya se aplicó.",
   store_in_use: "La sucursal ya tiene ventas, turnos o stock: no se archiva.",
   insufficient_warehouse_stock: "No hay disponible suficiente en el salón para devolverlo al depósito.",
+  // PRD-16: traslados importados.
+  transfer_changed: "El traslado ya se aprobó, despachó, recibió o canceló: no se deshace.",
 };
 
 /** Motivo o aviso de una fila en lenguaje simple (null si no hay). */

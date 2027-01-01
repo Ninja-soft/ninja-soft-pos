@@ -11404,6 +11404,52 @@ ADR-085 dejó como deuda (b) el depósito por defecto por tipo de devolución: l
 
 Revertir el PR y una migración que recree `return_sale_v2` y `_import_return_reasons_run` desde sus migraciones de origen y borre el trigger. Las columnas nullables pueden quedar (nadie las lee).
 
+---
+
+## ADR-313: Importar traslados de stock por XLSX con dry-run y lote reversible (PRD-16 · H34 / TX-4)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270215110000_prd16_importar_traslados` · **Edge:** no · **Base:** ADR-078 (motor de importación, dry-run NJDRY), ADR-046 (traslados H95), ADR-085 (depósitos), ADR-306 / ADR-308 (lotes e `import_revert`)
+
+### Contexto
+
+El ítem de H34 "Importar stock inicial y transferencias por XLSX" estaba en `[~]`: el stock por sucursal y por depósito se importaba, los traslados no. Los traslados entre sucursales (`transfer_save` / `transfer_submit` / `transfer_dispatch` / `transfer_receive`) y los movimientos entre depósitos (`warehouse_move_create` / `_receive` / `_cancel`) ya existían, con sus guardas, su remito y su auditoría.
+
+### Decisión
+
+1. **RPC `import_stock_transfers(p_rows, p_apply default false, p_file_name)`**, misma firma y forma de respuesta que las demás `import_*` + `transfers`, `moves` y `lines`. Columnas: origen, destino, SKU o código de barras, cantidad, referencia y nota (por línea). **Un documento por (origen, destino, referencia)**, en el orden del archivo; la UI manda todas las líneas de un documento en el mismo envío (`chunkGroup` → `chunkByGroup`), así un traslado no se parte entre tramos de 250 filas.
+2. **Nunca escribe el saldo:** entre sucursales llama a `transfer_save` + `transfer_submit`; dentro de la sucursal a `warehouse_move_create(..., 'reposicion', nota, false)`. Esas RPC vuelven a validar rol, plan, sucursal, producto y disponible. Ninguna función nueva toca `products`, `product_stock`, `warehouse_stock` ni `stock_movements`.
+3. **"Enviado" = confirmado, no despachado** (decisión por defecto de la tarjeta: nunca "recibido"). El traslado queda **programado** (o **pendiente de aprobación** si el negocio exige aprobación y lo importa un encargado, aviso `transfer_pending_approval`): despacharlo (que descuenta el origen) y recibirlo siguen siendo manuales, igual que un traslado armado a mano. El movimiento entre depósitos queda **en tránsito** (así nace `warehouse_move_create`: sale del depósito de origen) y la recepción es manual. Si hoy el origen no tiene stock para despachar, la fila se crea con el aviso `origin_stock_short` (no frena: el stock puede llegar antes del despacho).
+4. **Origen / destino:** sucursal por código o nombre → depósito por código → "Sucursal / Depósito" ("principal" = salón) → depósito por nombre si es único (si no, `import_transfer_ambiguous_warehouse`). Sucursal ↔ sucursal = traslado; cualquier depósito en un extremo = movimiento interno de esa sucursal (la sucursal sola es su salón, `warehouse_ensure_principal`); depósitos de sucursales distintas → `different_store` (se usa el traslado).
+5. **Guardas:** `_import_guard` primero (negocio, dueño o encargado, `importacion_excel`; el cajero recibe `forbidden`). Por fila, la feature del caso — `multi_sucursal` + `traslados` entre sucursales, `depositos` dentro de la sucursal — y la sucursal del usuario: origen o destino para traslados (la misma regla que la RLS `stock_transfers_branch_scope`) y la sucursal del movimiento para depósitos. Así un negocio con depósitos y sin traslados puede importar sus movimientos internos: por eso la definición de la UI no declara una feature única. Errores de producto (kit, sin control de stock, variante) se informan en la fila con `warehouse_item_info`, la misma validación que usan las RPC. Si la RPC del documento falla, todas sus filas quedan con ese error.
+6. **Lote reversible (ADR-306 / ADR-308):** al aplicar se crea un `import_batches` con entidad nueva `stock_transfers` (check ampliado) y **una fila de lote por documento** (no por línea), con `meta.kind` (`transfer` | `move`), el nombre legible ("Traslado R-000012 · Centro → Norte") y el hash de su estado. La auditoría `imported` lleva el `batch_id` (`_import_audit`), y cada traslado deja además su timeline y `transfer_created` / `transfer_submitted`. **Deshacer** (`import_revert`, sin cambios) llega a `_import_revert_transfer` por un bloque `-- PRD-16` en `_import_revert_other`: si el estado no cambió, cancela con `transfer_cancel` / `warehouse_move_cancel` (motivo "Deshacer importación"; el movimiento en tránsito vuelve al depósito de origen); si se aprobó, despachó, recibió o canceló a mano, `skipped_changed` (`transfer_changed`). El plan lo vuelven a exigir las RPC de cancelación (no se suma entidad a `_import_entity_feature`).
+7. **Sin feature nueva** (como ADR-306 / ADR-308): importar traslados es parte de importar y de trasladar.
+8. **UI:** "Traslados de stock" en `/importaciones` (`modules/imports/stockTransfers.ts`, plantilla con ejemplos entre sucursales y al depósito). En la revisión el asistente muestra lo que arma el servidor ("Se arman 3 traslados entre sucursales, con 7 líneas.", `serverSummary`) y la confirmación lo repite (`confirmText` recibe el resultado del servidor). El historial lo muestra como "Traslados de stock".
+
+### Funciones recreadas
+
+- `_import_revert_other(b import_batches, r import_batch_rows)`: copia textual de su última definición (`20270214100000_prd18_reversion_importaciones`) + el bloque `-- PRD-16` al principio. Un test compara la copia con el origen.
+- Check `import_batches_entity_check`: copia de 20270214100000 + `stock_transfers`.
+
+### Alternativas descartadas
+
+- **Pasar por `_import_exec` / `_import_with_batch`:** obliga a recrear las dos (listas blancas de entidades) y `_import_exec` sólo devuelve los conteos por fila, sin los documentos que pide la aceptación. La RPC repite su patrón (guardas, NJDRY, lote, auditoría) en ~40 líneas.
+- **Despachar al importar:** descuenta el origen sin que nadie controle la mercadería que sale; la tarjeta pide `transfer_save` + `transfer_submit`.
+- **Una fila de lote por línea:** deshacer es por documento (se cancela el traslado entero).
+
+### Consecuencias
+
+- Los números de remito predichos en el dry-run no se reservan (el dry-run se revierte).
+- Un mismo archivo importado dos veces crea los traslados dos veces (no hay clave externa de idempotencia; la referencia va en la nota del traslado).
+- **Antes de aplicar en prod:** verificar que el md5 de `_import_revert_other` en prod coincide con 20270214100000.
+
+### Verificación
+
+`tests/unit/prd16ImportTransfers.test.ts` (plantilla, parser y validaciones, agrupado y envíos, resumen, mensajes, migración: SECURITY DEFINER + search_path, grants, guardas, sólo RPC existentes, NJDRY, lote y auditoría, copia fiel de `_import_revert_other`, grants.expected y manifiesto), `tests/components/ImportStockTransfers.test.tsx` (dry-run con 3 traslados y 4 líneas, SKU inexistente en su fila, confirmación y aplicación), `tests/integration/prd16-importar-traslados.test.ts` (job `rls`: dry-run sin escribir, apply con 3 traslados programados sin mover stock, lote y auditoría, movimiento entre depósitos en tránsito, errores por fila, cajero y otro negocio, deshacer con uno despachado omitido).
+
+### Rollback
+
+Migración nueva que recree `_import_revert_other` desde 20270214100000 (sin el bloque), borre `import_stock_transfers`, `_import_stock_transfers_run`, `_import_revert_transfer`, `_import_track_transfer`, `_import_transfer_image` y `_import_transfer_endpoint` (y sus entradas de `grants.expected.json` y del manifiesto) y restaure el check de `import_batches` (sólo si no quedan lotes `stock_transfers`). Los traslados creados son traslados normales y quedan.
+
 ## ADR-314: Roles mínimos por rubro en los presets (PRD-19 · H35 / F12)
 
 **Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270215120000_prd19_roles_rubro.sql` · **Edge:** no · **Base:** ADR-138 (roles propios y capacidades), H35 (`apply_industry_preset`, `20260608530000` → `20260710130000`)

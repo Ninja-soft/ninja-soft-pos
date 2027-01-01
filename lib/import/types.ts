@@ -19,7 +19,8 @@ export type ImportEntityKey =
   | "warehouses"
   | "warehouse_stock"
   | "stock_adjustments"
-  | "suppliers";
+  | "suppliers"
+  | "stock_transfers";
 
 /** Columna importable: spec de parseo + datos para la plantilla. */
 export interface ImportField extends ImportColumn {
@@ -94,7 +95,14 @@ export interface ImportDefinition<R = Record<string, unknown>> {
    * Texto de la confirmación (paso 3) con los conteos: `done` = ya aplicado
    * (con los conteos que devolvió el servidor).
    */
-  confirmText?: (counts: ImportCounts, done: boolean) => string;
+  confirmText?: (counts: ImportCounts, done: boolean, server?: ServerImportResult | null) => string;
+  /**
+   * PRD-16: las filas con la misma clave viajan en el mismo envío (p. ej. las
+   * líneas de un mismo traslado), así un documento no se parte entre lotes.
+   */
+  chunkGroup?: (row: R) => string;
+  /** PRD-16: resumen extra del servidor en la revisión (paso 2). */
+  serverSummary?: (server: ServerImportResult) => string | null;
 }
 
 /** Qué pasa con una fila. */
@@ -121,6 +129,13 @@ export interface ServerImportResult {
    */
   batch_id?: string | null;
   batchIds?: string[];
+  /**
+   * PRD-16 (traslados): documentos que arma la importación (traslados entre
+   * sucursales, movimientos entre depósitos) y líneas que llevan.
+   */
+  transfers?: number;
+  moves?: number;
+  lines?: number;
 }
 
 /** Fila del archivo con su destino final (validación local + servidor). */

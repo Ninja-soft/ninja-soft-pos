@@ -13,6 +13,7 @@ import {
 import { warehouseImportDefinition, warehouseStockImportDefinition } from "./warehouses";
 import { stockAdjustmentImportDefinition } from "./stockAdjustments";
 import { supplierImportDefinition } from "./suppliers";
+import { stockTransferImportDefinition } from "./stockTransfers";
 
 // El motor trabaja con filas genéricas; cada definición tipa las suyas.
 type AnyDefinition = ImportDefinition<never>;
@@ -28,6 +29,7 @@ export const IMPORT_DEFINITIONS: AnyDefinition[] = [
   warehouseImportDefinition,
   warehouseStockImportDefinition,
   stockAdjustmentImportDefinition,
+  stockTransferImportDefinition,
   supplierImportDefinition,
 ] as unknown as AnyDefinition[];
 

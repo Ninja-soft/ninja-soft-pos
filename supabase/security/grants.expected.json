@@ -1153,6 +1153,13 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_import_revert_transfer(b import_batches, r import_batch_rows)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_import_row_image(p_entity text, p_tenant uuid, p_id uuid, p_meta jsonb)"
     },
     {
@@ -1182,6 +1189,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_import_stock_run(p_tenant uuid, p_rows jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_stock_transfers_run(p_tenant uuid, p_rows jsonb, p_file text)"
     },
     {
       "anon": false,
@@ -1224,6 +1238,27 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_import_track_row(p_tenant uuid, p_id uuid, p_action text, p_before jsonb, p_meta jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_track_transfer(p_tenant uuid, p_id uuid, p_kind text, p_label text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_transfer_endpoint(p_tenant uuid, p_value text, OUT store_id uuid, OUT warehouse_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_transfer_image(p_kind text, p_tenant uuid, p_id uuid)"
     },
     {
       "anon": false,
@@ -7083,6 +7118,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "import_stock_adjustments(p_rows jsonb, p_apply boolean, p_file_name text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "import_stock_transfers(p_rows jsonb, p_apply boolean, p_file_name text)"
     },
     {
       "anon": false,

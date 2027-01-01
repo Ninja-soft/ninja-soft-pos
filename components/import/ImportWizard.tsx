@@ -398,6 +398,12 @@ export function ImportWizard<R>({ definition, open, onOpenChange, context = {}, 
               Todavía no se guardó nada.
             </p>
             <Counts counts={counts} labels={labels} />
+            {/* PRD-16: resumen del servidor (p. ej. cuántos traslados arma). */}
+            {dryRun && definition.serverSummary?.(dryRun) && (
+              <p className="text-sm font-medium" data-testid="import-server-summary">
+                {definition.serverSummary(dryRun)}
+              </p>
+            )}
             {ignored.length > 0 && (
               <p className="text-xs text-muted-foreground">
                 Columnas que no se usan y se ignoran: {ignored.join(", ")}.
@@ -438,7 +444,7 @@ export function ImportWizard<R>({ definition, open, onOpenChange, context = {}, 
             <Counts counts={counts} labels={labels} />
             <Callout tone="brand" icon={CheckCircle2} title="¿Confirmás la importación?">
               {definition.confirmText
-                ? definition.confirmText(counts, false)
+                ? definition.confirmText(counts, false, dryRun)
                 : `Se van a crear ${counts.create} y actualizar ${counts.update} ${definition.plural}.`}
               {counts.skip + counts.error > 0 && ` ${counts.skip + counts.error} filas se omiten.`} Queda registrado
               en la auditoría con tu usuario y el nombre del archivo.
@@ -460,6 +466,7 @@ export function ImportWizard<R>({ definition, open, onOpenChange, context = {}, 
                 ? definition.confirmText(
                     { create: applied.created, update: applied.updated, skip: applied.skipped, error: applied.errors },
                     true,
+                    applied,
                   )
                 : `Se crearon ${applied.created} y se actualizaron ${applied.updated} ${definition.plural}.`}
               {applied.errors > 0 && " Algunas filas no se pudieron guardar: descargá el detalle para corregirlas."}

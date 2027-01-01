@@ -711,11 +711,11 @@ Objetivo: cubrir configuraciones de retail profesional inspiradas en POS lídere
   - [x] Vender stock de otras sucursales desde el POS. *ADR-136: orígenes por `warehouse_sources`, reparto en el POS y entregas en Expedición (ver H32).*
   - [x] *Criterio:* se transfiere stock de depósito central a sucursal, queda en tránsito y luego recibido. *Entre sucursales con traslados (H95) y dentro de la sucursal con movimientos internos en tránsito (ADR-085).*
 
-- [~] **H34 — Importación masiva por Excel.** — *TX-4 completo (2026-10-13, ADR-078): productos, clientes, sucursales, stock por sucursal, listas, garantías y motivos con dry-run en el servidor, confirmación, errores por fila descargables y auditoría por lote. Depósitos y stock por depósito hechos (ADR-085). Ajustes y conteos de stock por Excel con aprobación por umbral (`import_stock_adjustments`, ADR-137) y planilla de stock y para contar desde Inventario. Faltan transferencias por archivo y reversión.*
+- [x] **H34 — Importación masiva por Excel.** — *TX-4 completo (2026-10-13, ADR-078): productos, clientes, sucursales, stock por sucursal, listas, garantías y motivos con dry-run en el servidor, confirmación, errores por fila descargables y auditoría por lote. Depósitos y stock por depósito hechos (ADR-085). Ajustes y conteos de stock por Excel con aprobación por umbral (`import_stock_adjustments`, ADR-137) y planilla de stock y para contar desde Inventario. Traslados por archivo con dry-run (`import_stock_transfers`, PRD-16, ADR-313) y reversión por lotes (ADR-306, ADR-308).*
   - [x] Importar productos por XLSX (parser `parseProductsXlsx` + `ImportProductsModal`).
   - [x] Importar clientes por XLSX (parser `parseCustomersXlsx` + `ImportCustomersModal`).
   - [x] Importar depósitos/sucursales por XLSX. *(Sucursales con `import_stores`; depósitos con `import_warehouses`, ADR-085.)*
-  - [~] Importar stock inicial y transferencias por XLSX. *(Stock por sucursal con `import_stock` y por depósito con `import_warehouse_stock`, conteos auditados; transferencias pendientes.)*
+  - [x] Importar stock inicial y transferencias por XLSX. *(Stock por sucursal con `import_stock` y por depósito con `import_warehouse_stock`, conteos auditados. Traslados con `import_stock_transfers` (PRD-16, ADR-313): agrupa por origen, destino y referencia; entre sucursales crea el traslado enviado con `transfer_save` + `transfer_submit` y dentro de la sucursal el movimiento en tránsito con `warehouse_move_create`; dry-run, lote reversible y la recepción sigue siendo manual.)*
   - [x] Importar listas de precios, medios de pago/planes, garantías extendidas y motivos de devolución por XLSX. *(Listas, garantías y motivos con `import_*`; planes de cuotas por medio desde H27.)*
   - [x] Plantillas descargables por entidad con columnas obligatorias y ejemplos.
   - [x] Preview antes de confirmar: filas válidas, errores.
@@ -1912,7 +1912,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
 | **F9** | 20/20 | 0 | 0 | 100% | 100% |
 | **F10** | 32/48 | 13 | 3 | 67% | 80% |
-| **F11** | 83/93 | 9 | 1 | 89% | 94% |
+| **F11** | 85/93 | 7 | 1 | 91% | 95% |
 | **F12** | 49/58 | 5 | 4 | 84% | 89% |
 | **F13** | 41/74 | 25 | 8 | 55% | 72% |
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 761/1351 | 308 | 282 | 56% | 68% |
+| **Total** | 763/1351 | 306 | 282 | 56% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

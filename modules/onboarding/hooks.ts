@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { presetsApi } from "./api";
-import type { PresetKey, SellsMode } from "./presets";
+import type { PresetKey, PresetRoleKey, SellsMode } from "./presets";
 import { servicesApi } from "@/modules/services/api";
 import { CATALOG_MODE_KEY } from "@/modules/services/hooks";
 
@@ -30,6 +30,19 @@ export function useApplyPreset() {
       // Los presets gastronómicos prenden dining/delivery: refrescar el nav.
       qc.invalidateQueries({ queryKey: ["dining", "enabled"] });
       qc.invalidateQueries({ queryKey: ["delivery", "enabled"] });
+    },
+  });
+}
+
+// PRD-19 · ADR-314 — paso opcional "Roles": crea los roles sugeridos que el
+// dueño confirmó y refresca el editor de permisos.
+export function useApplyPresetRoles() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { preset: PresetKey; roles: PresetRoleKey[] }) =>
+      presetsApi.applyRoles(v.preset, v.roles),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["permissions"] });
     },
   });
 }

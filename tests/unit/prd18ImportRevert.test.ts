@@ -44,9 +44,9 @@ const base: ImportRevertResult = {
 };
 
 describe("import_revert · textos PRD-18", () => {
-  it("nombra las 8 entidades con lote", () => {
+  it("nombra las 9 entidades con lote (PRD-16 suma stock_transfers)", () => {
     expect(Object.keys(IMPORT_BATCH_ENTITY_LABEL).sort()).toEqual(
-      ["customers", "price_lists", "products", "return_reasons", "stock", "stores", "warehouse_stock", "warranty_plans"],
+      ["customers", "price_lists", "products", "return_reasons", "stock", "stock_transfers", "stores", "warehouse_stock", "warranty_plans"],
     );
   });
 

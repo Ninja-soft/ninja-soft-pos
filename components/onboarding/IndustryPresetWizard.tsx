@@ -25,11 +25,14 @@ import {
   type SellsMode,
 } from "@/modules/onboarding/presets";
 import { useApplyPreset } from "@/modules/onboarding/hooks";
+import { PresetRolesStep } from "./PresetRolesStep";
 
 // F12 · H35 — Wizard de configuración rápida por rubro. 3 pasos:
 //   1. ¿Qué vendés? (productos / servicios / ambos)
 //   2. Elegí un preset de rubro (tarjetas)
 //   3. Aplicar → siembra catálogo + defaults (RPC idempotente, auditada)
+//   + Paso opcional "Roles" (PRD-19 · ADR-314) en la pantalla final: roles
+//     mínimos sugeridos por el rubro que el dueño confirma (PresetRolesStep).
 // Reusa categorías/productos (favorito + track_stock de H36) y pos_settings: el
 // preset sólo INSERTA datos por sus mecanismos. Reachable desde el onboarding y
 // desde Configuración / Dashboard.
@@ -189,6 +192,7 @@ export function IndustryPresetWizard({
               </>
             )}
           </p>
+          {preset && <PresetRolesStep preset={preset} />}
           <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-center">
             <Button variant="secondary" onClick={() => onOpenChange(false)}>
               Seguir configurando

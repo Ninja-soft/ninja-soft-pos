@@ -68,6 +68,7 @@ const KNOWN: Record<string, { label: string; category: AuditCategory }> = {
   flag_changed: { label: "Feature flag cambiada", category: "config" },
   industry_changed: { label: "Rubro cambiado", category: "config" },
   industry_preset_applied: { label: "Preset de rubro aplicado", category: "config" },
+  industry_preset_roles_applied: { label: "Roles sugeridos por el rubro creados", category: "access" },
 };
 
 const ENTITY_LABELS: Record<string, string> = {

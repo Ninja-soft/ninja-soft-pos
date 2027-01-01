@@ -11359,3 +11359,171 @@ H21b pide un "router con fallback". Con PAY-13 la hoja de cobro ya distingue `pr
 ### Rollback
 
 Revertir el PR. Los `config.fallback` guardados quedan inertes (nadie los lee).
+
+## ADR-312: Depósito por defecto según el motivo de devolución (PRD-15 · H33 / F11)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270215100000_prd15_deposito_motivo` · **Edge:** no · **Base:** ADR-085 (depósitos como desglose de la sucursal, deuda b), ADR-136 (depósitos vendibles), ADR-046 (Σ sucursales = total), ADR-308 (reversión de motivos importados), ADR-083 (auditoría inmutable)
+
+### Contexto
+
+ADR-085 dejó como deuda (b) el depósito por defecto por tipo de devolución: los motivos con destino `warehouse`, `review` o `loss` no reingresan stock, y llevarlos al depósito Devoluciones obliga a sumarlos a la sucursal. `return_reasons` no tenía depósito.
+
+### Decisión
+
+1. **`return_reasons.warehouse_id`** (FK nullable a `warehouses`, índice parcial). **null = como hoy**: el destino de stock decide. El motivo es del negocio y el depósito es de una sucursal.
+2. **Trigger `trg_return_reasons_warehouse`** (BEFORE INSERT / UPDATE OF `warehouse_id`, `tenant_id`; SECURITY DEFINER): el depósito tiene que ser del mismo negocio (`return_reason_warehouse_invalid`) y no estar archivado (`return_reason_warehouse_archived`); elegir uno exige la feature **`depositos`** (`feature_not_in_plan: depositos`). Cada cambio deja `audit_logs` `return_reason_warehouse_set` con el antes y el después. La escritura sigue siendo la de siempre (RLS de dueño o encargado sobre la tabla).
+3. **`return_sale_v2`** (copia de `20270207210000_pay21_devolucion_payway`, bloques `PRD-15`, misma firma y grants): depósito efectivo de cada línea = `coalesce(p_items[].warehouse_id, motivo.warehouse_id, comportamiento actual)`.
+   - Con depósito la unidad **reingresa a la sucursal** (total del producto o de la variante + `stock_movements` `return` con la sucursal) y se suma a ese depósito con `warehouse_apply` (en el salón no suma aparte: se calcula). Así el invariante de ADR-046 y el desglose de ADR-085 quedan intactos y lo devuelto a Devoluciones o Merma no se vende (no es vendible por tipo, ADR-136). `sale_return_items.restock` queda `stock` y `sale_return_items.warehouse_id` guarda el depósito.
+   - **Motivo con depósito de otra sucursal:** en la sucursal de la devolución se usa el del mismo tipo si hay uno solo (el salón de ésta si era un salón); si no, como hoy.
+   - **Sin la feature** (bajó de plan) el depósito del motivo se ignora; el de la línea se rechaza. El de la línea tiene que ser de la sucursal de la devolución (`warehouse_store_mismatch`, `warehouse_not_found`).
+   - Kits y productos sin control de stock: como hoy.
+   - `return_created` y `return_restock` llevan el depósito (`warehouse_id`, `warehouse_source` = `line` / `reason`); la respuesta suma `warehouse_id` (el del motivo resuelto).
+   - `exchange_sale` llama a `return_sale_v2`: el cambio hereda el depósito sin recrearse.
+4. **Import:** `_import_return_reasons_run` (copia de `20270214100000_prd18_reversion_importaciones`, bloques `PRD-15`) suma las columnas **Depósito** (código o nombre) y **Sucursal del depósito** (vacía = la principal). Vacío no toca el depósito; "Ninguno" lo quita. El export de la base completa las llena.
+5. **UI:** Configuración → Motivos de devolución (`ReturnReasonsModal`) suma el selector "Depósito donde entra" en el alta y la edición, y muestra el depósito de cada motivo. Sólo con la feature: sin ella no se consultan los depósitos ni se manda la columna. Mobile-first (el selector ocupa el ancho en el celular).
+6. **Clasificación:** sin feature nueva. Reusa `depositos` (OPTIONAL, ya en `features`, `plans.limits.modules`, `featureInfo.ts` y la comparación de planes); el gating real está en el trigger y en `return_sale_v2`.
+
+### Alternativas descartadas
+
+- **Depósito por sucursal en una tabla `return_reason_warehouses`:** más exacto para negocios con varias sucursales, pero más UI y casi siempre alcanza con "el del mismo tipo". Queda como mejora si un negocio lo pide.
+- **Cambiar el significado de `stock_destination = 'warehouse'`** para que entre al depósito Devoluciones: cambia lo que pasa con los motivos ya configurados (la tarjeta exige que sin depósito nada cambie).
+- **Dejar la unidad fuera de la sucursal y sólo anotar el depósito:** rompe el desglose (el depósito tendría más que la sucursal).
+
+### Deuda y riesgos
+
+- `return_sale` (H29, motivo de texto) no cambia: no tiene motivo del catálogo.
+- El POS todavía no ofrece elegir el depósito por línea (la RPC ya lo acepta).
+- Deshacer una importación de motivos (ADR-308) no restaura el depósito anterior: la imagen de la fila no lo incluye (sumarlo cambiaría el hash de los lotes ya aplicados).
+- Lo devuelto a un depósito suma a `products.stock`; como el resto de los depósitos no vendibles, la venta valida contra el salón (ADR-088) y no lo vende.
+
+### Verificación
+
+`tests/unit/prd15DepositoMotivo.test.ts` (las copias son la definición viva + sólo lo marcado, última definición, columnas, trigger y gating), `tests/unit/returnReasonWarehouse.test.ts` (espejo de la resolución, opciones del selector, plantilla y mensajes), `tests/components/ReturnReasonsWarehouse.test.tsx` (selector sólo con la feature, alta y edición con depósito), `tests/integration/prd15-deposito-motivo.test.ts` (devolución con "Fallado" entra a Devoluciones sin tocar el salón; regresión sin depósito; la línea pisa al motivo; trigger de negocio, archivo y feature; import con dry-run, apply y "Ninguno"). Se ajustaron los tests de "última definición" de PAY-20, PAY-21 y ADR-093.
+
+### Rollback
+
+Revertir el PR y una migración que recree `return_sale_v2` y `_import_return_reasons_run` desde sus migraciones de origen y borre el trigger. Las columnas nullables pueden quedar (nadie las lee).
+
+---
+
+## ADR-313: Importar traslados de stock por XLSX con dry-run y lote reversible (PRD-16 · H34 / TX-4)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270215110000_prd16_importar_traslados` · **Edge:** no · **Base:** ADR-078 (motor de importación, dry-run NJDRY), ADR-046 (traslados H95), ADR-085 (depósitos), ADR-306 / ADR-308 (lotes e `import_revert`)
+
+### Contexto
+
+El ítem de H34 "Importar stock inicial y transferencias por XLSX" estaba en `[~]`: el stock por sucursal y por depósito se importaba, los traslados no. Los traslados entre sucursales (`transfer_save` / `transfer_submit` / `transfer_dispatch` / `transfer_receive`) y los movimientos entre depósitos (`warehouse_move_create` / `_receive` / `_cancel`) ya existían, con sus guardas, su remito y su auditoría.
+
+### Decisión
+
+1. **RPC `import_stock_transfers(p_rows, p_apply default false, p_file_name)`**, misma firma y forma de respuesta que las demás `import_*` + `transfers`, `moves` y `lines`. Columnas: origen, destino, SKU o código de barras, cantidad, referencia y nota (por línea). **Un documento por (origen, destino, referencia)**, en el orden del archivo; la UI manda todas las líneas de un documento en el mismo envío (`chunkGroup` → `chunkByGroup`), así un traslado no se parte entre tramos de 250 filas.
+2. **Nunca escribe el saldo:** entre sucursales llama a `transfer_save` + `transfer_submit`; dentro de la sucursal a `warehouse_move_create(..., 'reposicion', nota, false)`. Esas RPC vuelven a validar rol, plan, sucursal, producto y disponible. Ninguna función nueva toca `products`, `product_stock`, `warehouse_stock` ni `stock_movements`.
+3. **"Enviado" = confirmado, no despachado** (decisión por defecto de la tarjeta: nunca "recibido"). El traslado queda **programado** (o **pendiente de aprobación** si el negocio exige aprobación y lo importa un encargado, aviso `transfer_pending_approval`): despacharlo (que descuenta el origen) y recibirlo siguen siendo manuales, igual que un traslado armado a mano. El movimiento entre depósitos queda **en tránsito** (así nace `warehouse_move_create`: sale del depósito de origen) y la recepción es manual. Si hoy el origen no tiene stock para despachar, la fila se crea con el aviso `origin_stock_short` (no frena: el stock puede llegar antes del despacho).
+4. **Origen / destino:** sucursal por código o nombre → depósito por código → "Sucursal / Depósito" ("principal" = salón) → depósito por nombre si es único (si no, `import_transfer_ambiguous_warehouse`). Sucursal ↔ sucursal = traslado; cualquier depósito en un extremo = movimiento interno de esa sucursal (la sucursal sola es su salón, `warehouse_ensure_principal`); depósitos de sucursales distintas → `different_store` (se usa el traslado).
+5. **Guardas:** `_import_guard` primero (negocio, dueño o encargado, `importacion_excel`; el cajero recibe `forbidden`). Por fila, la feature del caso — `multi_sucursal` + `traslados` entre sucursales, `depositos` dentro de la sucursal — y la sucursal del usuario: origen o destino para traslados (la misma regla que la RLS `stock_transfers_branch_scope`) y la sucursal del movimiento para depósitos. Así un negocio con depósitos y sin traslados puede importar sus movimientos internos: por eso la definición de la UI no declara una feature única. Errores de producto (kit, sin control de stock, variante) se informan en la fila con `warehouse_item_info`, la misma validación que usan las RPC. Si la RPC del documento falla, todas sus filas quedan con ese error.
+6. **Lote reversible (ADR-306 / ADR-308):** al aplicar se crea un `import_batches` con entidad nueva `stock_transfers` (check ampliado) y **una fila de lote por documento** (no por línea), con `meta.kind` (`transfer` | `move`), el nombre legible ("Traslado R-000012 · Centro → Norte") y el hash de su estado. La auditoría `imported` lleva el `batch_id` (`_import_audit`), y cada traslado deja además su timeline y `transfer_created` / `transfer_submitted`. **Deshacer** (`import_revert`, sin cambios) llega a `_import_revert_transfer` por un bloque `-- PRD-16` en `_import_revert_other`: si el estado no cambió, cancela con `transfer_cancel` / `warehouse_move_cancel` (motivo "Deshacer importación"; el movimiento en tránsito vuelve al depósito de origen); si se aprobó, despachó, recibió o canceló a mano, `skipped_changed` (`transfer_changed`). El plan lo vuelven a exigir las RPC de cancelación (no se suma entidad a `_import_entity_feature`).
+7. **Sin feature nueva** (como ADR-306 / ADR-308): importar traslados es parte de importar y de trasladar.
+8. **UI:** "Traslados de stock" en `/importaciones` (`modules/imports/stockTransfers.ts`, plantilla con ejemplos entre sucursales y al depósito). En la revisión el asistente muestra lo que arma el servidor ("Se arman 3 traslados entre sucursales, con 7 líneas.", `serverSummary`) y la confirmación lo repite (`confirmText` recibe el resultado del servidor). El historial lo muestra como "Traslados de stock".
+
+### Funciones recreadas
+
+- `_import_revert_other(b import_batches, r import_batch_rows)`: copia textual de su última definición (`20270214100000_prd18_reversion_importaciones`) + el bloque `-- PRD-16` al principio. Un test compara la copia con el origen.
+- Check `import_batches_entity_check`: copia de 20270214100000 + `stock_transfers`.
+
+### Alternativas descartadas
+
+- **Pasar por `_import_exec` / `_import_with_batch`:** obliga a recrear las dos (listas blancas de entidades) y `_import_exec` sólo devuelve los conteos por fila, sin los documentos que pide la aceptación. La RPC repite su patrón (guardas, NJDRY, lote, auditoría) en ~40 líneas.
+- **Despachar al importar:** descuenta el origen sin que nadie controle la mercadería que sale; la tarjeta pide `transfer_save` + `transfer_submit`.
+- **Una fila de lote por línea:** deshacer es por documento (se cancela el traslado entero).
+
+### Consecuencias
+
+- Los números de remito predichos en el dry-run no se reservan (el dry-run se revierte).
+- Un mismo archivo importado dos veces crea los traslados dos veces (no hay clave externa de idempotencia; la referencia va en la nota del traslado).
+- **Antes de aplicar en prod:** verificar que el md5 de `_import_revert_other` en prod coincide con 20270214100000.
+
+### Verificación
+
+`tests/unit/prd16ImportTransfers.test.ts` (plantilla, parser y validaciones, agrupado y envíos, resumen, mensajes, migración: SECURITY DEFINER + search_path, grants, guardas, sólo RPC existentes, NJDRY, lote y auditoría, copia fiel de `_import_revert_other`, grants.expected y manifiesto), `tests/components/ImportStockTransfers.test.tsx` (dry-run con 3 traslados y 4 líneas, SKU inexistente en su fila, confirmación y aplicación), `tests/integration/prd16-importar-traslados.test.ts` (job `rls`: dry-run sin escribir, apply con 3 traslados programados sin mover stock, lote y auditoría, movimiento entre depósitos en tránsito, errores por fila, cajero y otro negocio, deshacer con uno despachado omitido).
+
+### Rollback
+
+Migración nueva que recree `_import_revert_other` desde 20270214100000 (sin el bloque), borre `import_stock_transfers`, `_import_stock_transfers_run`, `_import_revert_transfer`, `_import_track_transfer`, `_import_transfer_image` y `_import_transfer_endpoint` (y sus entradas de `grants.expected.json` y del manifiesto) y restaure el check de `import_batches` (sólo si no quedan lotes `stock_transfers`). Los traslados creados son traslados normales y quedan.
+
+## ADR-314: Roles mínimos por rubro en los presets (PRD-19 · H35 / F12)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270215120000_prd19_roles_rubro.sql` · **Edge:** no · **Base:** ADR-138 (roles propios y capacidades), H35 (`apply_industry_preset`, `20260608530000` → `20260710130000`)
+
+### Contexto
+
+H35 quedaba en `[~]` sólo por "roles mínimos por rubro": el wizard de configuración rápida sembraba catálogo y defaults pero no sugería roles. Los roles propios existen desde ADR-138 (`permission_role_save`, sólo el dueño, feature `roles_permisos`).
+
+### Decisión
+
+1. **Roles sugeridos en `modules/onboarding/presets.ts`** (`PRESET_ROLE_DEFS`, `PRESET_ROLES`, `suggestedRolesFor`), con permisos del catálogo existente y **siempre nivel Cajero** (no escalan a nadie):
+   - peluquería y estética → **Profesional** (vende y cobra en su turno, clientes; no anula, no devuelve ni retira plata);
+   - restaurante y resto-bar → **Mozo** (toma pedidos, no cobra) y **Cocina** (ve pedidos y stock); rotisería y dark kitchen → **Cocina**;
+   - kiosco, minimarket y retail → **Cajero** (ya es rol de sistema: no se crea) y **Repositor** (ve y cuenta stock).
+2. **RPC nueva `apply_industry_preset_roles(p_preset, p_roles)`** (SECURITY DEFINER, `search_path = public, pg_temp`, sólo `authenticated`, manifiesto `min: owner`) en vez de recrear `apply_industry_preset`:
+   - `apply_industry_preset` es de nivel Encargado y crear roles es sólo del dueño (ADR-138): meterlo adentro obligaba a subir el mínimo del preset o a dejar que un encargado creara roles. Separada, el preset sigue igual y el paso de roles es opcional.
+   - Sólo el dueño (`_perm_owner_tenant`). `p_roles` = los que el dueño confirmó (null = todos los sugeridos); un rol que el rubro no sugiere da `invalid_role`.
+   - **Sin `roles_permisos` no crea nada** y devuelve `available = false`: siguen los roles de sistema (decisión por defecto de la tarjeta).
+   - **Idempotente por nombre:** un rol propio vivo o uno de sistema con el mismo nombre (sin distinguir mayúsculas) queda en `existing` y no se toca. Respeta el tope de 30 roles propios (`skipped_limit`) en vez de fallar.
+   - Cada rol se crea llamando a `permission_role_save` (normaliza dependencias y nivel, audita `permission_role_created`, `template_key = preset:<rubro>`). Si creó alguno, además `industry_preset_roles_applied` en `audit_logs`. **No asigna el rol a ninguna persona.**
+   - La semilla de la RPC es un JSON igual a la de `presets.ts`; `tests/unit/prd19RolesRubro.test.ts` falla si se separan.
+3. **UI:** paso opcional "Roles del equipo" en la pantalla final del `IndustryPresetWizard` (`components/onboarding/PresetRolesStep.tsx`): lista los roles sugeridos con su descripción, el dueño destilda los que no quiere y toca "Crear roles" o "Ahora no". El rol de sistema aparece como "Ya incluido". Sin la feature o sin ser dueño se explica y no se ofrece crear. Mobile-first (filas de 44 px, botones apilados).
+4. **Clasificación:** sin feature nueva. Reusa `roles_permisos` (OPTIONAL, Business+), que ya está en `features`, `plans.limits.modules`, `featureInfo.ts` y la comparación de planes; el gating real está en la RPC (y en `permission_role_save`).
+
+### Alternativas descartadas
+
+- **Recrear `apply_industry_preset` con un parámetro de roles:** cambia la firma de una función de 400 líneas y mezcla un permiso de dueño en una RPC de encargado.
+- **Crear los roles sin `roles_permisos`:** contradice ADR-138 (los roles propios son de Business+).
+- **Asignar el rol a las personas del equipo:** el preset sugiere; asignar es del editor de permisos.
+
+### Deuda y riesgos
+
+- Los roles no tienen capacidad propia de agenda ni de KDS: Profesional y Cocina acceden por su nivel base (Cajero), como hoy.
+- El paso sólo aparece en el wizard por rubro, no en "Cambiar perfil" (ADR-075).
+
+### Verificación
+
+`tests/unit/prd19RolesRubro.test.ts` (semilla SQL = TS, todos los presets, permisos del catálogo ya normalizados, nivel Cajero sin permisos de encargado, nombres que no chocan con los de sistema, migración con SECURITY DEFINER, grants, gating antes de crear, auditoría, sin recrear funciones), `tests/components/PresetRolesStep.test.tsx` (crear sólo los elegidos, Cajero ya incluido, sin feature, encargado, "Ahora no"), `tests/integration/rls-prd19-roles-rubro.test.ts` (encargado `forbidden`, preset y rol inválidos, aplicar dos veces no duplica ni toca, rol propio con el mismo nombre intacto, sin la feature no crea nada).
+
+### Rollback
+
+Revertir el PR y una migración con `drop function apply_industry_preset_roles(text, text[])`. Los roles creados son roles propios comunes: el dueño los borra desde el editor.
+
+## ADR-315: QR interno de cobro: escanear el comprobante de un cobro en espera o de una venta pausada (HW-06 · H23 / F10)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-048 (cobros en espera), ADR-052 (filtro explícito por negocio), ADR-063 (etiquetas de balanza en el escáner), ADR-106 / ADR-108 (ventas pausadas)
+
+### Contexto
+
+H23 tenía "QR de pago" en `[ ]`. El escáner del POS (`useScanner`) ya intercepta las etiquetas de balanza antes de la búsqueda de producto. Existen `pending_charges` y `paused_sales`, pero nada impreso los identificaba: para retomarlos había que buscarlos en su lista.
+
+### Decisión
+
+1. **"QR de pago" = identificador interno del cobro**, no el QR de un proveedor (ese ya se muestra en la pantalla del cliente y en la hoja de cobro). Decisión por defecto de la tarjeta.
+2. **Formato `NSP1:<tipo>:<uuid>`** (`lib/barcode/posCodes.ts`): `pc` = cobro en espera, `ps` = venta pausada; el id es el UUID v4 de la fila (`gen_random_uuid()` para los cobros, `crypto.randomUUID()` para las pausadas): 122 bits al azar, no se adivina ni se enumera. El parser rechaza otro prefijo, otra versión, otro tipo o un id que no es UUID, y tolera lo que teclea un lector HID con el teclado en español (`Ñ` por `:`, `'` por `-`, mayúsculas). Lo que empieza con `NSP<n>:` y no es válido avisa y **no** se busca como producto.
+3. **Nunca se confía en el id escaneado:** el POS busca la fila con la RLS del negocio activo **y** el `tenant_id` explícito (`pendingChargesApi.get`, nuevo `pausedSalesApi.getOpen`, sólo estados `paused`/`resumed`). Un QR de otro negocio no aparece ("no existe o no es de este negocio"); uno de otra sucursal del mismo negocio avisa y no se abre. Abrir el cobro y retomar la pausada siguen yendo por el circuito de siempre (`resume_paused_sale` revalida en el servidor). Por eso **no hace falta migración**: no hay tabla, columna ni RPC nueva.
+4. **Dónde se intercepta:** al principio de `addByCode` del POS (lo usan el lector y el Enter de Caja rápida), antes de la etiqueta de balanza (`modules/pos/screen/posCodeScan.ts`, puro con dependencias inyectadas). Cobro → abre "Cobros en espera" con ese cobro. Pausada → retoma (si hay una venta en curso, el diálogo de siempre ofrece pausarla). Las pausadas guardadas en el equipo sin conexión se retoman desde la lista local; sin conexión no se consulta el servidor.
+5. **Comprobante impreso:** plantilla nueva `PosCodePrintable` / `PosCodeTicketModal` (58/80 mm, impresión del navegador) con la variable nueva `posCode` dibujada como QR local (`LocalQr`, sin servicios externos). Se abre con "Comprobante con QR" en el detalle del cobro en espera (esperando o vencido) y en cada tarjeta de Ventas pausadas. "No válido como factura".
+6. **Sin gating de plan:** el escáner es FLAG-OPERATIVO (`pos_settings`) y los cobros en espera / pausadas ya tienen su propio gating server-side; el QR sólo los encuentra.
+
+### Alternativas descartadas
+
+- **Token firmado (HMAC) o columna de token aparte:** suma migración y secreto sin ganar seguridad: el UUID v4 ya no se adivina y la autorización la da la RLS, no el código.
+- **Buscar sólo en la lista cargada:** no encuentra cobros de la sucursal que todavía no se cargaron ni pausadas de otro cajero que la RLS sí deja ver.
+
+### Consecuencias
+
+- El ESC/POS (ADR-101) todavía no dibuja QR: el comprobante sale por el navegador. Cuando el driver imprima imágenes, el mismo `posCode` sirve.
+- Un comprobante de una pausada ya cobrada o descartada avisa "ya se cobró, se descartó o no es de este negocio".
+
+### Verificación
+
+`tests/unit/posCodes.test.ts` (formato, ida y vuelta, teclado en español, rechazo de otro prefijo/versión/tipo/id, diagnóstico), `tests/unit/posCodeScan.test.ts` (abrir cobro, retomar pausada, otro negocio, otra sucursal, sin conexión, error), `tests/components/QrCobroScan.test.tsx` (del comprobante de la pausada al escaneo que la retoma; QR de otro negocio no retoma). `tests/unit/scanner-format.test.ts` sigue verde.
+
+### Rollback
+
+Revertir el PR: no hay migración ni Edge.

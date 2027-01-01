@@ -5,7 +5,7 @@
 //     lote con el nombre del archivo.
 import { createClient } from "@/lib/supabase/client";
 import { importErrorMessage } from "./messages";
-import { buildPayloads, chunk, mergeServerResults } from "./engine";
+import { buildChunks, mergeServerResults } from "./engine";
 import type { ParsedRow } from "@/lib/utils/xlsxImport";
 import type { ImportDefinition, ServerImportResult } from "./types";
 
@@ -25,8 +25,8 @@ export async function runServerImport<R>(
   rows: ParsedRow<R>[],
   opts: RunImportOptions,
 ): Promise<ServerImportResult> {
-  const payloads = buildPayloads(def, rows);
-  const batches = chunk(payloads);
+  // PRD-16: buildChunks mantiene juntas las filas de un mismo documento.
+  const batches = buildChunks(def, rows);
   const client = createClient() as unknown as RpcClient;
   const parts: ServerImportResult[] = [];
   for (let i = 0; i < batches.length; i++) {

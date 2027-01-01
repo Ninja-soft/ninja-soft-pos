@@ -52,6 +52,8 @@ const rel = (v: unknown, key: string): string => {
   const x = o?.[key];
   return x == null ? "" : String(x);
 };
+// Relación anidada (objeto o arreglo de uno) para leer otra relación adentro.
+const rel0 = (v: unknown): unknown => ((Array.isArray(v) ? v[0] : v) as Row | null | undefined)?.stores;
 const yesNo = (v: unknown) => (v === false ? "No" : "Sí");
 
 export async function exportFullBase(businessName?: string | null): Promise<void> {
@@ -63,7 +65,8 @@ export async function exportFullBase(businessName?: string | null): Promise<void
     fetchAll("price_lists", "id, name, deleted_at", "name"),
     fetchAll("stores", "id, name, code, short_name, address, city, province, postal_code, phone, email, afip_pos_number, notes, deleted_at", "name"),
     fetchAll("warranty_plans", "id, label, months, price, price_pct, commission_pct, description, sort, is_active", "sort"),
-    fetchAll("return_reasons", "id, label, code, stock_destination, sort, is_active, deleted_at", "sort"),
+    // PRD-15: con su depósito por defecto (código, o nombre + sucursal).
+    fetchAll("return_reasons", "id, label, code, stock_destination, sort, is_active, deleted_at, warehouses(code, name, stores(name))", "sort"),
   ]);
 
   const liveProducts = products.filter(alive);
@@ -161,6 +164,8 @@ export async function exportFullBase(businessName?: string | null): Promise<void
         ...r,
         stock_destination: destLabel.get(r.stock_destination as never) ?? r.stock_destination,
         is_active: yesNo(r.is_active),
+        warehouse: rel(r.warehouses, "code") || rel(r.warehouses, "name"),
+        warehouse_store: rel(r.warehouses, "code") ? "" : rel(rel0(r.warehouses), "name"),
       })),
     },
   ];

@@ -1,5 +1,11 @@
 import { createClient } from "@/lib/supabase/client";
-import type { ApplyPresetResult, PresetKey, SellsMode } from "./presets";
+import type {
+  ApplyPresetResult,
+  ApplyPresetRolesResult,
+  PresetKey,
+  PresetRoleKey,
+  SellsMode,
+} from "./presets";
 
 // F12 · H35 — aplica un preset de rubro: la RPC SECURITY DEFINER siembra
 // categorías + productos/servicios de muestra (favoritos) y, en alta limpia, los
@@ -22,6 +28,22 @@ export const presetsApi = {
     } as never);
     if (error) throw error;
     return data as unknown as ApplyPresetResult;
+  },
+
+  // PRD-19 · ADR-314 — crea los roles propios sugeridos por el rubro que el
+  // dueño confirmó. Sólo el dueño; sin `roles_permisos` no crea nada y
+  // devuelve available = false. Idempotente por nombre.
+  applyRoles: async (
+    preset: PresetKey,
+    roles: PresetRoleKey[],
+  ): Promise<ApplyPresetRolesResult> => {
+    const supabase = createClient();
+    const { data, error } = await supabase.rpc("apply_industry_preset_roles" as never, {
+      p_preset: preset,
+      p_roles: roles,
+    } as never);
+    if (error) throw error;
+    return data as unknown as ApplyPresetRolesResult;
   },
 
   // Cantidad de productos de muestra activos (from_preset != null) del tenant.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, Pencil, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
@@ -14,6 +14,10 @@ import {
   type StockDestination,
 } from "@/modules/sales/api";
 import { NoData } from "@/components/ui/NoData";
+import { useFeature } from "@/modules/saas/gating";
+import { useAllWarehouses } from "@/modules/stock/warehouses";
+import { reasonStockSummary, reasonWarehouseOptions } from "@/lib/sales/returnReasonWarehouse";
+import { ReasonWarehouseSelect } from "@/components/sales/ReasonWarehouseSelect";
 
 const inputCls =
   "h-9 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm outline-none focus:border-ninja-flameSoft";
@@ -24,11 +28,14 @@ const emptyDraft: ReturnReasonInput = {
   stock_destination: "resale",
   sort: 0,
   is_active: true,
+  warehouse_id: null,
 };
 
 // Catálogo PRO de motivos de devolución. Tabla con Etiqueta / Código / Destino de
 // stock / Orden / Estado. El destino define si el producto reingresa a la venta,
 // va a depósito o se descarta (merma) al registrar la devolución.
+// PRD-15 (ADR-312): con la feature `depositos`, cada motivo puede llevar un
+// depósito por defecto: lo devuelto reingresa a la sucursal y queda ahí.
 export function ReturnReasonsModal({
   open,
   onOpenChange,
@@ -39,6 +46,22 @@ export function ReturnReasonsModal({
   const { toast } = useToast();
   const { data: reasons } = useReturnReasons(false);
   const { create, update, setActive, remove } = useReturnReasonMutations();
+  // PRD-15: el selector sólo con la feature (el servidor la exige igual).
+  const depositos = useFeature("depositos") === true;
+  const { data: warehouses } = useAllWarehouses(open && depositos);
+  const whOptions = useMemo(() => {
+    const list = warehouses ?? [];
+    const stores = [...new Map(list.map((w) => [w.store_id, { id: w.store_id, name: w.store_name }])).values()];
+    return reasonWarehouseOptions(list, stores);
+  }, [warehouses]);
+  const whLabel = (id: string | null | undefined) =>
+    id ? (whOptions.find((o) => o.value === id)?.label ?? (warehouses ? "un depósito archivado" : "depósito")) : null;
+  // Sin la feature no se manda la columna (una base sin la migración no la conoce).
+  const withWh = (input: ReturnReasonInput): ReturnReasonInput => {
+    if (depositos) return input;
+    const { warehouse_id: _w, ...rest } = input;
+    return rest;
+  };
 
   const [draft, setDraft] = useState<ReturnReasonInput>(emptyDraft);
   const [editId, setEditId] = useState<string | null>(null);
@@ -57,7 +80,7 @@ export function ReturnReasonsModal({
       return;
     }
     create.mutate(
-      { ...draft, sort: nextSort(reasons) },
+      withWh({ ...draft, sort: nextSort(reasons) }),
       {
         onSuccess: () => setDraft(emptyDraft),
         onError: (e) => toast({ title: codeError(e), variant: "error" }),
@@ -73,6 +96,7 @@ export function ReturnReasonsModal({
       stock_destination: r.stock_destination,
       sort: r.sort,
       is_active: r.is_active,
+      warehouse_id: r.warehouse_id ?? null,
     });
   }
 
@@ -83,7 +107,7 @@ export function ReturnReasonsModal({
       return;
     }
     update.mutate(
-      { id: editId, input: edit },
+      { id: editId, input: withWh(edit) },
       {
         onSuccess: () => setEditId(null),
         onError: (e) => toast({ title: codeError(e), variant: "error" }),
@@ -160,6 +184,14 @@ export function ReturnReasonsModal({
                       label="Activo"
                     />
                   </div>
+                  {depositos && (
+                    <ReasonWarehouseSelect
+                      className={inputCls}
+                      value={edit.warehouse_id ?? null}
+                      onChange={(id) => setEdit((p) => ({ ...p, warehouse_id: id }))}
+                      options={whOptions}
+                    />
+                  )}
                   <div className="col-span-2 flex justify-end gap-1.5 sm:col-span-5">
                     <Button variant="ghost" className="h-8 px-2" onClick={() => setEditId(null)}>
                       <X size={15} /> Cancelar
@@ -186,8 +218,16 @@ export function ReturnReasonsModal({
                   <span className="truncate font-mono text-xs text-muted-foreground">
                     {r.code ?? <NoData />}
                   </span>
-                  <span className="truncate">
+                  <span className="min-w-0 truncate">
                     <DestinationBadge destination={r.stock_destination} />
+                    {depositos && r.warehouse_id && (
+                      <span
+                        className="mt-1 block truncate text-xs text-info"
+                        title={reasonStockSummary("", whLabel(r.warehouse_id))}
+                      >
+                        → {whLabel(r.warehouse_id)}
+                      </span>
+                    )}
                   </span>
                   <span className="text-center tabular-nums text-muted-foreground">{r.sort}</span>
                   <div className="flex items-center justify-end gap-1.5">
@@ -247,6 +287,14 @@ export function ReturnReasonsModal({
               ))}
             </select>
             <span className="hidden text-center text-xs text-muted-foreground sm:block">auto</span>
+            {depositos && (
+              <ReasonWarehouseSelect
+                className={inputCls}
+                value={draft.warehouse_id ?? null}
+                onChange={(id) => setDraft((p) => ({ ...p, warehouse_id: id }))}
+                options={whOptions}
+              />
+            )}
             <div className="flex justify-end">
               <Button className="h-9 w-full px-2 sm:w-auto" loading={create.isPending} onClick={add}>
                 <Plus size={15} /> Agregar
@@ -261,6 +309,13 @@ export function ReturnReasonsModal({
             <strong>Vuelve a la venta</strong> reingresa el producto a stock vendible.{" "}
             <strong>A depósito</strong> lo saca del stock vendible. <strong>Pérdida/merma</strong> y{" "}
             <strong>a revisión</strong> no reingresan. Cada devolución queda auditada con su destino.
+            {depositos && (
+              <>
+                {" "}
+                Con un <strong>depósito</strong> elegido, lo devuelto reingresa a la sucursal y queda en ese
+                depósito (en otra sucursal, en el del mismo tipo si hay uno solo).
+              </>
+            )}
           </span>
         </p>
       </div>
@@ -294,5 +349,9 @@ function codeError(e: unknown): string {
   if (/duplicate|unique|uq_return_reasons/i.test(msg)) {
     return "Ya existe un motivo con ese código";
   }
+  // PRD-15: validaciones del depósito en el servidor.
+  if (/feature_not_in_plan: depositos/.test(msg)) return "Tu plan no incluye depósitos internos.";
+  if (/return_reason_warehouse_archived/.test(msg)) return "Ese depósito está archivado.";
+  if (/return_reason_warehouse_invalid/.test(msg)) return "Ese depósito no es de tu negocio.";
   return "No se pudo guardar el motivo";
 }

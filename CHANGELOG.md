@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.18] - 2027-01-01
+
 ### Added
 - **Ventas · seña de venta en el POS: reservar, cobrar el saldo y devolver (PRD-14 · ADR-304).** En la hoja de cobro, **Reservar con seña** aparta el carrito para el cliente y cobra la seña en tu caja en una sola transacción (`stock_reservation_create_with_deposit`): monto sugerido del 10% (configurable en Configuración → Pedidos junto con los días de vencimiento, 7 por defecto), medio, documento y teléfono. Sale el **comprobante de seña** imprimible (o PDF) con el saldo, el vencimiento y el código de retiro, que se ve una sola vez. En **Reservas** cada reserva muestra sus señas; con seña, **Cobrar saldo** valida al cliente y abre el POS con la seña precargada como pago `sena` por `least(retenida, total)`; si cambió, el aviso dice cuánto hay que descontar (`deposit_mismatch`). El dueño o el encargado **devuelven la seña** (sale de su caja) o la **dan por perdida** (reserva cancelada o vencida), siempre con motivo. Sin conexión no se reserva, no se cobra el saldo ni se devuelve. Sin `senas_venta` el botón aparece con candado y lleva a los planes. Sin migraciones.
 - **Ventas · create_sale aplica la seña de venta al cobrar el saldo (PRD-13 · ADR-302).** El pago `sena` también vale con el extra `reservation`: tiene que ser exactamente la seña `held` de la reserva (hasta el total; de menos o de más, `deposit_mismatch`), se aplica en la misma transacción (señas `applied` con la venta, auditoría) y la caja no la cuenta dos veces. El reintento con la misma clave no la aplica otra vez y la venta offline con seña queda para revisar. Anular la venta devuelve la seña a `held` y cancela la reserva (trigger, sin recrear `void_sale`). `create_sale` es copia fiel de PRD-62 con bloques `-- PRD-13`, misma firma. Migración `20270212180000_prd13_sena_create_sale.sql`.

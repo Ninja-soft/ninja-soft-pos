@@ -10,6 +10,10 @@ import {
   type ChatMessage,
   type ConversationSummary,
 } from "./AssistantChat";
+import {
+  parsePendingInvoiceStyleAction,
+  type PendingInvoiceStyleAction,
+} from "@/lib/invoices/aiProposal";
 
 // Retención del historial (debe coincidir con purge_ai_conversations, 15 días).
 const HISTORY_DAYS = 15;
@@ -276,7 +280,11 @@ export function AssistantBubble() {
   const send = useMutation({
     mutationFn: async (
       history: ChatMessage[],
-    ): Promise<{ reply: string; consultedData: boolean }> => {
+    ): Promise<{
+      reply: string;
+      consultedData: boolean;
+      invoiceStyleProposal: PendingInvoiceStyleAction | null;
+    }> => {
       const { data, error } = await supabase.functions.invoke("ai_assistant", {
         body: {
           messages: history.map(({ role, content }) => ({ role, content })),
@@ -296,6 +304,7 @@ export function AssistantBubble() {
         quota?: { used: number; cap: number };
         tools_used?: string[];
         conversation_id?: string | null;
+        pending_action?: unknown;
       };
       // Defensa en profundidad: si alguna vez la Edge devolviera un error en un
       // cuerpo 200, igual lo mapeamos al mismo copy amigable.
@@ -312,12 +321,14 @@ export function AssistantBubble() {
         reply: res?.reply ?? "",
         consultedData:
           Array.isArray(res.tools_used) && res.tools_used.length > 0,
+        // PLT-02: sólo se muestra si pasa el esquema (Zod); si no, se ignora.
+        invoiceStyleProposal: parsePendingInvoiceStyleAction(res.pending_action),
       };
     },
-    onSuccess: ({ reply, consultedData }) => {
+    onSuccess: ({ reply, consultedData, invoiceStyleProposal }) => {
       setMessages((m) => [
         ...m,
-        { role: "assistant", content: reply, consultedData },
+        { role: "assistant", content: reply, consultedData, invoiceStyleProposal },
       ]);
     },
     onError: (e) => {

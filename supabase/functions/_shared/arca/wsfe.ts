@@ -9,7 +9,7 @@
 // FECAEASinMovimientoInformar). Namespace http://ar.gov.afip.dif.FEV1/ y
 // SOAPAction = namespace + operación.
 // =============================================================================
-import type { AlicIva, Breakdown, Tributo } from "./comprobante.ts";
+import { fmtCotiz, type AlicIva, type Breakdown, type Tributo } from "./comprobante.ts";
 import { escapeXml, num, raw, rawAll, soapEnvelope, text } from "./xml.ts";
 
 export const WSFE_NS = "http://ar.gov.afip.dif.FEV1/";
@@ -74,6 +74,11 @@ export interface CbteDetalle extends Breakdown {
   FchVtoPago?: string | null;
   MonId: string;
   MonCotiz: number;
+  /**
+   * FIS-013: "S" si se cancela en la misma moneda extranjera del comprobante
+   * (10239). Nunca con MonId = PES (10241): undefined = no se informa.
+   */
+  CanMisMonExt?: "S" | "N";
   CondicionIVAReceptorId?: number | null;
   CbtesAsoc?: CbteAsoc[];
   /** PLT-53: NC financiera sin factura asociada (ARCA pide CbtesAsoc o PeriodoAsoc). */
@@ -178,7 +183,9 @@ export function detalleXml(d: CbteDetalle, tag = "FECAEDetRequest"): string {
       : "") +
     (vtoPago ? `<ar:FchVtoPago>${d.FchVtoPago ?? d.CbteFch}</ar:FchVtoPago>` : "") +
     `<ar:MonId>${escapeXml(d.MonId)}</ar:MonId>` +
-    `<ar:MonCotiz>${d.MonCotiz}</ar:MonCotiz>` +
+    // FIS-013: Double (4+6). Con PES sale "1", como siempre.
+    `<ar:MonCotiz>${fmtCotiz(d.MonCotiz)}</ar:MonCotiz>` +
+    (d.CanMisMonExt && d.MonId !== "PES" ? `<ar:CanMisMonExt>${d.CanMisMonExt}</ar:CanMisMonExt>` : "") +
     (d.CondicionIVAReceptorId ? `<ar:CondicionIVAReceptorId>${d.CondicionIVAReceptorId}</ar:CondicionIVAReceptorId>` : "") +
     asocXml(d.CbtesAsoc) +
     tributosXml(d.Tributos) +
@@ -210,6 +217,38 @@ export function buildFECompConsultar(auth: WsfeAuth, ptoVta: number, cbteTipo: n
     authXml(auth) +
       `<ar:FeCompConsReq><ar:CbteTipo>${cbteTipo}</ar:CbteTipo><ar:CbteNro>${nro}</ar:CbteNro><ar:PtoVta>${ptoVta}</ar:PtoVta></ar:FeCompConsReq>`,
   );
+}
+
+/**
+ * FIS-013: FEParamGetCotizacion (manual v4.0): MonId obligatorio y FchCotiz
+ * (AAAAMMDD) opcional, agregado en la v4.0 (validación 12002).
+ */
+export function buildFEParamGetCotizacion(auth: WsfeAuth, monId: string, fchCotiz?: string | null): string {
+  return env(
+    "FEParamGetCotizacion",
+    authXml(auth) +
+      `<ar:MonId>${escapeXml(monId)}</ar:MonId>` +
+      (fchCotiz ? `<ar:FchCotiz>${escapeXml(fchCotiz)}</ar:FchCotiz>` : ""),
+  );
+}
+
+export interface CotizacionResult {
+  monId: string | null;
+  monCotiz: number | null;
+  fchCotiz: string | null;
+  errors: ArcaMsg[];
+}
+
+export function parseFEParamGetCotizacion(xml: string): CotizacionResult {
+  const r = raw(xml, "FEParamGetCotizacionResult") ?? xml;
+  const g = raw(r, "ResultGet") ?? "";
+  const c = num(g, "MonCotiz");
+  return {
+    monId: text(g, "MonId"),
+    monCotiz: c != null && c > 0 ? c : null,
+    fchCotiz: text(g, "FchCotiz"),
+    errors: msgs(r, "Errors", "Err"),
+  };
 }
 
 export function buildFEDummy(): string {
@@ -296,6 +335,9 @@ export interface ConsultaResult {
   docTipo: number | null;
   docNro: string | null;
   emisionTipo: string | null;
+  /** FIS-013: moneda y cotización con que se aprobó. */
+  monId?: string | null;
+  monCotiz?: number | null;
   errors: ArcaMsg[];
 }
 
@@ -315,6 +357,8 @@ export function parseFECompConsultar(xml: string): ConsultaResult {
     docTipo: num(g, "DocTipo"),
     docNro: text(g, "DocNro"),
     emisionTipo: text(g, "EmisionTipo"),
+    monId: text(g, "MonId"),
+    monCotiz: num(g, "MonCotiz"),
     errors,
   };
 }

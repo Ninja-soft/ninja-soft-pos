@@ -11601,6 +11601,8 @@ Revertir el PR: no hay migración ni Edge.
 
 Revertir el PR. La migración se deja (ampliar un CHECK no rompe nada); si hiciera falta, pasar las impresoras `zpl` a `label` y restaurar el CHECK anterior.
 
+---
+
 ## ADR-318: Visor de cliente de 2 líneas por Web Serial o el puente local (HW-05 · H25 / F10)
 
 **Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** sí (`20270216120000_hw05_visor_cliente.sql`) · **Edge:** no · **Base:** ADR-053 (transportes de bytes: Web Serial, WebUSB, puente local), ADR-063 (balanza y cajón por caja, `register_hardware`), ADR-101 (simuladores y `lib/hardware/poleDisplay.ts`), HW-01 (driver de impresión por el puente)
@@ -11643,3 +11645,59 @@ Revertir el PR. La migración se deja (ampliar un CHECK no rompe nada); si hicie
 ### Rollback
 
 Revertir el PR. La migración es aditiva (columna con default y flag apagado); para sacarla: restaurar `register_hardware_set(uuid, jsonb, jsonb)` y `register_hardware_error` de `20261026100100` y borrar las columnas.
+
+---
+
+## ADR-319: Factura en moneda extranjera (MonId / MonCotiz / CanMisMonExt) detrás del flag `arca_moneda_extranjera` (FIS-013 · H107 / H100)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270216130000_fis013_moneda_extranjera.sql` · **Edge:** sí (`arca_wsfe`, `arca_padron`, `platform_billing`, `platform_invoicing`: comparten `_shared/arca/*`) · **Base:** ADR-072, ADR-058 (listas en moneda), ADR-307 (FIS-015: patrón flag + trigger)
+
+### Contexto
+
+`worker.ts` fijaba `MonId: "PES"` y `MonCotiz: 1`. Las listas en USD convierten a pesos al vender (ADR-058) y `sales` no guardaba moneda ni cotización, así que no había forma de emitir una factura en dólares. Emitir es irreversible y no pasó por homologación (FIS-018).
+
+**Fuente (lectura, sin llamar a ARCA):** ARCA, *Manuales para el desarrollador · Facturación Electrónica · RG 4291 · Proyecto FE v4.0* (revisión del 15/01/2025, PDF público en afip.gob.ar/fe/documentos; historial v4.0: alta de `CanMisMonExt`, cambio de 10038 y `FchCotiz` opcional en `FEParamGetCotizacion`):
+- `MonId` String(3), obligatorio, valores de `FEParamGetTiposMonedas` (10037).
+- `MonCotiz` Double (4+6) obligatorio salvo `CanMisMonExt = S`; mayor a 0; con PES igual a 1 (10038, 10039). Si se cancela en la misma moneda extranjera, **tiene que coincidir exactamente** con la de ARCA del día hábil anterior a la fecha del comprobante (si es anterior a hoy) o del anterior a hoy (10038). No puede estar por debajo del 2 % ni por encima del 400 % de la orientativa (10119), ni "superar en 1" a la oficial (10240, texto literal del manual).
+- `CanMisMonExt` String(1) S/N, opcional (10239); con `MonId = PES` no se informa (10241). En el WSDL va entre `MonCotiz` y `CondicionIVAReceptorId`.
+- `FEParamGetCotizacion`: `MonId` (12000, 12001) y `FchCotiz` AAAAMMDD opcional (12002); responde `ResultGet` con `MonId`, `MonCotiz`, `FchCotiz` (valor "orientativo").
+- 10181: una NC/ND FCE va en la misma moneda que su comprobante asociado (o en pesos para diferencias de cambio).
+
+### Decisión
+
+1. **Flag `arca_moneda_extranjera`** (ADR-003, `per_tenant`, `default_enabled = false`; override → default → `false`, `arca_moneda_flag_on`). No es una feature de plan: es parte de `facturacion_afip` (OPTIONAL), como la ND y la FCE; sin key nueva en `features` ni copy de plan.
+2. **Datos (aditivos, null = pesos):** `sales.invoice_currency` (código ARCA: `DOL`, `060`…; check `^[A-Z0-9]{3}$` y distinto de `PES`), `sales.invoice_fx numeric(18,6)` (la cotización cargada, la de la lista) y `sales.invoice_pay_in_currency` (`CanMisMonExt = S`). Congelado en el comprobante: `fiscal_documents.mon_id / mon_fx / mon_cancela`. La foto (`arca_snapshot`) ya devuelve la fila entera: no se recrea.
+3. **Trigger `fiscal_documents_moneda`** (BEFORE INSERT / UPDATE de las columnas `mon_*`, `SECURITY DEFINER`): la factura copia la moneda de la venta si el flag está prendido; la NC / ND copia la de su comprobante asociado **siempre** (aunque el flag esté apagado hoy, como la FCE). Después del alta sólo cambia por la RPC (GUC de transacción `ninja.fis013_set_currency`); cualquier otro UPDATE la deja igual. Todos los caminos de alta la toman sin recrearlos y la idempotencia no cambia.
+4. **RPC `sale_set_invoice_currency(p_sale_id, p_currency, p_fx, p_pay_in_currency)`** (`SECURITY DEFINER`, `search_path = public, pg_temp`, revoke `public, anon`, grant `authenticated`): negocio → `arca_can_manage()` (dueño o encargado, `forbidden`) → plan `facturacion_afip` → flag (`feature_disabled: arca_moneda_extranjera`, sin escribir) → personal operativo y cuenta activa → validaciones (`invalid_currency`, `invalid_fx`, `sale_not_found`, `sale_voided`). Como `create_sale` encola la factura en la misma transacción, la RPC también cambia la moneda de la factura en cola **mientras no salió** (sin CAE, no `enviando`, sin número guardado de un intento incierto; si no, `fiscal_document_already_sent`). `p_currency` null o `PES` vuelve a pesos. Auditada (`sale_invoice_currency_set`). `sales.invoice_*` sólo por la RPC: por REST lo rechaza `sales_invoice_currency_guard` (`use_sale_set_invoice_currency`). Manifiesto de roles: `manager`.
+5. **Worker (`_shared/arca/worker.ts`):**
+   - `planDocument`: con `mon_id` distinto de PES convierte el desglose en pesos (ya escalado para NC / ND) a la moneda con la cotización cargada (`toCurrencyBreakdown`: total redondeado al centavo y componentes por resto mayor con `debitBreakdown`, así cierra exacto). Sin cotización → `moneda_sin_cotizacion`. El plan lleva `moneda { monId, fx, cancela, pesosTotal }`; en pesos **no** lleva la clave (la foto, el plan y el XML quedan idénticos: test de no regresión).
+   - Después del último autorizado y la fecha: `FEParamGetCotizacion` con `FchCotiz` = día hábil anterior (lunes a viernes; `cotizDate`, regla de 10038). Sin respuesta → reintenta; sin cotización → `cotizacion_no_disponible`; **si se aleja más del 10 % de la cargada → `requiere_accion` `cotizacion_fuera_de_rango`** (no se pide CAE ni se guarda número). Si no, `MonCotiz` = la de ARCA (cumple 10038 con `S`, 10119 y 10240), `CanMisMonExt` S/N, y un evento informativo `cotizacion_arca` (`arca_log_event`).
+   - `fiscal_documents.imp_total` sigue en **pesos** (Libro IVA, reportes): `arca_mark_sending` recibe `pesosTotal`. La recuperación de un intento incierto compara el total en la moneda. El QR lleva `moneda` y `ctz` (de ARCA; al recuperar, la de `FECompConsultar`).
+   - **No sale por CAEA** (la cotización sale de ARCA): si ARCA no responde, reintenta por CAE.
+6. **WSFE / cliente:** `buildFEParamGetCotizacion` / `parseFEParamGetCotizacion` y `client.cotizacion`; `detalleXml` formatea `MonCotiz` con hasta 6 decimales (`fmtCotiz`; PES sigue saliendo `1`) e informa `CanMisMonExt` sólo fuera de PES. `FEParamGetTiposMonedas` ya existía (`PARAM_OPS.monedas`). `parseFECompConsultar` suma `monId` / `monCotiz`.
+7. **`arca_log_event` recreada** (`-- FIS-013`, copia de `20270128100000_fis001_offline_cbte_date.sql`, su última definición; `arca_log_event` no se define en ninguna otra migración) con la acción `cotizacion_arca`. Resto igual (el test compara el cuerpo).
+8. **UI:** sin pantalla todavía (la tarjeta la deja detrás del flag de lista en moneda). Hay wrapper `arcaApi.saleSetInvoiceCurrency` y los textos de error en `lib/arca/labels.ts`.
+
+**Cómo prenderla:** panel interno → Negocios → el negocio → Feature flags → `arca_moneda_extranjera`; después el dueño o encargado llama a `sale_set_invoice_currency` sobre la venta antes de que salga la factura. Primero en un negocio de homologación; en reales recién con FIS-018.
+
+### Alternativas descartadas
+
+- **Recrear `create_sale` / `arca_enqueue_*`** para recibir la moneda: funciones vivas enormes; el trigger y la RPC cubren todos los caminos.
+- **Convertir con la cotización de ARCA:** los importes cambiarían respecto de lo cobrado; con la cargada el importe en la moneda es el de la lista y ARCA sólo fija `MonCotiz` (la diferencia la acota el 10 %).
+- **Omitir `MonCotiz` con `CanMisMonExt = S`** (el manual lo permite): se informa siempre la de ARCA, que es la que exige igual.
+- **`imp_total` en la moneda:** rompería Libro IVA y reportes, que suman pesos.
+
+### Deuda y riesgos
+
+- Sin homologar (FIS-018): tolerancia de ARCA en la alícuota convertida, `CanMisMonExt` y feriados (el día hábil anterior se calcula lunes a viernes; si ARCA no tiene cotización ese día, queda `cotizacion_no_disponible`).
+- Libro IVA y reportes usan el `imp_total` en pesos a la cotización cargada, no a la de ARCA.
+- Sin UI (pedirla desde el POS o el detalle de la venta con la lista en moneda); ticket y PDF siguen mostrando los importes en pesos.
+- FCE en moneda extranjera sin probar (10181).
+
+### Verificación
+
+`tests/unit/fis013MonedaExtranjera.test.ts` (formato de `MonCotiz`, día hábil anterior, tolerancia, conversión y redondeo, pedido y lectura de `FEParamGetCotizacion`, orden de `CanMisMonExt`, **no regresión en pesos**, NC convertida, worker de punta a punta con ARCA falso: cotización del hábil anterior, `MonCotiz` de ARCA, `imp_total` en pesos y QR en DOL; fuera de rango, sin cotización, sin respuesta y sin CAEA), `tests/unit/fis013Migration.test.ts` (flag apagado, columnas nulas, orden guard → plan → flag, trigger, `arca_log_event` idéntica salvo la acción, grants y manifiesto), `tests/integration/rls-fis013-moneda.test.ts` (job `rls`: apagado → `feature_disabled`, REST rechazado y factura en pesos; cajero `forbidden`; DOL auditado y en la foto; congelada; vuelta a pesos; aprobada no cambia; ND en DOL; apagado otra vez). `pnpm lint`, `pnpm typecheck`, `pnpm test`, `deno check` de las cuatro Edges. Nunca se llama a ARCA.
+
+### Rollback
+
+Apagar `arca_moneda_extranjera` alcanza para que las facturas nuevas salgan en pesos (las NC / ND de una factura en moneda la siguen). Rollback completo: redeploy de `arca_wsfe`, `arca_padron`, `platform_billing` y `platform_invoicing` sin el cambio; migración nueva que borre los triggers `fiscal_documents_moneda`, `sales_invoice_currency_guard`, `sales_invoice_currency_guard_upd`, las funciones `sale_set_invoice_currency`, `arca_moneda_flag_on`, `trg_fiscal_documents_moneda`, `trg_sales_invoice_currency_guard` (y sus entradas de `grants.expected.json` y del manifiesto), restaure `arca_log_event` de `20270128100000`, y borre checks y columnas `invoice_*` / `mon_*` (sólo si no hay comprobantes en moneda emitidos) y la fila del flag.

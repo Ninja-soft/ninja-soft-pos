@@ -15,6 +15,7 @@ import {
   buildFECompConsultar,
   buildFECompUltimoAutorizado,
   buildFEDummy,
+  buildFEParamGetCotizacion,
   buildParam,
   parseCaeaGrant,
   parseFECAEARegInformativo,
@@ -22,6 +23,7 @@ import {
   parseFECompConsultar,
   parseFECompUltimoAutorizado,
   parseFEDummy,
+  parseFEParamGetCotizacion,
   parseParam,
   parseSinMovimiento,
   redactXml,
@@ -130,6 +132,9 @@ export function createWsfeClient(o: WsfeClientOpts) {
       call("FECompConsultar", buildFECompConsultar(a, pv, tipo, nro), parseFECompConsultar, qT),
     solicitar: (a: WsfeAuth, pv: number, tipo: number, d: CbteDetalle) =>
       call("FECAESolicitar", buildFECAESolicitar(a, pv, tipo, d), parseFECAESolicitar, eT),
+    /** FIS-013: cotización de ARCA de la moneda (FchCotiz opcional, AAAAMMDD). */
+    cotizacion: (a: WsfeAuth, monId: string, fchCotiz?: string | null) =>
+      call("FEParamGetCotizacion", buildFEParamGetCotizacion(a, monId, fchCotiz), parseFEParamGetCotizacion, qT),
     param: (a: WsfeAuth, table: ParamTable, clase?: string) =>
       call(PARAM_OPS[table], buildParam(a, table, clase), (x) => parseParam(table, x), qT),
     caeaSolicitar: (a: WsfeAuth, periodo: number, orden: number) =>

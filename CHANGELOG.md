@@ -14,6 +14,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 ### Added
 - **Ventas · seña de venta en el POS: reservar, cobrar el saldo y devolver (PRD-14 · ADR-304).** En la hoja de cobro, **Reservar con seña** aparta el carrito para el cliente y cobra la seña en tu caja en una sola transacción (`stock_reservation_create_with_deposit`): monto sugerido del 10% (configurable en Configuración → Pedidos junto con los días de vencimiento, 7 por defecto), medio, documento y teléfono. Sale el **comprobante de seña** imprimible (o PDF) con el saldo, el vencimiento y el código de retiro, que se ve una sola vez. En **Reservas** cada reserva muestra sus señas; con seña, **Cobrar saldo** valida al cliente y abre el POS con la seña precargada como pago `sena` por `least(retenida, total)`; si cambió, el aviso dice cuánto hay que descontar (`deposit_mismatch`). El dueño o el encargado **devuelven la seña** (sale de su caja) o la **dan por perdida** (reserva cancelada o vencida), siempre con motivo. Sin conexión no se reserva, no se cobra el saldo ni se devuelve. Sin `senas_venta` el botón aparece con candado y lleva a los planes. Sin migraciones.
 
+### Changed
+- **Docs · roadmap F9, F11, F12 y F13 al día con el código (PRD-11).** H30 (seña de venta, ADR-299/302/304), H55 (segmentos, puntos y gift cards, ADR-286/289/294/296/298/301), H56 (aprobación de promociones, ADR-092) y el envío del presupuesto de H38b (ADR-123) pasan a hechos; grupos en promociones (H31), gift cards de H41 y notas de la ficha 360 (ADR-169) actualizados; sin "pendiente de push" en esas fases y tabla de avance recalculada.
+
 ---
 
 ## [0.2.18] - 2027-01-01

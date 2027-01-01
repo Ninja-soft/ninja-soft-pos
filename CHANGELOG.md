@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.21] - 2027-01-01
+
 ### Added
 - **Onboarding por rubro · roles mínimos sugeridos (PRD-19 · ADR-314).** Al terminar la configuración rápida por rubro aparece un paso opcional **Roles del equipo** con los roles que suele necesitar el rubro: peluquería y estética, **Profesional**; restaurante y resto-bar, **Mozo** y **Cocina**; rotisería y dark kitchen, **Cocina**; kiosco, minimarket y retail, **Repositor** (Cajero ya viene de sistema). El dueño elige cuáles crear; se crean como roles propios de nivel Cajero, sin asignarlos a nadie, y si ya hay uno con el mismo nombre no se toca (aplicar dos veces no duplica). Sin la feature `roles_permisos` (plan Business) no se crea nada y se explica que siguen los roles de sistema. RPC nueva `apply_industry_preset_roles` (sólo el dueño, auditada). Migración `20270215120000_prd19_roles_rubro.sql` (no recrea funciones). Sin Edges. Cierra H35.
 - **POS · QR de cobro: escanear el comprobante de un cobro en espera o de una venta pausada (HW-06 · ADR-315).** En el detalle de un cobro en espera y en cada venta pausada, **Comprobante con QR** imprime un ticket (58/80 mm) con un QR interno. Escaneado en la caja con el lector (o tipeado en Caja rápida), abre ese cobro en espera o retoma esa venta pausada. El QR sólo identifica el cobro: el POS lo busca dentro del negocio activo (un QR de otro negocio o de otra sucursal no se abre) y no es el QR de pago del proveedor. Sin migración ni Edges.

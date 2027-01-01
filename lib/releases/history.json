@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.2.21",
+    "date": "2027-01-01",
+    "time": "12:07",
+    "title": "Traslados por Excel, depósito por motivo de devolución y QR de cobro",
+    "changes": [
+      "Importá traslados de stock desde Excel, con vista previa antes de aplicar y opción de deshacer.",
+      "Cada motivo de devolución puede tener su depósito: la mercadería devuelta entra directo ahí.",
+      "Imprimí un comprobante con QR para cobros en espera y ventas pausadas, y retomalos escaneándolo en la caja.",
+      "Al elegir el rubro te sugerimos los roles mínimos del equipo."
+    ]
+  },
+  {
     "version": "0.2.20",
     "date": "2027-01-01",
     "time": "09:14",

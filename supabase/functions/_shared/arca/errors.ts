@@ -166,6 +166,19 @@ export const HUMAN_ERRORS: Record<string, { title: string; action: string }> = {
     title: "La nota de la FCE no tiene la factura asociada",
     action: "Las notas de crédito y débito de una FCE se hacen sobre la FCE aprobada.",
   },
+  // FIS-013 · Factura en moneda extranjera.
+  moneda_sin_cotizacion: {
+    title: "La factura en moneda extranjera no tiene la cotización de la venta",
+    action: "Volvé a pedir la factura en moneda con la cotización cargada y reprocesá.",
+  },
+  cotizacion_no_disponible: {
+    title: "ARCA no informó la cotización de la moneda",
+    action: "Reprocesá más tarde; si sigue, revisá que la moneda exista en ARCA (FEParamGetTiposMonedas).",
+  },
+  cotizacion_fuera_de_rango: {
+    title: "La cotización de ARCA se aleja más del 10 % de la cargada en la venta",
+    action: "Revisá la cotización de la venta (Facturar en moneda extranjera), corregila y reprocesá.",
+  },
   nota_debito_sin_importe: {
     title: "La nota de débito no tiene importe",
     action: "Volvé a hacerla con un importe mayor a cero.",

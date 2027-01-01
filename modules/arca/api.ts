@@ -379,6 +379,14 @@ export const arcaApi = {
       p_customer_id: customerId,
       p_obligado: obligado,
     }),
+  /** FIS-013: factura de la venta en moneda extranjera (código ARCA, p. ej. DOL); null = pesos. */
+  saleSetInvoiceCurrency: (saleId: string, currency: string | null, fx: number | null, payInCurrency = false) =>
+    rpc<{ ok: boolean; changed: boolean; currency: string | null; fx: number | null; documents?: number }>("sale_set_invoice_currency", {
+      p_sale_id: saleId,
+      p_currency: currency,
+      p_fx: fx,
+      p_pay_in_currency: payInCurrency,
+    }),
   deleteCertificate: (id: string) => rpc<{ ok: boolean }>("arca_certificate_delete", { p_id: id }),
 
   documents: async (filter: DocFilter, limit = 50, scope?: MonitorScope): Promise<FiscalDocument[]> => {

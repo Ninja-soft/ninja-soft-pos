@@ -19,8 +19,8 @@ export const ADAPTERS: Record<string, CarrierAdapter> = {
 
 /**
  * false = el adaptador sigue el manual público pero NO se probó contra la API
- * real (LOG-01: Correo Argentino; LOG-03: Envíopack; hasta LOG-H01). Los
- * esqueletos tampoco.
+ * real (LOG-01: Correo Argentino; LOG-02: OCA; LOG-03: Envíopack; hasta
+ * LOG-H01). Los esqueletos tampoco.
  */
 export const ADAPTER_VERIFIED: Record<string, boolean> = {
   simulador: true,

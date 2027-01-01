@@ -11830,3 +11830,49 @@ PLT-02 deja en la respuesta del chat un `pending_action` firmado con HMAC (clave
 ### Rollback
 
 Revert del front (sin botones vuelve a ser sólo vista previa) y redeploy de `ai_assistant` sin la acción. Sin migración que revertir.
+
+## ADR-323: OCA e-Pak por su web service SOAP público: tarifa, centros por CP, orden de retiro, etiqueta PDF, tracking y anulación, detrás del flag de piloto `shipping_oca` (LOG-02 · H122 / F19)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270216170000_log02_oca_epak.sql` · **Edge:** `shipping` · **Base:** ADR-103 (envíos y logística), ADR-310 (LOG-01, flag de piloto por logística), ADR-320 (LOG-03, esqueleto con flag aparece para cotizar)
+
+### Contexto
+
+`_shared/shipping/oca.ts` era un `skeletonAdapter` con métodos "A CONFIRMAR" (`Oep_TrackEPak.asmx`). La fuente pública y oficial es **OCA Developers, sección e-Pak**: https://developers.oca.com.ar/epak.html (versión en inglés https://developers.oca.com.ar/epakenglish.html), consultada el 2027-01-01. **La página no publica número de versión**; el contrato es el WSDL público del servicio (`https://webservice.oca.com.ar/ePak_tracking/Oep_TrackEPak.asmx?wsdl`, namespace `#Oca_e_Pak`). Documenta métodos, parámetros, el XML del alta (`ROWS` > `cabecera ver="2.0"` > `origenes/origen/envios/envio/destinatario/paquetes/paquete`), los códigos de anulación y un ambiente QA (`https://integraciones.ocadev.com.ar/epak_tracking_test/Oep_TrackEPak.asmx`). **No muestra las respuestas** (son DataSet .NET). No tenemos credenciales y no se llamó a OCA en ningún momento.
+
+### Decisión
+
+1. **Cliente SOAP mínimo sin dependencias** (`_shared/shipping/soap.ts`): sobre SOAP 1.1 armado a mano (`SOAPAction: "#Oca_e_Pak/<Método>"`, valores escapados) y un parser XML propio (nombres locales, atributos, CDATA, entidades XML y numéricas). **Rechaza `<!DOCTYPE>`/`<!ENTITY>`** (nada de entidades externas), tope de 16 MB y de profundidad. `dataSetRows` lee las filas del `diffgr:diffgram`. Un **SOAP Fault** (HTTP 500 de ASMX) se convierte en un `CarrierError` con el `faultstring` **legible** (sin "Server was unable to process request. --->", sin el tipo de excepción ni la traza): `soap:Client` → `validation`; `soap:Server` → `carrier_unavailable` reintentable en consultas. Un Fault es una respuesta definitiva, no queda en duda; un corte, un 5xx sin Fault o una respuesta que no es SOAP en el alta **sí** quedan en duda. Como SOAP siempre es POST, un corte en una consulta se marca reintentable.
+2. **Métodos de la doc, sin inventar:** `Tarifar_Envio_Corporativo` (peso total, **volumen en m³**, CP de 4 dígitos, cantidad, valor declarado entero, CUIT con guiones, operativa) una vez por operativa configurada (domicilio y sucursal; `service_code` = operativa); `GetCentrosImposicionConServiciosByCP` (sólo centros con "Entrega de paquetes", que la doc dice que son los únicos destinos válidos; campos con espacios de relleno recortados); `IngresoORMultiplesRetiros_v2` con `ConfirmarRetiro = true` (el alta agenda el retiro del próximo día hábil con la franja elegida, o entrega en una sucursal de origen con `idcentroimposicionorigen`); `GetPdfDeEtiquetasPorOrdenOrNumeroEnvio` (A4) o `…ParaEtiquetadora` (10x15) → PDF en Base64; `Tracking_Pieza` (por número de envío de 19 dígitos); `AnularOrdenGenerada` (100 ok, 110 credenciales, 120 `not_found`, 130 `not_supported`).
+3. **Forma de las respuestas A CONFIRMAR:** la doc no la muestra; se leen las columnas del DataSet tal como las registran los clientes comunitarios (`oca-epak` de ombulabs, VCR cassettes; `ocaclient`, `oca-php-api`): `Total`/`Precio`/`PlazoEntrega`/`Ambito`; `DetalleIngresos.OrdenRetiro`/`NumeroEnvio`, `DetalleRechazos.Motivo`; `Desdcripcion_Estado` (sic)/`Descripcion_Motivo`/`SUC`/`fecha`; `IdResult`/`Mensaje`. La lectura es tolerante (mayúsculas, columnas faltantes) y un alta sin orden de retiro queda en duda.
+4. **Lo no documentado → `not_supported`:** ZPL (`ObtenerEtiquetasZPL` existe pero la doc no describe su respuesta) y webhooks (no existen). La doc no ofrece un método público para validar usuario y contraseña ni para buscar una orden por remito: la **prueba de conexión tarifa** con el CUIT y cada operativa (DataSet vacío = datos inválidos) y avisa que el usuario se valida en el primer alta; un alta en duda no se reintenta sola (se revisa en e-Pak, como Andreani). `nroremito` = id del envío sin guiones, 30 caracteres.
+5. **Seguimiento por polling** con el worker existente: `track = true` (la doc no limita la consulta), así `shipping_track_schedule` lo encola. Sin número de envío → `not_ready`.
+6. **Capacidades:** quote, label (PDF), points, track, cancel y pickup en true, webhooks false: **coinciden con la semilla** de `20261110300100`; la migración las reafirma en forma explícita.
+7. **Ambiente de prueba:** la conexión en modo prueba usa el QA de OCA (la doc publica usuario y cuenta de prueba, que el dueño carga; no se hardcodean). Producción y QA por HTTPS (la doc lista HTTPS para todos los métodos; `http://` sólo en el ejemplo del WSDL).
+8. **Texto del XML saneado:** la doc pide evitar `| & < >`; se reemplazan por espacio y se recortan los largos máximos de la doc. Provincia por nombre (CABA "Capital Federal", PBA "Buenos Aires" para no pasar de 30).
+9. **Rollout apagado, como LOG-01/LOG-03:** `oca` **sigue en `skeleton`**, la guía mantiene "Próximamente" hasta LOG-H01 y `ADAPTER_VERIFIED.oca = false`. Flag per_tenant **`shipping_oca`** (default false; `'shipping_' || key` de `shipping_providers`). `shipping_pilot_flag_on` / `_shipping_feature_check` (20270214120000) y `shipping_effective_connections` (20270216140000) ya son genéricas: **ninguna función SQL se redefine**, no cambian `grants.expected.json` ni el manifiesto de roles. La key de plan `oca` (OPTIONAL, Pro+, ADR-103) se sigue exigiendo.
+10. **Credenciales en `shipping_secrets`** (`username`, `password`); en la config: `cuit`, `account_number`, `operativa_door`, `operativa_branch`, `cost_center`, `pickup_slot`, `origin_branch_id`, `label_size` y los campos de origen/remitente comunes.
+
+### Alternativas descartadas
+
+- **Binding HTTP GET/POST de ASMX** (form-urlencoded): la doc lo admite, pero la tarjeta pide SOAP y el Fault da un error estructurado.
+- **Librería XML (xml2js, fast-xml-parser, deno_dom):** dependencia nueva para leer DataSets planos; el parser propio es chico, sin DTD y corre igual en Deno y Vitest.
+- **`IngresoOR` (v1) o `IngresoORMultiplesRetiros` sin v2:** la doc actual los deja para e-Pak Salud; el alta general es `_v2` con el XML `ver="2.0"`.
+- **`GetEpackUser` para validar el login:** está en el WSDL pero no en la doc pública.
+- **Pasar `oca` a `active`:** habilitaría un adaptador no probado para todos los negocios Pro.
+
+### Deuda y riesgos
+
+- **LOG-H01:** validar con el QA de OCA y una cuenta real (tarifa, centros, alta `_v2` y su respuesta, etiqueta, tracking, anulación y su DataSet) y recién ahí pasar a `active`, sacar "Próximamente" y marcar `verified: true`.
+- Los nombres de parámetros siguen el WSDL (`xml_Datos`, `IdOrdenRetiro`, `CUIT` en `Tracking_Pieza`, `Cuit` en la tarifa); la doc los escribe con otra capitalización (`XML_Datos`, `idOrdenRetiro`). ASMX distingue mayúsculas: a confirmar en LOG-H01.
+- `Tracking_Pieza` no figura en la versión en español de la doc (sí en la inglesa y en el WSDL). Los estados se mapean por texto; `Tracking_Pieza_ConIdEstado` daría un id estable pero no está documentado.
+- `valor` del paquete va en 0 (la doc lo pide sólo con seguro de OCA); el valor declarado sí va en la tarifa.
+- ZPL llega cuando OCA documente la respuesta de `ObtenerEtiquetasZPL` (HW-04 ya imprime ZPL).
+- La UI de Configuración > Envíos sigue tratando `skeleton` como "Próximamente" aun con el flag prendido (misma deuda que ADR-310 y ADR-320).
+
+### Verificación
+
+`tests/unit/shippingOca.test.ts` (20 casos: fuente, hosts QA/producción por HTTPS, guía, migración; sobre SOAP y SOAPAction; parser con DataSet, entidades, DTD rechazado y XML roto; **SOAP Fault legible** de servidor y de cliente; cortes en consulta y alta; config y CUIT; tarifa en m³; XML del alta; validaciones antes de escribir; estados; prueba de conexión; cotización ordenada; centros; alta, rechazo y en duda; etiqueta A4/10x15, "no pages" y ZPL; tracking; anulación 100/130/110) y `tests/unit/shippingCatalog.test.ts` (capacidades de la semilla con el update de LOG-02; la base de esqueletos se prueba con uno sintético). Fixtures XML en `tests/fixtures/shipping/oca.ts`. Todo con fetch falso: nunca se llama a OCA.
+
+### Rollback
+
+Migración nueva que borre la fila `shipping_oca` de `feature_flags` (cascadea los overrides); revertir el adaptador al esqueleto y redeployar `shipping`.

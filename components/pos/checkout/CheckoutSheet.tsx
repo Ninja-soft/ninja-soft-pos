@@ -352,10 +352,18 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     () => (hasAccountLine ? tenders.filter((t) => t.flow !== "account") : tenders),
     [tenders, hasAccountLine],
   );
+  // PAY-18: respaldo sugerido tras la caída de un proveedor (config.fallback
+  // del medio). Sólo lo pone primero: el cajero lo elige, nunca se cobra solo.
+  const [suggestedId, setSuggestedId] = useState<string | null>(null);
   // Selector: favoritos arriba y grupos ocultos fuera (pos_layout.checkout).
   const sections = useMemo(
-    () => checkoutSections(usable, prefs, { favorites: checkout.favorites, hiddenGroups: checkout.hiddenGroups }),
-    [usable, prefs, checkout.favorites, checkout.hiddenGroups],
+    () =>
+      checkoutSections(usable, prefs, {
+        favorites: checkout.favorites,
+        hiddenGroups: checkout.hiddenGroups,
+        suggested: suggestedId,
+      }),
+    [usable, prefs, checkout.favorites, checkout.hiddenGroups, suggestedId],
   );
   // Todos los medios usables (también los de grupos ocultos: un medio fijado
   // en el carrito abre la hoja aunque su grupo no se muestre en el selector).
@@ -484,6 +492,7 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     setExtrasOpen(Boolean(restore?.warrantyId || initialWarrantyId || restore?.tipPct != null || restore?.tipCustom || restore?.professionalId));
     setPauseNotice(null);
     setElectronic(null);
+    setSuggestedId(null);
     setTerminalCharge(null);
     setConfirmLeave(false);
     setTransferAccId(transfer?.defaultAccountId ?? null);
@@ -863,6 +872,7 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
   function commit() {
     if (!active || !canCommit) return;
     if (isElectronic) {
+      setSuggestedId(null);
       setElectronic({ tender: active, amount: settle.amount });
       return;
     }
@@ -2168,7 +2178,9 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
           amount: electronic.amount,
           onApproved: onElectronicApproved,
           onClose: () => setElectronic(null),
-          onTryOther: () => {
+          onTryOther: (kind) => {
+            // PAY-18: con el proveedor caído, el respaldo configurado va primero.
+            setSuggestedId(kind === "provider_down" ? (electronic.tender.fallbackTenderId ?? null) : null);
             setElectronic(null);
             setActiveId(null);
             setView("tenders");

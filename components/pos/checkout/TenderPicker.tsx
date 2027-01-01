@@ -75,7 +75,8 @@ function blocksOf(sections: CheckoutSection[], channelChips: boolean): Block[] {
         rows: runs.filter((r) => r.length > 1).map((r) => ({ ...s, label: r[0]!.brandLabel, tenders: r })),
         tenders: runs.filter((r) => r.length === 1).flat(),
       });
-    } else if (s.key === "favorites" || s.key === "wallets") {
+    } else if (s.key === "suggested" || s.key === "favorites" || s.key === "wallets") {
+      // PAY-18: el respaldo sugerido va en su grilla, arriba de todo.
       out.push({ kind: "grid", key: s.key, label: s.label, tenders: s.tenders, wallets: s.key === "wallets" });
     } else {
       // Todos los simples en una sola grilla, donde aparece el primero.
@@ -84,8 +85,8 @@ function blocksOf(sections: CheckoutSection[], channelChips: boolean): Block[] {
       else out.push({ kind: "grid", key: "main", label: null, tenders: [...s.tenders], wallets: false });
     }
   }
-  // Rótulo "Medios" sólo cuando hay favoritos arriba (para separarlos).
-  if (out[0]?.key === "favorites") {
+  // Rótulo "Medios" sólo cuando hay favoritos (o el respaldo) arriba.
+  if (out[0]?.key === "favorites" || out[0]?.key === "suggested") {
     for (const b of out) if (b.kind === "grid" && b.label === null) b.label = "Otros medios";
   }
   return out;

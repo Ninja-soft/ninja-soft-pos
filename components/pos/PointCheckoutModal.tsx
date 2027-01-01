@@ -186,9 +186,10 @@ export function PointCheckoutModal({
   onOpenChange: (o: boolean) => void;
   /**
    * PAY-13: "Probar otro medio" tras un rechazo o el proveedor caído. Vuelve a
-   * la lista de medios de la hoja; sin esto, cierra el modal.
+   * la lista de medios de la hoja; sin esto, cierra el modal. PAY-18: recibe el
+   * tipo de falla para que la hoja sugiera el respaldo si el proveedor cayó.
    */
-  onTryOther?: () => void;
+  onTryOther?: (kind?: ChargeOutcome["kind"]) => void;
   base: number;
   onApproved: (
     reference: string,
@@ -637,7 +638,7 @@ export function PointCheckoutModal({
             {outcome?.suggestFallback && (
               // Vuelve a la hoja con el carrito, el cliente y los pagos ya
               // confirmados; el cajero elige otro medio.
-              <Button onClick={() => (onTryOther ? onTryOther() : onOpenChange(false))}>
+              <Button onClick={() => (onTryOther ? onTryOther(outcome?.kind) : onOpenChange(false))}>
                 Probar otro medio
               </Button>
             )}

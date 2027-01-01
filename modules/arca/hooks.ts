@@ -288,3 +288,24 @@ export function usePlatformMutations() {
     }),
   };
 }
+
+// ---------------------------------------------------------------------------
+// FIS-015 · FCE MiPyME (detrás del flag arca_fce; la base lo exige).
+// ---------------------------------------------------------------------------
+export function useFceState(enabled = true) {
+  return useQuery({ queryKey: [...KEY, "fce"], queryFn: arcaApi.fceGet, enabled, staleTime: 30_000 });
+}
+
+export function useFceMutations() {
+  const qc = useQueryClient();
+  return {
+    save: useMutation({
+      mutationFn: arcaApi.fceSave,
+      onSuccess: () => void qc.invalidateQueries({ queryKey: [...KEY, "fce"] }),
+    }),
+    setCustomer: useMutation({
+      mutationFn: (v: { customerId: string; obligado: boolean }) => arcaApi.customerSetFceObligado(v.customerId, v.obligado),
+      onSuccess: () => void qc.invalidateQueries({ queryKey: ["customers"] }),
+    }),
+  };
+}

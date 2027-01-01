@@ -682,7 +682,8 @@ export interface LibroResult {
   files: Array<{ name: string; content: string }>;
 }
 
-const NC_TIPOS = new Set([3, 8, 13, 53, 21]);
+// FIS-015: también las NC FCE MiPyME (203, 208, 213).
+const NC_TIPOS = new Set([3, 8, 13, 53, 21, 203, 208, 213]);
 
 function side(rows: Array<LibroVenta | LibroCompra>): LibroSideSummary {
   return rows.reduce<LibroSideSummary>(

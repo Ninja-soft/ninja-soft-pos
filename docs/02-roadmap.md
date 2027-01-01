@@ -1371,7 +1371,7 @@ Objetivo: que el sistema **registre lo que exige la normativa argentina y le ent
   - [x] Decisión automática del tipo de comprobante: A, B, C, M según emisor y receptor; tope de identificación del consumidor final como parámetro con vigencia. *(ADR-068 y ADR-072)*
   - [x] Condición frente al IVA del receptor informada en WSFE; arrays `AlicIva` y `Tributos` (internos, percepciones) desde H103 y H105; ids desde `FEParamGetTiposIva` y `FEParamGetTiposTributos`. *(ADR-072; las tablas se consultan desde el asistente)*
   - [~] Moneda extranjera (`MonId`, `MonCotiz`); conceptos de servicios con fechas; comprobantes asociados en NC y ND. *(Conceptos de servicios con fechas y comprobantes asociados en NC hechos, ADR-072 `_shared/arca/wsfe.ts`; faltan moneda extranjera (hoy `MonId` PES) y notas de débito.)*
-  - [ ] **Factura de Crédito Electrónica MiPyME** (Ley 27.440, tipos 201 a 213): monto mínimo, CBU, aceptación o rechazo, vínculo con cuenta corriente.
+  - [~] **Factura de Crédito Electrónica MiPyME** (Ley 27.440, tipos 201 a 213): monto mínimo, CBU, aceptación o rechazo, vínculo con cuenta corriente. *(Emisión 201 a 213 con monto mínimo con vigencia, CBU, alias, transferencia y vencimiento hecha detrás del flag `arca_fce`, apagado: FIS-015 · ADR-307; faltan homologación (FIS-018) y aceptación o rechazo con cuenta corriente (FIS-016).)*
   - [ ] **Factura E** de exportación (WSFEX) con incoterm y permiso de embarque.
   - [x] QR fiscal en el impreso, CAEA de contingencia por PV, almacenamiento del request y response. *(ADR-072)*
   - [ ] *Criterio:* el sistema emite A, B, C, NC, FCE y E en homologación con percepciones e internos y todas cierran contra el Libro IVA.
@@ -1919,7 +1919,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
 | **F16** | 4/59 | 32 | 23 | 7% | 34% |
 | **F17** | 104/135 | 18 | 13 | 77% | 84% |
-| **F18** | 43/114 | 54 | 17 | 38% | 61% |
+| **F18** | 43/114 | 55 | 16 | 38% | 62% |
 | **F19** | 5/15 | 2 | 8 | 33% | 40% |
 | **F20** | 38/81 | 0 | 43 | 47% | 47% |
 | **F21** | 3/4 | 0 | 1 | 75% | 75% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 755/1351 | 313 | 283 | 56% | 67% |
+| **Total** | 755/1351 | 314 | 282 | 56% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

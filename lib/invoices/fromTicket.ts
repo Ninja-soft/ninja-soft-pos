@@ -57,8 +57,9 @@ export function docOptions(style: ResolvedInvoiceStyle, extra: FromTicketOptions
 
 function classOf(label: string): InvoiceClass {
   const l = label.toLowerCase();
-  if (l.includes("crédito") || l.includes("credito")) return "nota_credito";
-  if (l.includes("débito") || l.includes("debito")) return "nota_debito";
+  // FIS-015: "Factura de Crédito Electrónica MiPyMEs (FCE)" es una factura.
+  if (/nota de cr[ée]dito/.test(l)) return "nota_credito";
+  if (/nota de d[ée]bito/.test(l)) return "nota_debito";
   return "factura";
 }
 

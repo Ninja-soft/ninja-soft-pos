@@ -50,6 +50,12 @@ export interface CbteAsoc {
   CbteFch?: string | null;
 }
 
+/** Dato opcional de FECAEDetRequest (Opcionales/Opcional: Id y Valor, FEParamGetTiposOpcional). */
+export interface Opcional {
+  Id: string;
+  Valor: string;
+}
+
 /** Período de los comprobantes asociados (NC/ND sin CbtesAsoc, PLT-53). */
 export interface PeriodoAsoc {
   FchDesde: string; // AAAAMMDD
@@ -72,6 +78,14 @@ export interface CbteDetalle extends Breakdown {
   CbtesAsoc?: CbteAsoc[];
   /** PLT-53: NC financiera sin factura asociada (ARCA pide CbtesAsoc o PeriodoAsoc). */
   PeriodoAsoc?: PeriodoAsoc;
+  /**
+   * FIS-015 (FCE MiPyME): "factura" (201/206/211) informa FchVtoPago siempre,
+   * aunque el concepto sea productos; "nota" (NC/ND 202/203, 207/208,
+   * 212/213) no lo informa nunca. undefined = comprobante común.
+   */
+  Fce?: "factura" | "nota";
+  /** FIS-015: datos opcionales (FCE: 2101 CBU, 2102 alias, 27 transferencia, 22 anulación). */
+  Opcionales?: Opcional[];
   /** Sólo CAEA (FECAEARegInformativo). */
   CAEA?: string;
   CbteFchHsGen?: string;
@@ -120,6 +134,17 @@ function asocXml(a: CbteAsoc[] | undefined): string {
   );
 }
 
+// FIS-015: en el WSDL, Opcionales va después de Iva y antes de Compradores y
+// PeriodoAsoc.
+function opcionalesXml(o: Opcional[] | undefined): string {
+  if (!o || o.length === 0) return "";
+  return (
+    `<ar:Opcionales>` +
+    o.map((x) => `<ar:Opcional><ar:Id>${escapeXml(x.Id)}</ar:Id><ar:Valor>${escapeXml(x.Valor)}</ar:Valor></ar:Opcional>`).join("") +
+    `</ar:Opcionales>`
+  );
+}
+
 // En el WSDL de FEDetRequest, PeriodoAsoc va después de Iva (y de Opcionales y
 // Compradores, que no se mandan) y antes de los campos propios del CAEA.
 function periodoXml(p: PeriodoAsoc | undefined): string {
@@ -130,6 +155,9 @@ function periodoXml(p: PeriodoAsoc | undefined): string {
 /** Cuerpo de FECAEDetRequest / FECAEADetRequest en el orden del WSDL. */
 export function detalleXml(d: CbteDetalle, tag = "FECAEDetRequest"): string {
   const serv = d.Concepto === 2 || d.Concepto === 3;
+  // FIS-015: la factura FCE informa siempre el vencimiento del pago (10163);
+  // la NC/ND FCE no, salvo de anulación (10175), que todavía no se emite.
+  const vtoPago = d.Fce === "factura" ? true : d.Fce === "nota" ? false : serv;
   return (
     `<ar:${tag}>` +
     `<ar:Concepto>${d.Concepto}</ar:Concepto>` +
@@ -146,15 +174,16 @@ export function detalleXml(d: CbteDetalle, tag = "FECAEDetRequest"): string {
     `<ar:ImpIVA>${amt(d.ImpIVA)}</ar:ImpIVA>` +
     (serv
       ? `<ar:FchServDesde>${d.FchServDesde ?? d.CbteFch}</ar:FchServDesde>` +
-        `<ar:FchServHasta>${d.FchServHasta ?? d.CbteFch}</ar:FchServHasta>` +
-        `<ar:FchVtoPago>${d.FchVtoPago ?? d.CbteFch}</ar:FchVtoPago>`
+        `<ar:FchServHasta>${d.FchServHasta ?? d.CbteFch}</ar:FchServHasta>`
       : "") +
+    (vtoPago ? `<ar:FchVtoPago>${d.FchVtoPago ?? d.CbteFch}</ar:FchVtoPago>` : "") +
     `<ar:MonId>${escapeXml(d.MonId)}</ar:MonId>` +
     `<ar:MonCotiz>${d.MonCotiz}</ar:MonCotiz>` +
     (d.CondicionIVAReceptorId ? `<ar:CondicionIVAReceptorId>${d.CondicionIVAReceptorId}</ar:CondicionIVAReceptorId>` : "") +
     asocXml(d.CbtesAsoc) +
     tributosXml(d.Tributos) +
     ivaXml(d.Iva) +
+    opcionalesXml(d.Opcionales) +
     periodoXml(d.PeriodoAsoc) +
     (d.CAEA ? `<ar:CAEA>${escapeXml(d.CAEA)}</ar:CAEA>` : "") +
     (d.CbteFchHsGen ? `<ar:CbteFchHsGen>${escapeXml(d.CbteFchHsGen)}</ar:CbteFchHsGen>` : "") +

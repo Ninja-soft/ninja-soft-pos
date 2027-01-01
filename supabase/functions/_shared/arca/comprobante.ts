@@ -34,11 +34,106 @@ export const CBTE_LABEL: Record<number, string> = {
   11: "Factura C", 12: "Nota de débito C", 13: "Nota de crédito C",
   51: "Factura M", 52: "Nota de débito M", 53: "Nota de crédito M",
   19: "Factura E", 20: "Nota de débito E", 21: "Nota de crédito E",
+  // FIS-015: FCE MiPyME (la leyenda va en el nombre: ticket, PDF y monitor).
+  201: "Factura de Crédito Electrónica MiPyMEs (FCE) A",
+  202: "Nota de débito electrónica MiPyMEs (FCE) A",
+  203: "Nota de crédito electrónica MiPyMEs (FCE) A",
+  206: "Factura de Crédito Electrónica MiPyMEs (FCE) B",
+  207: "Nota de débito electrónica MiPyMEs (FCE) B",
+  208: "Nota de crédito electrónica MiPyMEs (FCE) B",
+  211: "Factura de Crédito Electrónica MiPyMEs (FCE) C",
+  212: "Nota de débito electrónica MiPyMEs (FCE) C",
+  213: "Nota de crédito electrónica MiPyMEs (FCE) C",
 };
 
 export function letterOfTipo(tipo: number): Letter | null {
   for (const [l, m] of Object.entries(TIPOS)) if (Object.values(m).includes(tipo)) return l as Letter;
+  // FIS-015: FCE MiPyME (201 a 213).
+  for (const [l, m] of Object.entries(FCE_TIPOS)) if (Object.values(m).includes(tipo)) return l as Letter;
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// FIS-015 · FCE MiPyME (Ley 27.440, RG 4367). Espejo de arca_fce_cbte_tipo y
+// _arca_fce_applies (SQL, migración 20270213130000). Códigos de
+// FEParamGetTiposCbte: 201/202/203 A, 206/207/208 B, 211/212/213 C.
+// ---------------------------------------------------------------------------
+export type FceLetter = "A" | "B" | "C";
+
+export const FCE_TIPOS: Record<FceLetter, Record<CbteKind, number>> = {
+  A: { factura: 201, nd: 202, nc: 203 },
+  B: { factura: 206, nd: 207, nc: 208 },
+  C: { factura: 211, nd: 212, nc: 213 },
+};
+
+/** Leyenda que imprimen el ticket y el PDF de una FCE. */
+export const FCE_LEGEND = "Factura de Crédito Electrónica MiPyMEs (FCE)";
+
+export function fceTipoFor(letter: string | null | undefined, kind: CbteKind): number | null {
+  if (!letter || !(letter in FCE_TIPOS)) return null;
+  return FCE_TIPOS[letter as FceLetter][kind];
+}
+
+export function isFceTipo(tipo: number | null | undefined): boolean {
+  return tipo != null && Object.values(FCE_TIPOS).some((m) => Object.values(m).includes(tipo));
+}
+
+/** Factura FCE (201/206/211): lleva CBU, transferencia y vencimiento del pago. */
+export function isFceFactura(tipo: number | null | undefined): boolean {
+  return tipo === 201 || tipo === 206 || tipo === 211;
+}
+
+export interface FceInput {
+  /** Flag de rollout `arca_fce` del negocio (override → default → false). */
+  flag: boolean;
+  /** arca_settings.fce_enabled: el emisor es MiPyME y emite FCE. */
+  enabled: boolean;
+  cbu: string | null | undefined;
+  letter: string | null | undefined;
+  /** DocTipo del receptor (80 = CUIT). */
+  docTipo: number | null | undefined;
+  /** customers.fce_obligado. */
+  obligado: boolean;
+  amount: number;
+  /** fce_min_amount vigente (0 o null = sin configurar). */
+  min: number | null | undefined;
+}
+
+/** ¿La factura sale como FCE? Espejo de _arca_fce_applies. */
+export function fceApplies(i: FceInput): boolean {
+  return (
+    i.flag &&
+    i.enabled &&
+    /^\d{22}$/.test(i.cbu ?? "") &&
+    (i.letter === "A" || i.letter === "B" || i.letter === "C") &&
+    i.docTipo === 80 &&
+    i.obligado &&
+    (i.min ?? 0) > 0 &&
+    i.amount >= (i.min ?? 0)
+  );
+}
+
+/**
+ * Tipo del comprobante (espejo del trigger fiscal_documents_fce): la factura
+ * es FCE si fceApplies; una NC/ND sigue a su factura asociada (FCE → FCE,
+ * aunque el flag se haya apagado después).
+ */
+export function decideCbteTipo(
+  kind: CbteKind,
+  letter: string | null | undefined,
+  o: { fce?: FceInput | null; assocFce?: boolean },
+): number | null {
+  if (kind === "factura") return o.fce && fceApplies(o.fce) ? fceTipoFor(letter, "factura") : cbteTipoFor(letter, "factura");
+  return o.assocFce ? fceTipoFor(letter, kind) : cbteTipoFor(letter, kind);
+}
+
+/** CBU (BCRA): 22 dígitos y los dos dígitos verificadores. Espejo de _cbu_valid. */
+export function cbuValid(cbu: string | null | undefined): boolean {
+  const s = String(cbu ?? "");
+  if (!/^\d{22}$/.test(s)) return false;
+  const d = [...s].map(Number);
+  const check = (digits: number[], w: number[]) => (10 - (digits.reduce((t, x, i) => t + x * w[i]!, 0) % 10)) % 10;
+  return check(d.slice(0, 7), [7, 1, 3, 9, 7, 1, 3]) === d[7] && check(d.slice(8, 21), [3, 9, 7, 1, 3, 9, 7, 1, 3, 9, 7, 1, 3]) === d[21];
 }
 
 /** El emisor discrimina IVA (responsable inscripto o sin configurar). */
@@ -117,6 +212,50 @@ export function serviceDates(
   let vto = isoToYmd(sale.payment_due) ?? cbteFch;
   if (vto < cbteFch) vto = cbteFch;
   return { desde, hasta, vto };
+}
+
+/**
+ * FIS-015: vencimiento del pago de una factura FCE (FchVtoPago, AAAAMMDD): el
+ * de la venta si lo tiene y no es anterior al comprobante; si no, la fecha del
+ * comprobante más los días del negocio (arca_settings.fce_payment_days).
+ */
+export function fceVtoPago(paymentDue: string | null | undefined, cbteFch: string, days: number | null | undefined): string {
+  const due = isoToYmd(paymentDue);
+  if (due && due >= cbteFch) return due;
+  return addDaysYmd(cbteFch, Math.max(0, Math.trunc(Number(days ?? 30)) || 0));
+}
+
+/** Datos de la FCE congelados en el comprobante (fiscal_documents.fce_*). */
+export interface FceDoc {
+  fce?: boolean | null;
+  cbte_tipo?: number | null;
+  fce_cbu?: string | null;
+  fce_alias?: string | null;
+  fce_transfer?: string | null;
+  fce_anulacion?: boolean | null;
+}
+
+/**
+ * FIS-015: Opcionales del WSFEv1 para una FCE ("Manuales para el
+ * desarrollador · Facturación Electrónica RG 4291 · Proyecto FE v4.0",
+ * validaciones 10162 a 10175 y 10214 a 10216):
+ *   factura 201/206/211 → 2101 CBU del emisor (obligatorio, 10168), 2102
+ *                          alias (si hay, 10166) y 27 transferencia SCA o
+ *                          ADC (obligatorio, 10216); nunca 22 (10171);
+ *   NC/ND FCE           → sólo 22 anulación S / N (obligatorio, 10173; sin
+ *                          CBU, alias ni transferencia, 10172). "S" sólo si
+ *                          el comprador rechazó la FCE (10154).
+ * Comprobante común → [].
+ */
+export function fceOpcionales(d: FceDoc): { Id: string; Valor: string }[] {
+  if (!d.fce || !isFceTipo(d.cbte_tipo)) return [];
+  if (isFceFactura(d.cbte_tipo)) {
+    const out = [{ Id: "2101", Valor: String(d.fce_cbu ?? "") }];
+    if (d.fce_alias) out.push({ Id: "2102", Valor: d.fce_alias });
+    out.push({ Id: "27", Valor: d.fce_transfer === "ADC" ? "ADC" : "SCA" });
+    return out;
+  }
+  return [{ Id: "22", Valor: d.fce_anulacion ? "S" : "N" }];
 }
 
 /**

@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Importaciones · traslados de stock por Excel con revisión previa (PRD-16 · ADR-313).** En **Importar y exportar → Traslados de stock** se arman muchos traslados de una vez con una planilla: origen, destino, SKU o código de barras, cantidad, referencia y nota. Las filas con el mismo origen, destino y referencia van en el mismo traslado. Entre sucursales queda **enviado** (programado, o esperando aprobación si el negocio la pide); entre depósitos de la misma sucursal queda **en tránsito**. Nunca se recibe solo: despachar y recibir siguen siendo manuales, y el stock se mueve por el circuito de siempre. Antes de guardar, la revisión dice cuántos traslados y líneas se arman y qué fila tiene error (p. ej. un SKU que no existe). Queda auditado por lote y se puede **deshacer** desde el Historial de importaciones (cancela los traslados que nadie despachó ni recibió). Migración `20270215110000_prd16_importar_traslados.sql` (antes de aplicar en prod, verificar el md5 de `_import_revert_other`).
+
 ---
 
 ## [0.2.20] - 2027-01-01

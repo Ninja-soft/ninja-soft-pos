@@ -188,6 +188,10 @@ function RevertDialog({ batch, onClose }: { batch: ImportBatch; onClose: () => v
             {!result && (batch.entity === "stock" || batch.entity === "warehouse_stock") && (
               <> El stock no se reescribe: se registra un movimiento que compensa lo que cargó la importación.</>
             )}
+            {/* PRD-16: deshacer un traslado importado = cancelarlo. */}
+            {!result && batch.entity === "stock_transfers" && (
+              <> Cada traslado se cancela como si lo cancelaras a mano; los que ya se despacharon o recibieron no se tocan.</>
+            )}
           </Callout>
         )}
         {listed.length > 0 && (

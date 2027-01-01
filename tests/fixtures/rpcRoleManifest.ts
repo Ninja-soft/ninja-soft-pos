@@ -213,6 +213,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "import_return_reasons(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
   "import_stock(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
   "import_stock_adjustments(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
+  "import_stock_transfers(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "manager" },
   "import_stores(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },
   "import_suppliers(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "manager" },
   "import_warehouse_stock(p_rows jsonb, p_apply boolean, p_file_name text)": { min: "cashier" },

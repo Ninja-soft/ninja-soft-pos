@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Pencil,
   Printer,
+  QrCode,
   RefreshCw,
   Share2,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
 import { ThemedLogo } from "@/components/ui/ThemedLogo";
 import { LocalQr } from "@/components/pos/LocalQr";
+import { PosCodeTicketModal, pendingTicketData, type PosCodeTicketData } from "@/components/pos/PosCodeTicket";
 import { SharePanel } from "@/components/pending-charges/SharePanel";
 import { paymentIcon } from "@/lib/payments/logos";
 import { formatCurrency, formatRelative } from "@/lib/utils/format";
@@ -165,6 +167,8 @@ export function PendingChargeDetail({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [editData, setEditData] = useState(false);
+  // HW-06: comprobante con el QR interno para retomarlo escaneando.
+  const [codeTicket, setCodeTicket] = useState<PosCodeTicketData | null>(null);
   const [form, setForm] = useState({ name: "", email: "", phone: "", notes: "" });
 
   const names = useMemo(() => {
@@ -463,6 +467,11 @@ export function PendingChargeDetail({
                   <RefreshCw size={14} aria-hidden /> Registrar la venta igual
                 </Button>
               )}
+              {(status === "waiting" || status === "expired") && (
+                <Button size="sm" variant="secondary" onClick={() => setCodeTicket(pendingTicketData(c))}>
+                  <QrCode size={14} aria-hidden /> Comprobante con QR
+                </Button>
+              )}
               {actions?.edit && onEditInPos && (
                 <Button size="sm" variant="secondary" onClick={() => onEditInPos(c)}>
                   <Pencil size={14} aria-hidden /> Editar en el POS
@@ -515,6 +524,8 @@ export function PendingChargeDetail({
           </div>
         )}
       </Modal>
+
+      <PosCodeTicketModal data={codeTicket} onOpenChange={(o) => !o && setCodeTicket(null)} />
 
       <ConfirmDialog
         open={cancelOpen}

@@ -12,6 +12,7 @@ import { withSupervisor } from "@/modules/security/supervisor";
 import { priceDeviationPct } from "@/lib/pos/priceMismatch";
 import { effectivePlans } from "@/lib/payments/planScope";
 import { getnetSlotsOf } from "@/lib/payments/getnetSlots";
+import { readFallbackConfig } from "@/lib/pos/tenders";
 import { parseOfflinePolicy, type OfflinePolicy } from "@/lib/pos/offline/policy";
 import { planRpc, type PlanPayload } from "@/lib/stock/fulfillment";
 import type { TaloRefundRow } from "@/lib/payments/talo";
@@ -1036,6 +1037,8 @@ export const posApi = {
       surcharge_pct: number;
       merchant_numbers: Partial<Record<string, string>>;
       plan_mode: string | null;
+      /** PAY-18: config.fallback (medio de respaldo si el proveedor no responde). */
+      fallback: string | null;
       /** Sólo 'getnet' (ADR-069): Web Checkout y Checkout API cargados. */
       web_checkout_connected?: boolean;
       checkout_api_connected?: boolean;
@@ -1061,6 +1064,7 @@ export const posApi = {
       merchant_numbers:
         ((r.config as { merchant_numbers?: Partial<Record<string, string>> } | null)?.merchant_numbers) ?? {},
       plan_mode: (r.config as { plan_mode?: string } | null)?.plan_mode ?? null,
+      fallback: readFallbackConfig(r.config),
       ...(r.provider_key === "getnet"
         ? (() => {
             const slots = getnetSlotsOf(r.config as Record<string, unknown> | null);

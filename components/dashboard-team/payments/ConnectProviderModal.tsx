@@ -339,6 +339,7 @@ export function ConnectProviderModal({
   getnetSlots,
   getnetOwnCheckout = false,
   onClearSlot,
+  fallbackSlot,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -368,6 +369,8 @@ export function ConnectProviderModal({
   getnetOwnCheckout?: boolean;
   /** Getnet: borra sólo un slot. */
   onClearSlot?: (slot: GetnetSlot) => Promise<void>;
+  /** PAY-18: selector del medio de respaldo (sólo al administrar). */
+  fallbackSlot?: React.ReactNode;
 }) {
   const { toast } = useToast();
   const isMp = providerKey === "mercadopago";
@@ -786,6 +789,8 @@ export function ConnectProviderModal({
               />
             )}
             {isGetnet && !getnetOwnCheckout && <Notice tone="warning">{GETNET_VTEX_WARNING}</Notice>}
+
+            {fallbackSlot}
 
             {onProbe && (!isGetnet || getnetSlots?.[slot]) && (
               <div className="space-y-2.5">

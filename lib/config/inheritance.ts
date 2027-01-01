@@ -316,6 +316,8 @@ export interface ProviderRow {
   surcharge_pct: number;
   merchant_numbers: Partial<Record<string, string>>;
   plan_mode: string | null;
+  /** PAY-18: medio de respaldo del negocio (no se resuelve por sucursal). */
+  fallback?: string | null;
   /** Sólo 'getnet' (ADR-069): juegos de credenciales cargados. */
   web_checkout_connected?: boolean;
   checkout_api_connected?: boolean;

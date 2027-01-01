@@ -11283,3 +11283,39 @@ El catálogo de perfiles de ADR-075 tenía 11 perfiles. `profileForVertical` man
 ### Rollback
 
 Migración nueva que ponga `is_active = false` en `heladeria`, `estetica` y `mayorista` (no se borran: `tenant_business_profiles` las referencia) y revertir el JSON y `profileForVertical`.
+
+## ADR-311: Medio de respaldo sugerido cuando el proveedor de cobro no responde (PAY-18 · H21b / F8)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-293 (PAY-17, alarma de proveedor caído), PAY-13 (`toChargeOutcome` y "Probar otro medio")
+
+### Contexto
+
+H21b pide un "router con fallback". Con PAY-13 la hoja de cobro ya distingue `provider_down` y ofrece "Probar otro medio", pero vuelve a la lista sin orden propio: el cajero busca a mano con qué cobrar mientras el cliente espera. No había preferencia de respaldo por medio.
+
+### Decisión
+
+1. **Dónde vive:** `tenant_payment_methods.config.fallback` de la fila de la **conexión** (`tender.connection ?? tender.provider`: `mercadopago` cubre QR, link, cupón y Point de Mercado Pago). Es jsonb: **sin migración**. El valor es el id estable del tender (`cash`, `transfer`, `modo:qr`…, el mismo de `pos_layout.payments`); también se acepta una `payment_providers.key` (primer tender usable de ese proveedor). Es del negocio: no se resuelve por sucursal (`config_overrides`).
+2. **Selector** en el modal de la conexión (`ConnectProviderModal`, vista "Administrar", slot `fallbackSlot`), sólo con la conexión del negocio conectada y sin sucursal elegida: `FallbackMethodPicker`. Las opciones salen de `fallbackOptions`: medios habilitados, conectados (`tenderReady`), de **otra** conexión (uno de la misma cae con el proveedor) y con el plan **confirmado** (`featureKey` y `providerFeature`, estricto: mientras el gating carga no se lista nada gateado). No entran vale ni cuenta corriente (dependen del cliente). Un respaldo guardado que dejó de valer se muestra como "Sin respaldo" con aviso. Guarda releyendo la config (no pisa lo que escriben las Edge de conexión), como `PaymentPlansGridModal`; RLS `tpm_update` corta a quien no es del negocio.
+3. **POS:** `paymentMethodsStatus` lee `fallback`; `resolveTenders` calcula `fallbackTenderId` para los tenders QR / Point con la misma validación (apagado, sin plan, plan cargando o de la misma conexión → `null`). `onTryOther` de `QrCheckoutModal` / `PointCheckoutModal` ahora informa el `kind` del resultado; con **`provider_down`** la hoja pone el respaldo primero en la sección **"Respaldo sugerido"** (`checkoutSections({ suggested })`, el resto pasa a "Otros medios"). Un rechazo del cliente no sugiere nada. La sugerencia se limpia al abrir la hoja o al iniciar otro cobro electrónico. Nunca habilita un tender oculto por el diseño.
+4. **Sólo sugerencia, nunca ruteo automático** (evita el doble cobro): el cajero toca el medio y cobra como siempre. El gating real no cambia: el trigger de `payments` (`payment_method_plan_key`) y cada Edge siguen cortando un medio sin plan.
+5. **Clasificación:** FLAG-OPERATIVO del dueño. No hay feature nueva, ni key en `features`, ni cambio en `plans.limits.modules`, `featureInfo.ts` o `planComparison.ts`.
+6. **Auditoría:** la tarjeta no la pide; es un ajuste operativo como el modo de planes o el recargo (que tampoco se auditan). Queda el `updated_at` de la fila.
+
+### Alternativas descartadas
+
+- **Ruteo automático al respaldo:** con un proveedor que tarda, el cobro original puede acreditarse después y el cliente paga dos veces.
+- **Columna nueva o tabla de preferencias:** innecesario para un valor por conexión; `config` jsonb ya guarda `plan_mode` y los números de comercio.
+- **Guardar sólo la `payment_providers.key`:** una key como `mercadopago` o `payway` abarca varios canales (QR, link, Point, posnet); el id del tender es exacto. Se acepta igual por compatibilidad.
+
+### Deuda y riesgos
+
+- El respaldo es uno por conexión (no por canal): QR y Point de Mercado Pago comparten respaldo.
+- El respaldo no se valida en el server al guardarlo (es sólo un string en `config`); la validación está al resolverlo en el cliente, y un respaldo inválido simplemente no se ofrece.
+
+### Verificación
+
+`tests/unit/pay18MedioRespaldo.test.ts` (lectura de config, herencia por conexión y Point, apagado / sin plan / plan cargando / misma conexión no se ofrecen, key de proveedor, opciones del selector, sección sugerida primero sin duplicar y sin habilitar ocultos), `tests/components/Pay18MedioRespaldo.test.tsx` (selector guarda, quita y avisa uno inválido; la hoja muestra "Respaldo sugerido" primero y sólo cobra al tocarlo), `tests/components/PointCheckoutRechazo.test.tsx` (`onTryOther` informa `rejected` / `provider_down`).
+
+### Rollback
+
+Revertir el PR. Los `config.fallback` guardados quedan inertes (nadie los lee).

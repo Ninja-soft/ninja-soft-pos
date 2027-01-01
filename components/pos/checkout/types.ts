@@ -1,5 +1,6 @@
 import type { SaleMethod, ResolvedTender } from "@/lib/pos/tenders";
 import type { CheckoutLine } from "@/lib/pos/checkoutMath";
+import type { ChargeOutcomeKind } from "@/lib/payments/chargeOutcome";
 
 // Extra del cobro hacia el POS. `kind` decide qué hace create_sale (ver
 // SaleExtraInput): warranty/surcharge entran como ítem de venta; 'tip' va a
@@ -218,9 +219,10 @@ export interface ElectronicRequest {
   /**
    * PAY-13: "Probar otro medio" tras un rechazo o el proveedor caído. Cierra el
    * modal y vuelve a la lista de medios; el carrito, el cliente y los pagos ya
-   * confirmados quedan como estaban.
+   * confirmados quedan como estaban. PAY-18: con `provider_down` la lista pone
+   * primero el medio de respaldo configurado (sólo sugerencia).
    */
-  onTryOther?: () => void;
+  onTryOther?: (kind?: ChargeOutcomeKind) => void;
   /** Dejar en espera (sólo QR / link que cubren toda la venta). */
   park?: {
     blockedReason: string | null;

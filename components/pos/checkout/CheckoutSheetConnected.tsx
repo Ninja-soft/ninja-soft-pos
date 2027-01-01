@@ -282,9 +282,9 @@ export function CheckoutSheetConnected({
           }}
           onTryOther={
             req.onTryOther
-              ? () => {
+              ? (kind) => {
                   onQrState?.(null);
-                  req.onTryOther?.();
+                  req.onTryOther?.(kind);
                 }
               : undefined
           }

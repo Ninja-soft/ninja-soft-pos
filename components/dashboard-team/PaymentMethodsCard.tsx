@@ -43,6 +43,8 @@ import { ScopeBar, type ScopeSel } from "@/components/config/ScopedConfig";
 import { useBranchContext } from "@/modules/branches/hooks";
 import { posApi } from "@/modules/pos/api";
 import { fetchMyMembership } from "@/lib/tenant/myMembership";
+import { FallbackMethodPicker } from "@/components/dashboard-team/payments/FallbackMethodPicker";
+import { fallbackOptions, readFallbackConfig, type ProviderStatus } from "@/lib/pos/tenders";
 
 // Alcances con credencial propia (F17 · ADR-057). Sin la migración la RPC no
 // existe: no hay credenciales por sucursal.
@@ -377,6 +379,50 @@ export function PaymentMethodsCard() {
       : connectScope
         ? getnetSlotsFromKeys(ownScopes.find((s) => s.store_id === connectScope)?.keys ?? [])
         : getnetSlotsOf(tenantMethod?.config ?? null);
+  // PAY-18: medio de respaldo de la conexión (config.fallback, del negocio).
+  // Sólo medios habilitados, conectados y con el plan confirmado.
+  const statusRows: ProviderStatus[] = methods.map((m) => ({
+    provider_key: m.provider_key,
+    enabled: m.enabled,
+    connected: Boolean(m.config?.connected),
+    ...(m.provider_key === "getnet"
+      ? (() => {
+          const sl = getnetSlotsOf(m.config ?? null);
+          return { web_checkout_connected: sl.web_checkout, checkout_api_connected: sl.checkout_api };
+        })()
+      : {}),
+  }));
+  const saveFallback = async (key: string, id: string | null) => {
+    // Se relee la config para no pisar lo que guardaron las Edge (conexión).
+    const { data: row, error: readErr } = await supabase
+      .from("tenant_payment_methods")
+      .select("config")
+      .eq("tenant_id", tenantId)
+      .eq("provider_key", key)
+      .maybeSingle();
+    if (readErr) throw readErr;
+    if (!row) throw new Error("method_not_found");
+    const next: Record<string, unknown> = { ...((row.config as Record<string, unknown> | null) ?? {}) };
+    if (id) next.fallback = id;
+    else delete next.fallback;
+    const { error } = await supabase
+      .from("tenant_payment_methods")
+      .update({ config: next as never })
+      .eq("tenant_id", tenantId)
+      .eq("provider_key", key);
+    if (error) throw error;
+    await invalidate();
+    await qc.invalidateQueries({ queryKey: ["pos", "payment-methods-status"] });
+  };
+  const fallbackSlot =
+    brand && connKey && !connectScope && tenantMethod?.config?.connected ? (
+      <FallbackMethodPicker
+        brandName={brand.name}
+        value={readFallbackConfig(tenantMethod.config)}
+        options={fallbackOptions(connKey, statusRows, gating?.features)}
+        onChange={(id) => saveFallback(connKey, id)}
+      />
+    ) : null;
   const clearGetnetSlot = async (slot: GetnetSlot) => {
     await invokeSecret({
       provider_key: "getnet",
@@ -510,6 +556,7 @@ export function PaymentMethodsCard() {
           getnetSlots={getnetSlots}
           getnetOwnCheckout={getnetOwnCheckout}
           onClearSlot={connKey === "getnet" ? clearGetnetSlot : undefined}
+          fallbackSlot={fallbackSlot}
           onOAuth={connKey === "mercadopago" ? () => oauthStart.mutate(connectScope) : undefined}
           oauthPending={oauthStart.isPending}
           // El ambiente y el token de prueba son del negocio.

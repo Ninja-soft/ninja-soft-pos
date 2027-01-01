@@ -80,6 +80,23 @@ export async function verifyPendingAction(
   return timingSafeEqualStr(await signPendingAction(payload, secret), sig);
 }
 
+/**
+ * PLT-03 (ADR-322): como verifyPendingAction pero dice POR QUÉ falla. La firma
+ * se mira primero: una propuesta falsificada responde "bad_signature" aunque
+ * también esté vencida.
+ */
+export async function pendingActionStatus(
+  payload: PendingActionPayload,
+  sig: string | null | undefined,
+  secret: Uint8Array,
+  now = Date.now(),
+): Promise<"ok" | "bad_signature" | "expired"> {
+  if (!sig || !timingSafeEqualStr(await signPendingAction(payload, secret), sig)) return "bad_signature";
+  const exp = Date.parse(payload.expires_at);
+  if (!Number.isFinite(exp) || exp <= now) return "expired";
+  return "ok";
+}
+
 /** Payload nuevo con vencimiento a 10 minutos. */
 export function newPendingAction(
   input: Omit<PendingActionPayload, "expires_at">,

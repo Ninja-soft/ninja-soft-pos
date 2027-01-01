@@ -11,6 +11,8 @@ import {
   type ConversationSummary,
 } from "./AssistantChat";
 import {
+  INVOICE_STYLE_QUERY_KEYS,
+  applyInvoiceStyleRequest,
   parsePendingInvoiceStyleAction,
   type PendingInvoiceStyleAction,
 } from "@/lib/invoices/aiProposal";
@@ -59,6 +61,13 @@ function friendlyAiError(code: string, detail?: string): string {
       return detail || "El Asistente IA está temporalmente desactivado.";
     case "ai_provider_error":
       return detail || "El asistente no pudo responder en este momento.";
+    // PLT-03: aplicar una propuesta de diseño.
+    case "proposal_expired":
+      return "La propuesta venció. Pedile al asistente una nueva.";
+    case "already_applied":
+      return "Esa propuesta ya se aplicó.";
+    case "feature_not_in_plan":
+      return "Tu plan no incluye una de las opciones de la propuesta.";
     default:
       return detail || code || "El asistente no pudo responder.";
   }
@@ -277,6 +286,35 @@ export function AssistantBubble() {
     },
   });
 
+  // PLT-03 (ADR-322): aplica la propuesta de diseño con un click explícito.
+  // La Edge verifica firma, vencimiento y un solo uso y escribe con el cliente
+  // del usuario (RLS + trigger de plan). Al terminar se invalidan las queries
+  // de marca y comprobantes.
+  const applyInvoiceStyle = useMutation({
+    mutationFn: async (action: PendingInvoiceStyleAction) => {
+      const { data, error } = await supabase.functions.invoke("ai_assistant", {
+        body: applyInvoiceStyleRequest(action),
+      });
+      if (error) throw new Error(await edgeErrorToMessage(error));
+      const res = data as { ok?: boolean; error?: string; detail?: string } | null;
+      if (!res?.ok) throw new Error(friendlyAiError(res?.error ?? "", res?.detail));
+      return res;
+    },
+    onSuccess: () => {
+      for (const queryKey of INVOICE_STYLE_QUERY_KEYS) {
+        void queryClient.invalidateQueries({ queryKey: [...queryKey] });
+      }
+      toast({ title: "Diseño de comprobantes aplicado", variant: "success" });
+    },
+    onError: (e) => {
+      toast({
+        title: "No se pudo aplicar el diseño",
+        description: e instanceof Error ? e.message : undefined,
+        variant: "error",
+      });
+    },
+  });
+
   const send = useMutation({
     mutationFn: async (
       history: ChatMessage[],
@@ -463,6 +501,7 @@ export function AssistantBubble() {
             loadConversation.mutate(id);
           }}
           onDeleteConversation={(id) => deleteConversation.mutate(id)}
+          onApplyInvoiceStyle={(action) => applyInvoiceStyle.mutateAsync(action)}
         />
       )}
     </>

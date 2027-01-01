@@ -5,7 +5,8 @@
 // `propose_invoice_style` armó una propuesta. Acá se valida con Zod contra el
 // esquema de `tenant_branding.invoice_style` (los mismos valores que acepta
 // normalizeInvoiceStyle): si algo no cuadra, la propuesta se descarta entera y
-// no se muestra. Nada de esto escribe: aplicar es PLT-03.
+// no se muestra. Nada de esto escribe: aplicar (PLT-03, ADR-322) lo hace la
+// Edge, que verifica la firma; acá sólo se arma el cuerpo del pedido.
 import { z } from "zod";
 import { A4_MODELS, TICKET_MODELS, type A4Model, type TicketModel } from "./models";
 import type { InvoiceStyleSettings } from "./style";
@@ -120,3 +121,24 @@ export const INVOICE_STYLE_FIELD_LABEL: Partial<Record<keyof InvoiceStyleSetting
   corners: "Esquinas",
   show_ninja_seal: "Sello Ninja Soft",
 };
+
+/**
+ * PLT-03 (ADR-322): cuerpo para aplicar la propuesta en la Edge ai_assistant.
+ * Sólo viajan los campos firmados (la vista previa no), así el servidor
+ * verifica la firma con el tenant y el usuario de la sesión.
+ */
+export function applyInvoiceStyleRequest(a: PendingInvoiceStyleAction) {
+  return {
+    action: "apply_pending_action" as const,
+    pending_action: {
+      kind: a.kind,
+      proposal_id: a.proposal_id,
+      patch: a.patch,
+      expires_at: a.expires_at,
+      sig: a.sig,
+    },
+  };
+}
+
+/** Queries de marca y comprobantes que cambian al aplicar (se invalidan). */
+export const INVOICE_STYLE_QUERY_KEYS = [["invoice-settings"], ["ticket-branding"], ["my-tenant"]] as const;

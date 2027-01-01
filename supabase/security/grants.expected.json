@@ -1054,6 +1054,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_import_customer_image(c customers)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_import_customers_run(p_tenant uuid, p_rows jsonb)"
     },
@@ -1103,6 +1110,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_import_product_image(p products)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_import_products_run(p_tenant uuid, p_rows jsonb)"
     },
@@ -1112,6 +1126,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_import_return_reasons_run(p_tenant uuid, p_rows jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_revert_run(p_batch uuid)"
     },
     {
       "anon": false,
@@ -1159,6 +1180,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_track(p_tenant uuid, p_id uuid, p_action text, p_before jsonb, p_after jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "_import_txt(p_row jsonb, p_key text)"
     },
@@ -1189,6 +1217,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_import_warranty_plans_run(p_tenant uuid, p_rows jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_import_with_batch(p_entity text, p_feature text, p_rows jsonb, p_apply boolean, p_file text)"
     },
     {
       "anon": false,
@@ -6978,6 +7013,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "import_return_reasons(p_rows jsonb, p_apply boolean, p_file_name text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "import_revert(p_batch_id uuid, p_apply boolean)"
     },
     {
       "anon": false,
@@ -16928,6 +16970,24 @@
       "kind": "r",
       "name": "impersonation_sessions",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "import_batch_rows",
+      "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "import_batches",
+      "policies": 2,
       "rls": true
     },
     {

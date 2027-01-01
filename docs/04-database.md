@@ -973,6 +973,15 @@ Migración `20270212150000_prd12_sena`. No recrea `create_sale` ni `stock_reserv
 - [x] `reservation_deposit_refund(seña, motivo, turno)` (dueño o encargado, sale de su caja) y `reservation_deposit_forfeit(seña, motivo)` (dueño o encargado, sólo con la reserva cancelada o vencida; sin movimiento de caja). Vencer o cancelar la reserva libera el stock y deja la seña `held`.
 - [ ] Aplicar la seña al cobrar el saldo en `create_sale` (PRD-13) y la UI del POS (PRD-14).
 
+## 8.26 Extensión H34 / TX-4: importaciones reversibles (PRD-17, ADR-306)
+
+Migración `20270213120000_prd17_importaciones_reversibles`. Recrea `import_products`, `import_customers`, sus `_import_*_run` y `_import_audit` (mismas firmas); no toca `_import_exec` ni `create_sale`.
+
+- [x] `import_batches` (entidad `products` | `customers`, archivo, usuario, conteos, `status` `applied` / `partially_reverted` / `reverted`, `reverted_by` / `reverted_at`, `revert_result`, `deleted_at`) e `import_batch_rows` (`entity_id`, `action` `create` | `update`, `before` jsonb, `after_hash`, `revert_status`). RLS por negocio (`current_tenant_id()` o `internal_scope()`) + RESTRICTIVE dueño / encargado; sólo SELECT; índice en cada FK.
+- [x] Una llamada aplicada de `import_products` / `import_customers` = un lote (`batch_id` en la respuesta y en la auditoría `imported`). El dry-run no deja lote.
+- [x] RPC `import_revert(p_batch_id, p_apply default false)`: dry-run NJDRY; creado → baja lógica, actualizado → `before`, cambiado después (hash distinto) → omitido; idempotente; 30 días; auditoría `import_reverted`.
+- [ ] Reversión de listas, stock, sucursales, garantías y motivos, y UI "Deshacer" (PRD-18).
+
 ## 9. Migraciones iniciales sugeridas
 
 Orden recomendado de migraciones para el Hito 0:

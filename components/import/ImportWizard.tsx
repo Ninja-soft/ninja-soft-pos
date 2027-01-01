@@ -463,6 +463,9 @@ export function ImportWizard<R>({ definition, open, onOpenChange, context = {}, 
                   )
                 : `Se crearon ${applied.created} y se actualizaron ${applied.updated} ${definition.plural}.`}
               {applied.errors > 0 && " Algunas filas no se pudieron guardar: descargá el detalle para corregirlas."}
+              {/* PRD-18: el lote queda en el historial y se puede deshacer. */}
+              {(applied.batchIds?.length ?? 0) > 0 &&
+                " Si te equivocaste, la podés deshacer desde Importar y exportar → Historial de importaciones (hasta 30 días)."}
             </Callout>
             <Counts counts={counts} labels={labels} />
             {errorsButton}

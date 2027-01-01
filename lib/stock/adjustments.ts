@@ -88,6 +88,7 @@ export const MOVEMENT_REASON_LABEL: Record<string, string> = {
   count: "Conteo",
   purchase_return: "Devolución a proveedor",
   purchase_void: "Compra anulada",
+  import_revert: "Importación deshecha",
 };
 
 export function isAdjustReason(v: string | null | undefined): v is AdjustReason {

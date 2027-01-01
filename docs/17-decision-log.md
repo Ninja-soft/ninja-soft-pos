@@ -11701,3 +11701,44 @@ Revertir el PR. La migración es aditiva (columna con default y flag apagado); p
 ### Rollback
 
 Apagar `arca_moneda_extranjera` alcanza para que las facturas nuevas salgan en pesos (las NC / ND de una factura en moneda la siguen). Rollback completo: redeploy de `arca_wsfe`, `arca_padron`, `platform_billing` y `platform_invoicing` sin el cambio; migración nueva que borre los triggers `fiscal_documents_moneda`, `sales_invoice_currency_guard`, `sales_invoice_currency_guard_upd`, las funciones `sale_set_invoice_currency`, `arca_moneda_flag_on`, `trg_fiscal_documents_moneda`, `trg_sales_invoice_currency_guard` (y sus entradas de `grants.expected.json` y del manifiesto), restaure `arca_log_event` de `20270128100000`, y borre checks y columnas `invoice_*` / `mon_*` (sólo si no hay comprobantes en moneda emitidos) y la fila del flag.
+
+## ADR-321: La IA propone un diseño de comprobante sin aplicarlo (`propose_invoice_style`, PLT-02 · H88 / F5)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** sí (`ai_assistant`) · **Base:** ADR-039 (tools del asistente), ADR-112 / ADR-119 (diseño de comprobantes en `tenant_branding.invoice_style`), ADR-171 (H158, tools con permisos)
+
+### Contexto
+
+El Asistente IA (addon `asistente_ia`) sólo podía guiar para cambiar el diseño de comprobantes. El diseño vive en `tenant_branding.invoice_style` (ADR-119 retiró `ticket_templates`) y el trigger `tenant_branding_assert_invoice_style` bloquea las opciones Pro sin plan. H88 pide que la IA arme una propuesta; aplicarla desde el chat es PLT-03, aparte.
+
+### Decisión
+
+1. **Tool nuevo `propose_invoice_style`** en el catálogo de `ai_assistant` (mismo loop para Gemini y Claude, mismos modelos y proveedores). Parámetros `model` (A4), `ticket_model`, `accent`, `font`, `rounded`, `show_logo`, `legend` y `footer` (los dos últimos van a las leyendas propias, una por línea).
+2. **Gating server-side:** `AI_TOOL_RULES.propose_invoice_style = { cap: "config.edit" }`, así que quien no edita la configuración (un cajero) ni ve el tool (`toolsFor`) ni lo puede llamar (`runTool`). El addon ya se exige antes del loop, como con los demás tools. Es ADDON: no suma key en `features` ni cambia `plans.limits.modules`.
+3. **Nunca escribe.** `_shared/invoiceStyle.ts` es una copia pura (sin `Deno.*`) de `normalizeInvoiceStyle`, `invoiceStyleNeedsPro` y `clampInvoiceStyle` de `lib/invoices/style.ts` y de los modelos de `lib/invoices/models.ts`; un test compara que den lo mismo. `runProposeInvoiceStyle` sólo hace `select` de `tenant_branding` (diseño, acento y logo) y `tenant_has_feature_for` de `tickets_pro` y `comprobantes_sin_sello`, con el tenant resuelto server-side. Si el plan no se puede leer, falla cerrado (todo lo Pro queda bloqueado).
+4. **Lo bloqueado se marca, no se omite:** devuelve `{proposal, diff, needs_pro, blocked_fields, patch, adjusted}`. `proposal` es el diseño pedido completo; `patch` sólo trae lo que entra en el plan actual (lo que aplicaría PLT-03); cada renglón del `diff` dice si está bloqueado y qué feature falta.
+5. **Acento:** si no es `#rrggbb` se ajusta al de la marca; si es el de la marca queda en modo marca (no pide Pro); si es demasiado claro para el papel (contraste < 3 contra blanco) se oscurece. Todo ajuste queda en `adjusted`.
+6. **`pending_action`:** la respuesta HTTP suma `{kind: "invoice_style", proposal_id, patch, expires_at, sig, preview}`. `sig` = HMAC-SHA256 del JSON canónico de `{kind, proposal_id, tenant_id, user_id, patch, expires_at}` con una clave HKDF de `SUPABASE_SERVICE_ROLE_KEY` (info `ai-pending-action-v1`; no hace falta un secret nuevo). Vence a los 10 minutos (`_shared/aiPendingAction.ts`, con `verifyPendingAction`).
+7. **Registro:** la propuesta (id, patch, bloqueados, vencimiento, `applied: false`) queda en `ai_messages.tool_summary` del turno. La tarjeta decía `ai_usage.tool_summary`, pero esa columna no existe; `ai_messages.tool_summary` ya es el jsonb del turno y así no hace falta migración. Se borra con la retención de 15 días del historial.
+8. **Prompt:** "esa herramienta NO guarda nada: nunca digas que aplicaste; proponé, contá qué cambia y qué queda bloqueado, y pedí que confirme".
+9. **Cliente:** `lib/invoices/aiProposal.ts` valida `pending_action` con Zod contra el esquema de `invoice_style` (estricto: enums de modelos, `#rrggbb`, sin claves de más) y exige que el `patch` coincida con la propuesta y no traiga nada bloqueado. Si no valida, no se muestra. `components/ai/InvoiceStyleProposalPreview.tsx` muestra la hoja A4 de ejemplo con lo aplicable, el diff con candado en lo bloqueado y si venció. **Sin botones de aplicar** (PLT-03).
+
+### Alternativas descartadas
+
+- **Que la IA escriba `tenant_branding`** (con service_role o con el JWT): rompe "la IA nunca escribe en la base" y deja sin confirmación humana.
+- **Omitir en silencio lo que el plan no incluye:** el dueño no sabría por qué la propuesta no es la que pidió.
+- **Zod en la Edge:** ninguna Edge lo usa y sumaría un import remoto; la Edge normaliza con la copia pura y el cliente valida con Zod.
+- **Migración para `ai_usage.tool_summary`:** `ai_messages.tool_summary` ya cumple la función.
+
+### Deuda y riesgos
+
+- `sig` se verifica del lado del servidor; PLT-03 aplica con el cliente del usuario (RLS + trigger de plan siguen siendo la barrera real), así que la firma sirve para una futura verificación en una Edge o RPC de aplicación.
+- La copia de `_shared/invoiceStyle.ts` tiene que seguir a `lib/invoices/style.ts`; el test de paridad avisa si divergen.
+- La vista previa usa datos de ejemplo (Factura B) con el acento y logo de la marca, no los datos fiscales reales.
+
+### Verificación
+
+`tests/unit/plt02InvoiceStyleProposal.test.ts` (paridad con `lib/invoices/style.ts` y los modelos; acento ilegible ajustado, inválido a la marca, el de la marca sin Pro; modelo Pro sin plan en `blocked_fields` y fuera del patch; handler con el cliente mockeado: sólo lecturas, falla cerrado; un cajero no ve el tool; firma y vencimiento del `pending_action`; Zod acepta la propuesta del servidor y rechaza enums, claves de más y patches inconsistentes), `tests/components/InvoiceStyleProposalPreview.test.tsx` (hoja, diff, candado, sin botones, vencida). `deno check` de `ai_assistant`. Sin llamadas reales a un LLM.
+
+### Rollback
+
+Redeploy de `ai_assistant` sin el cambio (el front ignora la ausencia de `pending_action`). Sin migración que revertir.

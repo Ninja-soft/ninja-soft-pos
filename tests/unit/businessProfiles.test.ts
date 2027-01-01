@@ -17,11 +17,22 @@ import { VERTICALS } from "@/lib/verticals/config";
 
 const root = join(__dirname, "..", "..");
 const MIG = readFileSync(join(root, "supabase/migrations/20261102200000_perfiles_rubro.sql"), "utf8");
+// PLT-01 · ADR-309: heladería, estética y mayorista.
+const MIG_PLT01 = readFileSync(join(root, "supabase/migrations/20270214110000_plt01_perfiles_rubro.sql"), "utf8");
 
-function seedFromMigration(): unknown {
-  const m = MIG.match(/\$profiles\$\s*([\s\S]*?)\s*\$profiles\$/);
+function seedOf(sql: string): { key: string }[] {
+  const m = sql.match(/\$profiles\$\s*([\s\S]*?)\s*\$profiles\$/);
   if (!m) throw new Error("no seed");
-  return JSON.parse(m[1]!);
+  return JSON.parse(m[1]!) as { key: string }[];
+}
+
+/** Semilla acumulada de las migraciones (la última gana por key), en el orden del JSON. */
+function seedFromMigrations(): unknown {
+  const byKey = new Map<string, unknown>();
+  for (const p of [...seedOf(MIG), ...seedOf(MIG_PLT01)]) byKey.set(p.key, p);
+  return (rawProfiles as { key: string }[]).map((p) => byKey.get(p.key)).concat(
+    [...byKey.keys()].filter((k) => !(rawProfiles as { key: string }[]).some((p) => p.key === k)),
+  );
 }
 
 const profile = (k: string): BusinessProfile => getProfile(k)!;
@@ -39,7 +50,8 @@ function ctx(over: Partial<ProfileContext> = {}): ProfileContext {
 }
 
 describe("perfiles por rubro: datos", () => {
-  it("son los 11 rubros pedidos, en orden, con rubro base válido", () => {
+  it("son los 14 rubros pedidos, en orden, con rubro base válido", () => {
+    expect(BUSINESS_PROFILES).toHaveLength(14);
     expect(BUSINESS_PROFILES.map((p) => p.key)).toEqual([...PROFILE_KEYS]);
     for (const p of BUSINESS_PROFILES) {
       expect((VERTICALS as readonly string[]).includes(p.vertical), p.key).toBe(true);
@@ -48,8 +60,8 @@ describe("perfiles por rubro: datos", () => {
     }
   });
 
-  it("la semilla de la migración es idéntica al JSON (datos versionados)", () => {
-    expect(seedFromMigration()).toEqual(rawProfiles);
+  it("la semilla de las migraciones es idéntica al JSON (datos versionados)", () => {
+    expect(seedFromMigrations()).toEqual(rawProfiles);
   });
 
   it("toda feature o medio sugerido tiene copy y plan mínimo", () => {
@@ -82,8 +94,12 @@ describe("perfiles por rubro: datos", () => {
 
   it("perfil sugerido según el rubro del registro", () => {
     expect(profileForVertical("restaurante")).toBe("gastronomia");
-    expect(profileForVertical("heladeria")).toBe("cafeteria");
-    expect(profileForVertical("peluqueria")).toBe("servicios");
+    expect(profileForVertical("heladeria")).toBe("heladeria");
+    expect(profileForVertical("panaderia")).toBe("cafeteria");
+    expect(profileForVertical("peluqueria")).toBe("estetica");
+    expect(profileForVertical("estetica")).toBe("estetica");
+    expect(profileForVertical("mayorista")).toBe("mayorista");
+    expect(profileForVertical("servicios")).toBe("servicios");
     expect(profileForVertical("textil")).toBe("textil");
     expect(profileForVertical(null)).toBe("otro");
   });
@@ -91,6 +107,61 @@ describe("perfiles por rubro: datos", () => {
   it("sin rayas largas en textos", () => {
     expect(JSON.stringify(rawProfiles)).not.toContain("—");
     expect(MIG).not.toContain("—");
+    expect(MIG_PLT01).not.toContain("—");
+  });
+});
+
+describe("perfiles PLT-01: heladería, estética y mayorista (ADR-309)", () => {
+  it("heladería: mostrador, balanza opcional, categorías y unidades", () => {
+    const p = profile("heladeria");
+    expect(p.vertical).toBe("heladeria");
+    expect(p.posPreset).toBe("mostrador");
+    expect(p.flags).toContain("scale_enabled");
+    expect(p.categories).toEqual(["Helados", "Postres", "Bebidas", "Envases"]);
+    expect(p.units).toEqual(["un", "kg"]);
+    expect(p.planFeatures).toContain("pos_quick_keys_pro");
+  });
+
+  it("estética: turnos, señas y packs sugeridos; sin mesas ni balanza", () => {
+    const p = profile("estetica");
+    expect(p.vertical).toBe("estetica");
+    expect(p.planFeatures).toEqual(expect.arrayContaining(["agenda", "agenda_senas", "packs"]));
+    expect(p.flags).not.toContain("scale_enabled");
+    expect(p.flags).not.toContain("dining_enabled");
+  });
+
+  it("mayorista: cuenta corriente, listas pro, presupuestos y bultos sugeridos", () => {
+    const p = profile("mayorista");
+    expect(p.planFeatures).toEqual(["cuenta_corriente", "listas_precios_pro", "presupuestos", "medidas_bultos"]);
+    expect(p.payments).toContain("cuenta_corriente");
+    expect(p.flags).toEqual([]);
+  });
+
+  it("los perfiles nuevos sólo usan flags operativos: nunca una feature de plan como flag", () => {
+    for (const k of ["heladeria", "estetica", "mayorista"]) {
+      for (const f of profile(k).flags) expect(Object.keys(FLAG_INFO)).toContain(f);
+    }
+  });
+
+  it("vista previa: sin plan, la balanza queda bloqueada y las features se informan sin activarse", () => {
+    const p = buildProfilePreview(profile("heladeria"), ctx({ features: {} }));
+    expect(p.flags.find((f) => f.key === "scale_enabled")?.status).toBe("locked");
+    expect(p.planFeatures.every((f) => f.included === false)).toBe(true);
+    expect(p.categories.create).toEqual(["Helados", "Postres", "Bebidas", "Envases"]);
+    const m = buildProfilePreview(profile("mayorista"), ctx({ features: {} }));
+    expect(m.planFeatures.map((f) => f.minPlan)).toEqual(
+      m.planFeatures.map((f) => FEATURE_INFO[f.key]!.minPlan),
+    );
+  });
+
+  it("migración PLT-01: sólo datos, upsert por key, versión 1 y sin tocar planes ni features", () => {
+    expect(MIG_PLT01).toMatch(/insert into business_profiles[\s\S]*on conflict \(key\) do update/);
+    expect(seedOf(MIG_PLT01).map((p) => p.key)).toEqual(["heladeria", "estetica", "mayorista"]);
+    for (const p of seedOf(MIG_PLT01) as unknown as BusinessProfile[]) expect(p.version).toBe(1);
+    expect(MIG_PLT01).not.toMatch(/create (or replace )?function/);
+    expect(MIG_PLT01).not.toMatch(/^\s*(grant|revoke)\b/im);
+    expect(MIG_PLT01).not.toMatch(/(plans|subscriptions|subscription_addons|tenant_feature_flags|features)\b\s+set/);
+    expect(MIG_PLT01).not.toMatch(/\bdelete from\b/i);
   });
 });
 

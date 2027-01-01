@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Plataforma · perfiles propios de heladería, estética y mayorista (PLT-01 · ADR-309).** "Cambiar rubro" y la puesta en marcha suman tres perfiles: **Heladería** (mostrador, balanza opcional, categorías Helados, Postres, Bebidas y Envases, unidades un y kg, sugiere teclas rápidas Pro), **Estética / peluquería** (servicios sin stock, packs y productos; sugiere agenda, señas de turnos y packs) y **Mayorista / distribuidora** (sugiere cuenta corriente, listas de precios profesionales, presupuestos y medidas y bultos). El rubro del registro ahora sugiere el perfil propio (heladería → Heladería, peluquería y estética → Estética). Como siempre, el perfil sólo prende flags operativos y sugiere features: nunca las activa. Migración `20270214110000_plt01_perfiles_rubro.sql` (sólo datos).
+
 ---
 
 ## [0.2.19] - 2027-01-01

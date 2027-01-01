@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.2.18",
+    "date": "2027-01-01",
+    "time": "02:18",
+    "title": "Fidelización, gift cards, señas y nuevos cobros por link",
+    "changes": [
+      "Programa de puntos: cada venta con cliente suma puntos y se canjean por saldo a favor desde la caja o la ficha del cliente.",
+      "Gift cards: vendelas en la caja, imprimí la tarjeta con su código, consultá el saldo y pasalo al saldo a favor del cliente.",
+      "Seña de venta: reservá stock cobrando una seña y descontala automáticamente al cobrar el saldo.",
+      "Cobrá la deuda de cuenta corriente con un link de Mercado Pago o con un cupón de Rapipago / Pago Fácil.",
+      "Links de pago reutilizables con vencimiento y cantidad de usos, con revisión de pagos de más.",
+      "Conciliación automática de las liquidaciones de Ualá Bis.",
+      "Alarma cuando un proveedor de pagos falla de forma repetida."
+    ]
+  },
+  {
     "version": "0.2.17",
     "date": "2026-12-31",
     "time": "16:55",

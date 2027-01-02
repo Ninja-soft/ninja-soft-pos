@@ -234,7 +234,7 @@ test.describe("Agenda: recursos, lista de espera y seña del turno (PRD-24)", ()
     await expect(modal).toHaveCount(0);
 
     const rows = await rest<ApptRow[]>(
-      `appointments?select=${APPT_COLS}&service_name=eq.${encodeURIComponent(SERVICE)}`,
+      `appointments?select=${APPT_COLS}&service_name=eq.${encodeURIComponent(SERVICE)}&resource_id=eq.${resourceId}`,
     );
     expect(rows).toHaveLength(1);
     apptId = rows[0]!.id;
@@ -282,8 +282,10 @@ test.describe("Agenda: recursos, lista de espera y seña del turno (PRD-24)", ()
     expect(dup).toHaveLength(0);
   });
 
-  test("pasa la entrada de la lista de espera a un turno", async ({ page }) => {
+  test("pasa la entrada de la lista de espera a un turno", async ({ page, allowConsole }) => {
     test.skip(!apptId, "Depende del turno en el recurso");
+    // El rechazo provocado (resource_busy) es un 400 de la RPC en la consola.
+    allowConsole(/status of 400.*\/rpc\/agenda_waitlist_schedule/);
     await gotoClean(page, "/agenda");
     await page.getByRole("button", { name: /^Espera/ }).click();
     const entry = page.getByRole("listitem").filter({ hasText: DEMO_WAIT });

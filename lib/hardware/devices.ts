@@ -29,6 +29,8 @@ type Listener = (chunk: Uint8Array) => void;
  * Balanza simulada: contesta como una balanza "genérica" con marca de
  * estabilidad ("US,GS,+0000.352kg" mientras se mueve, "ST,GS,..." quieta).
  * Sirve en modo continuo (manda sola) y a pedido (contesta cada escritura).
+ * Con `play()` reproduce una secuencia grabada de chunks crudos (tramas de
+ * referencia, tramas partidas, basura) antes de volver a la trama generada.
  */
 export class ScaleSimulatorTransport implements ByteTransport {
   readonly kind = "memory" as const;
@@ -37,6 +39,7 @@ export class ScaleSimulatorTransport implements ByteTransport {
   private timer: ReturnType<typeof setInterval> | null = null;
   private target = 0.35;
   private settle = 0;
+  private script: Uint8Array[] = [];
 
   constructor(
     private readonly continuousMs: number | null = 200,
@@ -53,6 +56,22 @@ export class ScaleSimulatorTransport implements ByteTransport {
     this.settle = this.settleFrames;
   }
 
+  /**
+   * Encola chunks crudos: cada envío (tick continuo o respuesta a un pedido)
+   * manda el siguiente tal cual, sin agregar CR/LF, así se pueden simular
+   * tramas partidas. Los strings se mandan en latin1 (un byte por carácter).
+   */
+  play(chunks: ReadonlyArray<string | Uint8Array>) {
+    for (const c of chunks) {
+      this.script.push(typeof c === "string" ? Uint8Array.from(c, (ch) => ch.charCodeAt(0) & 0xff) : c);
+    }
+  }
+
+  /** Chunks grabados que faltan reproducir. */
+  get pending(): number {
+    return this.script.length;
+  }
+
   frame(): string {
     const moving = this.settle > 0;
     if (moving) this.settle -= 1;
@@ -63,7 +82,7 @@ export class ScaleSimulatorTransport implements ByteTransport {
   }
 
   private emit() {
-    const bytes = new TextEncoder().encode(this.frame());
+    const bytes = this.script.shift() ?? new TextEncoder().encode(this.frame());
     this.listeners.forEach((cb) => cb(bytes));
   }
 

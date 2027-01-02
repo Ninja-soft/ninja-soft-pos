@@ -54,7 +54,8 @@ export class StableDetector {
   }
 }
 
-const r3 = (n: number) => Math.round(n * 1000) / 1000;
+// `|| 0`: sin -0 (Math.round(-0.0001) es -0 y se vería "-0,000 kg").
+const r3 = (n: number) => Math.round(n * 1000) / 1000 || 0;
 
 /** Peso neto (bruto menos tara), con 3 decimales. */
 export function netWeight(grossKg: number, tareKg: number): number {

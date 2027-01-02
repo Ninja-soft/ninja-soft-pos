@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **POS · segundos y toques por venta (PRD-20 · ADR-333).** El POS mide cada venta desde el primer producto hasta que queda registrada: segundos, toques en la pantalla, cantidad de ítems y si fue en pantalla táctil. No guarda quién cobró ni datos del cliente, y nunca demora ni rompe el cobro: la medición se envía después, en lote y en segundo plano; si no hay red queda en el dispositivo y sale al volver. Las ventas sin conexión no se miden. En el panel interno, la tarjeta Activación del negocio muestra la mediana de segundos y toques de las últimas 50 ventas. El dueño lo apaga en Configuración › Operación, "Medir la velocidad del cobro" (prendido por defecto; apagado, el servidor rechaza la medición). Switch operativo, no es feature de plan. Migración `20270218110000_prd20_metricas_venta` (tabla `pos_sale_timings` con RLS, sin UPDATE ni DELETE, retención de 180 días; `internal_tenant_activation` redefinida); sin Edges.
+
 ---
 
 ## [0.2.23] - 2027-01-02

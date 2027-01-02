@@ -755,6 +755,8 @@ export interface PosSettingsView {
   cardVoucherRules: CardVoucherRules;
   // Venta sin conexión (ADR-077): pos_settings.offline_policy con defaults.
   offlinePolicy: OfflinePolicy;
+  // PRD-20 (ADR-333): medir segundos y toques por venta. Default true.
+  measureSaleTiming: boolean;
 }
 
 export function mapPosSettings(raw: Record<string, unknown> | null): PosSettingsView | null {
@@ -784,6 +786,8 @@ export function mapPosSettings(raw: Record<string, unknown> | null): PosSettings
     allowNegativeStock: (data.allow_negative_stock as boolean | undefined) ?? true,
     cardVoucherRules: parseRules(data.card_voucher_rules),
     offlinePolicy: parseOfflinePolicy(data.offline_policy),
+    // Default true: si la columna no existe aún, se mide (igual que el server).
+    measureSaleTiming: (data.measure_sale_timing as boolean | undefined) ?? true,
   };
 }
 

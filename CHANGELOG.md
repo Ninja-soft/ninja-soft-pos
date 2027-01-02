@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.24] - 2027-01-02
+
 ### Added
 - **E2E del cobro en menos de 15 segundos en una tablet (PRD-21 · H36).** `tests/e2e/pos-rapido.spec.ts` emula una tablet Android apaisada (Galaxy Tab S4, táctil) con el POS en Mostrador (el preset del perfil heladería): toca tres favoritos (helado 1/4 kg, 1/2 kg y cucurucho), abre el cobro, elige efectivo y confirma con el monto exacto contra el `create_sale` real. Mide con `performance.now()` de la página y con la fila que el propio POS deja en `pos_sale_timings` (PRD-20), y comprueba que esa fila registra 3 ítems, los toques que hizo el cajero y que fue táctil. Falla por encima de 15 s y deja un aviso en el reporte por encima de 8 s; sin esperas fijas. Sólo corre contra un stack local (e2e-full); anula la venta y da de baja los productos al final.
 - **POS · segundos y toques por venta (PRD-20 · ADR-333).** El POS mide cada venta desde el primer producto hasta que queda registrada: segundos, toques en la pantalla, cantidad de ítems y si fue en pantalla táctil. No guarda quién cobró ni datos del cliente, y nunca demora ni rompe el cobro: la medición se envía después, en lote y en segundo plano; si no hay red queda en el dispositivo y sale al volver. Las ventas sin conexión no se miden. En el panel interno, la tarjeta Activación del negocio muestra la mediana de segundos y toques de las últimas 50 ventas. El dueño lo apaga en Configuración › Operación, "Medir la velocidad del cobro" (prendido por defecto; apagado, el servidor rechaza la medición). Switch operativo, no es feature de plan. Migración `20270218110000_prd20_metricas_venta` (tabla `pos_sale_timings` con RLS, sin UPDATE ni DELETE, retención de 180 días; `internal_tenant_activation` redefinida); sin Edges.

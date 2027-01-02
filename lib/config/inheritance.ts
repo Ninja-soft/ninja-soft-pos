@@ -147,6 +147,12 @@ export const CONFIG_FIELDS: Record<ConfigDomain, FieldDef[]> = {
     { key: "ticket_title", type: "text", label: "Título del ticket", scopes: GS },
     { key: "ticket_legend", type: "text", label: "Leyenda", scopes: GS },
     { key: "ticket_footer", type: "text", label: "Pie del ticket", scopes: GS },
+    // PLT-07 (ADR-336): diseño del comprobante, sólo por sucursal (editor propio
+    // en Configuración › Ticket con vista previa). Espejo de config_field_type.
+    { key: "invoice_model", type: "text", label: "Modelo de factura A4", scopes: ["store"], customEditor: true },
+    { key: "ticket_model", type: "text", label: "Modelo de ticket", scopes: ["store"], customEditor: true },
+    { key: "invoice_accent", type: "text", label: "Color del comprobante", scopes: ["store"], customEditor: true },
+    { key: "invoice_logo_url", type: "text", label: "Logo del comprobante", scopes: ["store"], customEditor: true },
   ],
 };
 
@@ -443,6 +449,7 @@ export function configErrorMessage(err: unknown): string {
   if (msg.includes("feature_not_in_plan: multi_caja")) return "Configurar por caja requiere un plan con varias cajas.";
   if (msg.includes("feature_not_in_plan: balanza")) return "Tu plan no incluye balanza y códigos pesables.";
   if (msg.includes("feature_not_in_plan: cajon_dinero")) return "Tu plan no incluye el cajón de dinero.";
+  if (msg.includes("feature_not_in_plan: tickets_pro")) return "Ese diseño de comprobante requiere un plan con personalización de comprobantes.";
   if (msg.includes("feature_not_in_plan")) return "Configurar por sucursal requiere un plan con varias sucursales.";
   if (msg.includes("payment_method_not_allowed")) return "Ese medio no está incluido en tu plan.";
   if (msg.includes("invalid_merchant_number")) return "El n° de comercio sólo admite letras y números (hasta 20).";

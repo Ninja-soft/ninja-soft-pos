@@ -331,7 +331,7 @@ Objetivo: que el producto se sienta "a medida" de cada negocio. Todo configurabl
   - [x] *Criterio:* el logo y los datos del tenant se ven en el ticket sin tocar código.
   - *Pendiente:* condición IVA/provincia/ciudad y selector de rubro; aplicar acento al catálogo (H10).
 
-- [~] **H9 — Tickets y comprobantes personalizables.** — *Título, leyenda extra y QR del comprobante hechos (branding). Solo falta preview por sucursal (multi-store, F4).*
+- [x] **H9 — Tickets y comprobantes personalizables.** — *Título, leyenda extra y QR del comprobante hechos (branding). Diseño del comprobante por sucursal (modelo A4 y de ticket, color y logo) con vista previa hecho (PLT-07 · ADR-336).*
   - [x] Plantillas de ticket con logo, datos comerciales y pie configurable (vía branding H8).
   - [x] Formatos **58mm / 80mm** (térmica, selector por tenant aplicado al ticket/impresión) y **A4 (PDF)** descargable (`jspdf`, PR #31).
   - [x] Título del comprobante configurable (ej. "Comprobante no fiscal") — `tenant_branding.ticket_title`.
@@ -1155,7 +1155,7 @@ Objetivo: que un negocio con 2 o más locales opere con **la sucursal y la caja 
 - [~] **H92: Configuración heredable negocio → grupo → sucursal → caja ("compartir configuración").** *(2026-10-12, ADR-049: tabla, resolución en el servidor, selector de alcance, copia y diferencias hechos)* · *OPTIONAL dentro de `multi_sucursal` (nivel caja: `multi_caja`). Primer corte concreto de F14/H57; la clonación con diff es parte de F14/H62.*
   - [x] Tabla `config_overrides(scope, scope_id, domain, domain_key, patch)` con override **por campo**, whitelist de campos por dominio, auditoría y escritura por RPC owner/manager con acceso a la sucursal.
   - [x] Función `effective_config(domain, key, store_id, register_id)` en SQL con el origen de cada campo; `create_sale`, `close_cash_shift`, el trigger de `payments` y las Edges de cobro resuelven con la caja del turno.
-  - [~] Dominios del primer corte: `pos_settings` (redondeo, negativo, cierre ciego, tolerancia, descuento máximo por rol), tickets (encabezado y datos de la sucursal, logo), impresión con impresoras por sucursal y caja (cierra el pendiente de F10/H22), display de cliente (cierra el pendiente de F10/H25). *(`pos_layout` se hereda pero se pisa copiando; plantilla de ticket por sucursal y devoluciones: pendientes.)*
+  - [~] Dominios del primer corte: `pos_settings` (redondeo, negativo, cierre ciego, tolerancia, descuento máximo por rol), tickets (encabezado y datos de la sucursal, logo), impresión con impresoras por sucursal y caja (cierra el pendiente de F10/H22), display de cliente (cierra el pendiente de F10/H25). *(`pos_layout` se hereda pero se pisa copiando; plantilla de ticket por sucursal hecha en PLT-07 · ADR-336 (modelo, color y logo, sólo a nivel sucursal); devoluciones: pendiente.)*
   - [x] Selector de alcance en cada pantalla de Configuración ("Configurando: Todo el negocio ▾"), campo marcado "Heredado / Personalizado" con "Volver a heredar" y valor heredado visible.
   - [x] Vista "Diferencias por sucursal" y acciones "Aplicar a todas" (RPC) y "Copiar desde otra sucursal" (con diff). Plantillas para nuevas sucursales (`store_templates`, ADR-057).
   - [x] El override nunca habilita algo fuera del plan: el gating se evalúa antes de la herencia.
@@ -1907,7 +1907,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F3** | 24/29 | 4 | 1 | 83% | 90% |
 | **F4** | 14/29 | 13 | 2 | 48% | 71% |
 | **F5** | 42/70 | 8 | 20 | 60% | 66% |
-| **F6** | 58/63 | 3 | 2 | 92% | 94% |
+| **F6** | 59/63 | 2 | 2 | 94% | 95% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
 | **F9** | 20/20 | 0 | 0 | 100% | 100% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 766/1351 | 306 | 279 | 57% | 68% |
+| **Total** | 767/1351 | 305 | 279 | 57% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

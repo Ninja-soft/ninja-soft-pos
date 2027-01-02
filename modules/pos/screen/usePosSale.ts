@@ -13,6 +13,7 @@ import { usePosSaleTimer } from "@/modules/pos/screen/usePosSaleTimer";
 import { usePriceRefresh } from "@/modules/pos/screen/usePriceRefresh";
 import type { CartLine } from "@/modules/pos/store";
 import { formatCurrency } from "@/lib/utils/format";
+import { membershipErrorMessage } from "@/modules/packs/membership";
 import { cardVoucherErrorTitle } from "@/lib/payments/voucherRules";
 import { toSalePayments, type CreateSaleResult, type SaleServiceInput } from "@/modules/pos/api";
 import { fulfillmentErrorMessage, type PlanPayload } from "@/lib/stock/fulfillment";
@@ -157,7 +158,7 @@ export function saleErrorTitle(msg: string): string {
                                                 ? "No se encontró el saldo de pack del cliente"
                                                 : msg.includes("pack_not_found")
                                                   ? "No se encontró el paquete"
-                                                  : "No se pudo cobrar";
+                                                  : (membershipErrorMessage(msg) ?? "No se pudo cobrar");
 }
 
 /**
@@ -403,6 +404,10 @@ export function usePosSale(ctx: {
       }
       // PRD-04: la venta cambia los hechos del cliente (nuevo, frecuente).
       void qc.invalidateQueries({ queryKey: ["promotions", "customer-facts"] });
+      // PRD-30: vender, renovar o usar una sesión cambia el saldo y la membresía.
+      void qc.invalidateQueries({ queryKey: ["customer-pack-credits"] });
+      void qc.invalidateQueries({ queryKey: ["customer-memberships"] });
+      void qc.invalidateQueries({ queryKey: ["memberships-due"] });
       ctx.onSuccess({
         saleId: res.sale_id,
         change: change ?? 0,

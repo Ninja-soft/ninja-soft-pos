@@ -22,6 +22,8 @@ import {
   useCustomerUpcomingAppointments,
 } from "@/modules/customers/hooks";
 import { useCustomerPackCredits } from "@/modules/packs/hooks";
+import { creditUsageText, formatDDMM, membershipUntilDDMM } from "@/modules/packs/membership";
+import { CustomerMembershipsSection } from "@/components/customers/CustomerMembershipsSection";
 import { useSaleNumberFormat } from "@/modules/sales/hooks";
 import { formatCurrency } from "@/lib/utils/format";
 import { formatSaleNumber } from "@/lib/utils/saleNumber";
@@ -241,6 +243,9 @@ export function CustomerHistoryModal({
             </Button>
           )}
 
+          {/* Membresías (PRD-30): estado, pagada hasta, pausar / reanudar / cancelar. */}
+          <CustomerMembershipsSection customerId={open ? (customer?.id ?? null) : null} />
+
           {/* Paquetes / sesiones (H41): packs activos del cliente con sesiones
               restantes y vencimiento. Se oculta si el cliente no tiene packs. */}
           {(packCredits ?? []).length > 0 && (
@@ -251,7 +256,8 @@ export function CustomerHistoryModal({
               </div>
               <div className="max-h-44 space-y-1 overflow-y-auto">
                 {(packCredits ?? []).map((c) => {
-                  const exhausted = c.sessions_left <= 0;
+                  // PRD-30: la ilimitada trae sessions_left = 1 por diseño.
+                  const exhausted = !c.unlimited && c.sessions_left <= 0;
                   const inactive = exhausted || c.expired;
                   return (
                     <div
@@ -267,8 +273,13 @@ export function CustomerHistoryModal({
                           {c.pack_name}
                         </span>
                         <span className="block text-xs text-muted-foreground">
-                          {c.sessions_used} de {c.sessions_total} usadas
-                          {c.expires_at
+                          {creditUsageText(c)}
+                          {c.not_started && c.valid_from
+                            ? ` · desde ${formatDDMM(c.valid_from)}`
+                            : ""}
+                          {c.membership_id && c.expires_at
+                            ? ` · ${c.expired ? "terminó" : "hasta"} ${membershipUntilDDMM(c.expires_at)}`
+                            : c.expires_at
                             ? ` · ${c.expired ? "venció" : "vence"} ${new Date(
                                 c.expires_at,
                               ).toLocaleDateString("es-AR")}`
@@ -284,6 +295,8 @@ export function CustomerHistoryModal({
                           <span className="rounded-md bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">
                             Sin sesiones
                           </span>
+                        ) : c.unlimited ? (
+                          <span className="text-xs font-semibold text-success">Ilimitadas</span>
                         ) : (
                           <span className="font-price text-base font-black tabular-nums text-success">
                             {c.sessions_left}

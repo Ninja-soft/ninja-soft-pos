@@ -12350,3 +12350,42 @@ El ítem "Membresía simple recurrente o prepaga" de H41 estaba pendiente. Los p
 ### Rollback
 
 `cron.unschedule('memberships-expire-daily')` y una migración nueva que borre `membership_set_status`, `memberships_expire_tick`, los triggers `customer_pack_credits_membership`, `customer_pack_credits_membership_guard`, `service_packs_membership_gate` y sus funciones, restaure `customer_pack_credits()` de `20260608560000_service_packs` y, si se quiere, las columnas nuevas y `customer_memberships` (los créditos ya vendidos siguen siendo créditos válidos con su vencimiento).
+
+## ADR-340: Membresías en el POS y en la ficha del cliente: tipo "Membresía" en el editor de paquetes, chip con "Usar sesión" y "Renovar", pausa desde la ficha y "por vencer" en Clientes, sin cambios de schema (PRD-30 · H41 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** ADR-339 (PRD-29, schema de membresías)
+
+### Contexto
+
+PRD-29 dejó el schema (pack con período, `customer_memberships`, un crédito por período, `membership_set_status`, feature `membresias`) sin pantalla. La tarjeta PRD-30 pide: el tipo "Membresía" en el editor de paquetes, el chip "Membresía activa hasta DD/MM" con "Usar sesión" en el POS, "Renovar" con un toque, el listado de membresías por vencer en Clientes, y tests de componentes + e2e de vender, usar y renovar.
+
+### Decisión
+
+1. **Sin migración.** Todo sale de las tablas y RPCs de PRD-29: `service_packs` (columnas `period`, `sessions_per_period`, `renewable`), `customer_memberships` (SELECT por RLS `customers.view`), `customer_pack_credits()` y `membership_set_status`. La venta y la renovación son el extra `pack` de `create_sale` de siempre; usar es el extra `pack_session`.
+2. **Editor (Configuración → Paquetes):** selector "Pack de sesiones | Membresía". La membresía pide período (mensual o semanal), sesiones por período (vacío = ilimitadas), precio por período y "Se puede renovar antes de que venza"; no lleva vigencia en días y `sessions` copia las del período (1 si es ilimitada), igual que `service_packs_membership_shape_check`. El tipo no se cambia al editar (los clientes ya tienen saldo de ese tipo). Lógica pura en `modules/packs/membership.ts` (`packShapeFromForm`).
+3. **POS:** con cliente elegido y una membresía vigente (activa o pausada), `MembershipChip` muestra "Membresía activa hasta DD/MM" (el último día pagado: `current_period_end` es la medianoche local exclusiva, se muestra el día anterior en la zona de la membresía) y el saldo del período. "Usar sesión" cubre la primera línea que el crédito admite (el mismo `coverLineWithPack` del botón de la línea). "Renovar" agrega el pack activo al carrito con su precio; al cobrar, el trigger de PRD-29 suma un período desde el fin de lo pagado. "Vender paquete" marca "renueva" si el cliente ya la tiene y deshabilita la no renovable vigente.
+4. **Ilimitada:** `sessions_left` vale 1 por diseño (ADR-339). La UI nunca lo muestra: `creditCapacity` la cuenta como infinita en el saldo del carrito (se pueden cubrir varias líneas; `create_sale` consume de a una y el guard recalcula el total) y los textos dicen "ilimitadas".
+5. **Ficha del cliente:** sección Membresías (estado, período, "pagada hasta", períodos) con Pausar / Reanudar / Cancelar por `membership_set_status` (confirmación para cancelar; reanudar avisa cuántos días se corrió el vencimiento). Los créditos de membresía en Paquetes muestran "hasta" (último día) y "desde" si el período no empezó.
+6. **Clientes → Membresías:** `MembershipsDueModal` lista las activas que terminan en 7, 15 o 30 días (también las ya terminadas que el cron no pasó), con el último día y un link de WhatsApp para avisar. Sólo lectura (`customers.view`).
+7. **Gating (OPTIONAL `membresias`, ya creada en PRD-29):** sin la feature, el tipo Membresía del editor, las membresías de "Vender paquete", "Renovar" del chip, Pausar / Reanudar / Cancelar y el botón "Membresías" de Clientes se ven con candado y abren el `UpgradeModal`. La barrera sigue en el servidor (triggers y RPC de PRD-29). Lo ya pagado se sigue mostrando y usando ("Usar sesión" no se bloquea), como decidió ADR-339 §9. Sin cambios en `featureInfo.ts` ni en la matriz.
+8. **Refresco y errores:** al cobrar se invalidan los saldos de pack, las membresías del cliente y el listado por vencer. Los errores de membresía del servidor (`feature_not_in_plan: membresias`, `membership_not_renewable`, `membership_not_active`, `membership_period_not_started`…) tienen mensaje propio en el cobro, el editor y la ficha.
+
+### Alternativas descartadas
+
+- **RPC nueva para el listado por vencer:** la tabla ya es legible por RLS con `customers.view` y el embed de `customers` respeta su RLS; una RPC duplicaba el control.
+- **"Renovar" que cobra en el momento sin pasar por el carrito:** saltea el medio de pago, la caja y el ticket; agregar el pack al carrito reusa el cobro de siempre.
+- **Ocultar lo pagado sin la feature:** el cliente pagó el período; ADR-339 ya decidió que se consume hasta el fin.
+
+### Deuda y riesgos
+
+- "Usar sesión" del chip cubre una línea por toque; con un pack atado a un servicio hay que tener ese servicio en el carrito (avisa con un toast).
+- El listado por vencer trae hasta 200 filas, sin paginar.
+- Sin débito automático ni aviso al cliente por email (cruza con PRD-26 / suscripciones).
+
+### Verificación
+
+`tests/unit/prd30Membresias.test.ts` (fechas locales y "hasta" exclusivo, ilimitada, crédito del período, forma del pack, renovar, errores, controles estáticos de gating y refresco). `tests/components/MembresiasPos.test.tsx` (chip, usar, renovar, no renovable, pausada, bloqueado con upsell; "Vender paquete"; editor crea la membresía ilimitada y bloquea el tipo sin la feature; ficha pausa por RPC y bloquea sin la feature; por vencer). `tests/e2e/membresias.spec.ts` (stack local, e2e-full): vende la membresía → chip "Membresía activa hasta", "Usar sesión" descuenta una del período, "Renovar" deja la membresía con 2 períodos y el fin corrido.
+
+### Rollback
+
+Revertir el PR (sólo frontend y tests). No hay datos ni schema que deshacer.

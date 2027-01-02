@@ -71,7 +71,7 @@ export function ScaleFormatEditor({
                 }
                 className={cn(
                   "h-9 w-11 rounded-md text-sm font-semibold tabular-nums transition-colors disabled:opacity-60",
-                  on ? "bg-[var(--pos-solid)] text-white" : "bg-muted text-muted-foreground hover:bg-secondary",
+                  on ? "bg-[var(--pos-solid)] text-[color:var(--pos-on)]" : "bg-muted text-muted-foreground hover:bg-secondary",
                 )}
               >
                 {p}

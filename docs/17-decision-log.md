@@ -11896,6 +11896,7 @@ El acento de la marca (`tenant_branding.accent`, gateado por `personalizacion_ma
 4. **Gating:** sin feature nueva. El acento es parte de `personalizacion_marca` (OPTIONAL, ya en `features`, en `plans.limits.modules`, con copy en `featureInfo.ts` y en la comparación de planes). Server-side la **escritura** ya está gateada (`trg_assert_branding_feature`); la lectura para pintar usa `useFeature("personalizacion_marca")`: un negocio que bajó de plan conserva la fila pero el panel usa el tema base. Es sólo presentación: no expone datos nuevos (la RLS de `tenant_branding` ya deja leer el acento del propio negocio).
 5. **Preferencia del usuario** "Usar el color de mi negocio en el panel" (Apariencia, default encendido): `localStorage["ninja-business-accent"]` = `on`/`off` y `users.settings.businessAccent` (cross-device, por `persistPrefs`/`PrefsLoader`). Es FLAG-OPERATIVO del usuario, no una feature de plan. Sin la feature el switch se ve deshabilitado con el motivo.
 6. Guardar la marca invalida `["business-accent"]`: el panel cambia de color al instante.
+7. **El texto sobre el relleno sale de `--pos-on`**, no de `text-white` fijo: `Button` primario, `ChoiceCard` y los CTA/píldoras sólidos del panel y del POS que usaban `bg-[var(--pos-solid)] text-white` pasan a `text-[color:var(--pos-on)]` (default `#ffffff` en `:root` y en `accentVars` del POS: sin cambio visual sin acento). Sin esto un acento amarillo dejaba texto blanco a ~1.5:1. Los de `components/internal/` no se tocan (el interno no usa el acento).
 
 ### Alternativas descartadas
 
@@ -11908,10 +11909,12 @@ El acento de la marca (`tenant_branding.accent`, gateado por `personalizacion_ma
 - **Parpadeo en la primera carga:** el primer cuadro sale con el fuego de NinjaSoft hasta que llegan gating y marca (queries con `staleTime`). No se cachea en el script anti-FOUC para no mostrar el acento de otro negocio en el mismo navegador ni en páginas públicas.
 - `--ninja-flame-soft` se usa en muchos íconos y textos de acento; con un acento verde o rojo, un ícono de acento puede parecerse a un estado. Los estados reales siguen con `--status-*`/`--destructive`.
 - Los degradados de marca fijos (`ninja-gradient`, `price-hl` "Marca") no cambian.
+- El check de `.choice-check` (SVG blanco en data-URI sobre `--pos-solid`) no puede tomar `--pos-on`: con un acento claro el tilde blanco pierde contraste (la selección igual se marca con `choice-on`). Pendiente pasarlo a una máscara.
+- El botoncito del `Switch` sigue blanco sobre el acento (el estado lo da la posición).
 
 ### Verificación
 
-`tests/unit/plt04BusinessAccent.test.ts` (19 casos): el amarillo `#FFD21F` queda AA sobre `ninja-dark` con tinta oscura y se oscurece hasta AA en el tema claro; un acento casi negro se aclara en `ninja-dark`; 13 acentos (los 12 presets de Marca más blanco, negro y gris) cumplen texto ≥ 4.5, relleno ≥ 3, tinta y hover ≥ 4.5 en los cuatro temas; acento inválido → tema base; la hoja sólo define variables existentes y nunca `--destructive`/`--status-*`.
+Capturas con Chrome headless sobre el dev server (página de muestra temporal, sin sesión ni base) de Void y Lavanda con el tema base, amarillo `#FFD21F` y marino `#111827`: en el PR. `tests/unit/plt04BusinessAccent.test.ts` (19 casos): el amarillo `#FFD21F` queda AA sobre `ninja-dark` con tinta oscura y se oscurece hasta AA en el tema claro; un acento casi negro se aclara en `ninja-dark`; 13 acentos (los 12 presets de Marca más blanco, negro y gris) cumplen texto ≥ 4.5, relleno ≥ 3, tinta y hover ≥ 4.5 en los cuatro temas; acento inválido → tema base; la hoja sólo define variables existentes y nunca `--destructive`/`--status-*`.
 
 ### Rollback
 

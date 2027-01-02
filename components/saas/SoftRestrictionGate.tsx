@@ -38,7 +38,7 @@ export function SoftRestrictionGate({ children }: { children: React.ReactNode })
       {data.is_manager ? (
         <Link
           href={"/dashboard-team#mora" as Route}
-          className="inline-flex h-11 items-center rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-white transition-colors hover:bg-[var(--pos-solid-hover)]"
+          className="inline-flex h-11 items-center rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-[color:var(--pos-on)] transition-colors hover:bg-[var(--pos-solid-hover)]"
         >
           Regularizar mi cuenta
         </Link>

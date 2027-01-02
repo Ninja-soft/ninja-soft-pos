@@ -102,7 +102,7 @@ export function PosDrawerButton({
                 onClick={() => setReason(r)}
                 className={cn(
                   "h-9 rounded-md px-3 text-[13px] font-medium transition-colors",
-                  reason === r ? "bg-[var(--pos-solid)] text-white" : "bg-fg-6 hover:bg-fg-10",
+                  reason === r ? "bg-[var(--pos-solid)] text-[color:var(--pos-on)]" : "bg-fg-6 hover:bg-fg-10",
                 )}
               >
                 {r}

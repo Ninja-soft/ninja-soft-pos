@@ -204,7 +204,7 @@ function PlanCardItem({
       )}
     >
       {recommended && (
-        <span className="absolute -top-2.5 left-5 inline-flex items-center gap-1 rounded-md bg-[var(--pos-solid)] px-2 py-0.5 text-[11px] font-bold text-white">
+        <span className="absolute -top-2.5 left-5 inline-flex items-center gap-1 rounded-md bg-[var(--pos-solid)] px-2 py-0.5 text-[11px] font-bold text-[color:var(--pos-on)]">
           <Sparkles size={11} /> Recomendado
         </span>
       )}

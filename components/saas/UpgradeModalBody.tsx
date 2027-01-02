@@ -133,7 +133,7 @@ export function UpgradeModalBody({
                       className="h-12 w-[5.25rem] shrink-0 rounded-lg border border-border bg-background/40 object-contain p-0.5"
                     />
                   ) : (
-                    <span className="grid h-12 w-[5.25rem] shrink-0 place-items-center rounded-lg bg-[var(--pos-solid)] text-white">
+                    <span className="grid h-12 w-[5.25rem] shrink-0 place-items-center rounded-lg bg-[var(--pos-solid)] text-[color:var(--pos-on)]">
                       <Flame size={20} />
                     </span>
                   )}

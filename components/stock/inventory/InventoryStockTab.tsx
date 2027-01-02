@@ -106,7 +106,7 @@ export function InventoryStockTab({
             action={
               <Link
                 href="/productos"
-                className="inline-flex h-11 items-center rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-white"
+                className="inline-flex h-11 items-center rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-[color:var(--pos-on)]"
               >
                 Ir a Productos
               </Link>

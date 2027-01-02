@@ -1,11 +1,12 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useState } from "react";
 import { Layers } from "lucide-react";
 import type { Product } from "@/modules/products/api";
 import { formatQty } from "@/lib/utils/format";
 import { cn } from "@/lib/utils/cn";
 import { POS_TILE, initials, money } from "./posStyles";
+import { productImageVariantUrl, type ProductImageVariant } from "@/lib/products/imageVariants";
 
 export type TileVariant = "text" | "photo";
 
@@ -14,12 +15,28 @@ export type TileVariant = "text" | "photo";
 type TileProduct = Product & { stockHint?: string | null };
 
 // Foto del producto: WebP del bucket (modules/products/images), diferida y
-// con tamaño fijo para no mover la grilla mientras carga.
-function ProductImage({ src, size, className }: { src: string; size: number; className?: string }) {
+// con tamaño fijo para no mover la grilla mientras carga. PLT-05: baja la
+// variante chica si la foto la tiene (thumb en texto, card en Boutique) y, si
+// esa falla, la completa.
+function ProductImage({
+  src,
+  size,
+  variant,
+  className,
+}: {
+  src: string;
+  size: number;
+  variant: ProductImageVariant;
+  className?: string;
+}) {
+  const small = productImageVariantUrl(src, variant) ?? src;
+  const [failedSmall, setFailedSmall] = useState<string | null>(null);
+  const url = failedSmall === small ? src : small;
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      src={url}
+      onError={url !== src ? () => setFailedSmall(small) : undefined}
       alt=""
       width={size}
       height={size}
@@ -94,7 +111,7 @@ export const ProductTile = memo(function ProductTile({
       >
         <span className="relative block aspect-[4/5] w-full overflow-hidden bg-fg-4">
           {showImage && p.image_url ? (
-            <ProductImage src={p.image_url} size={320} className={cn("h-full w-full", out && "opacity-50 grayscale")} />
+            <ProductImage src={p.image_url} size={320} variant="card" className={cn("h-full w-full", out && "opacity-50 grayscale")} />
           ) : (
             <span className="grid h-full w-full place-items-center" aria-hidden>
               <span className="grid h-14 w-14 place-items-center rounded-full bg-fg-6 font-display text-lg font-semibold tracking-wide text-muted-foreground">
@@ -145,6 +162,7 @@ export const ProductTile = memo(function ProductTile({
           <ProductImage
             src={p.image_url as string}
             size={44}
+            variant="thumb"
             className="h-11 w-11 shrink-0 rounded-md bg-fg-4"
           />
         )}

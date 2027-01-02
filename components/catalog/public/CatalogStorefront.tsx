@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Search, ShoppingBag } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { fallbackToFull, productImageVariantUrl } from "@/lib/products/imageVariants";
 import { formatCurrency } from "@/lib/utils/format";
 import {
   addToCart,
@@ -231,7 +232,13 @@ export function CatalogStorefront({
                   >
                     {p.image_url ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img src={p.image_url} alt={p.name} loading="lazy" className="h-full w-full object-cover" />
+                      <img
+                        src={productImageVariantUrl(p.image_url, "card") ?? p.image_url}
+                        onError={fallbackToFull(p.image_url)}
+                        alt={p.name}
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                      />
                     ) : (
                       <span className="grid h-full place-items-center text-sm text-neutral-300">Sin foto</span>
                     )}

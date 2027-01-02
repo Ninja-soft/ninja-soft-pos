@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Store, Trash2, Truck } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils/cn";
+import { fallbackToFull, productImageVariantUrl } from "@/lib/products/imageVariants";
 import { formatCurrency, formatQty } from "@/lib/utils/format";
 import {
   DELIVERY_LABEL,
@@ -189,7 +190,12 @@ export function CartSheet({
                 <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-neutral-100">
                   {c.imageUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={c.imageUrl} alt="" className="h-full w-full object-cover" />
+                    <img
+                      src={productImageVariantUrl(c.imageUrl, "thumb") ?? c.imageUrl}
+                      onError={fallbackToFull(c.imageUrl)}
+                      alt=""
+                      className="h-full w-full object-cover"
+                    />
                   ) : null}
                 </div>
                 <div className="min-w-0 flex-1">

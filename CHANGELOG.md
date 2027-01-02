@@ -11,6 +11,12 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Balanza · tramas de referencia por preset y casos borde en el simulador (HW-09 · ADR-063).** `tests/fixtures/scale/` tiene tramas de Systel, Kretz, Moretti y genérico (peso estable, inestable, negativo, sobrecarga, tara, trama partida, basura antes del STX y velocidad equivocada) y `tests/unit/scaleFixtures.test.ts` las corre (57 casos): ningún preset cambia su parser sin que falle un test. Cada fixture cita su fuente; ninguna marca publica su protocolo, así que todas quedan "derivado, A CONFIRMAR con equipo real" y los presets siguen sin validar (Systel cita una guía de terceros: ENQ, 9600 8N1 y un byte de verificación al final; queda fijado que si ese byte cae en un dígito se lee como sexto dígito). `ScaleSimulatorTransport.play()` reproduce una secuencia de chunks crudos antes de volver a su trama generada. Sin migración ni Edges.
+
+### Fixed
+- **Balanza · "-0,000 kg" en pantalla (HW-09).** Una trama `-0.000` (o el neto redondeado de una diferencia mínima con la tara) quedaba en `-0` y el POS mostraba "-0,000 kg". `parseFrame` y el neto normalizan a 0.
+
 ---
 
 ## [0.2.23] - 2027-01-02

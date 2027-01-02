@@ -109,7 +109,7 @@ describe("deploy-check · advisors", () => {
 
   it("el baseline versionado tiene los umbrales de prod y la allowlist coincide", () => {
     const baseline = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "security-baseline.json"), "utf8")) as Baseline;
-    expect(baseline.advisors.anon_security_definer_function_executable).toMatchObject({ max: 20, severity: "error" });
+    expect(baseline.advisors.anon_security_definer_function_executable).toMatchObject({ max: 21, severity: "error" });
     expect(baseline.advisors.function_search_path_mutable).toMatchObject({ max: 0, severity: "error" });
     // SEC-18 (ADR-263): pg_net y pg_trgm aceptadas en public; una tercera corta.
     expect(baseline.advisors.extension_in_public).toMatchObject({ max: 2, severity: "error" });

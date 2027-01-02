@@ -82,6 +82,15 @@ const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> 
     migration: "20270219100000_prd25_reparto_propinas.sql",
     sql: "revoke all on sale_tip_splits from anon, authenticated;\ngrant select on sale_tip_splits to authenticated;",
   },
+  // PRD-26 (ADR-337): configuración y bitácora de recordatorios; el negocio sólo lee (escriben RPC y la Edge).
+  reminder_settings: {
+    migration: "20270219120000_prd26_recordatorios.sql",
+    sql: "revoke all on reminder_settings from anon, authenticated;\ngrant select on reminder_settings to authenticated;",
+  },
+  reminder_log: {
+    migration: "20270219120000_prd26_recordatorios.sql",
+    sql: "revoke all on reminder_log from anon, authenticated;\ngrant select on reminder_log to authenticated;",
+  },
   // PRD-20 (ADR-333): segundos y toques por venta; el cajero inserta la de su venta (RLS), nadie edita.
   pos_sale_timings: {
     migration: "20270218110000_prd20_metricas_venta.sql",

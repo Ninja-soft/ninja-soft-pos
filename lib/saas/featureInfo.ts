@@ -597,6 +597,12 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     minPlan: "Pro",
     requires: ["clientes"],
   },
+  recordatorios_auto: {
+    desc: "Recordatorios automáticos por email a tus clientes, con el email del negocio: el turno unas horas antes, un saludo el día del cumpleaños y un \"te extrañamos\" a quien hace un tiempo no compra. Con tope diario, link de baja y sin repetir el mismo aviso.",
+    impact: "Desactivado, no sale ningún recordatorio automático. Los recordatorios manuales por WhatsApp y email de Clientes siguen disponibles.",
+    minPlan: "Pro",
+    requires: ["clientes"],
+  },
   clientes_360: {
     desc: "Ficha del cliente 360: en una página propia, todo lo del cliente: datos y datos fiscales, indicadores (total comprado, cantidad de compras, frecuencia, ticket promedio, última compra, sucursal de alta y compras por sucursal), segmentos automáticos (nuevo, frecuente, VIP, en riesgo, inactivo, con deuda), línea de tiempo unificada con filtros (ventas, devoluciones, cobranzas y movimientos de cuenta corriente, vales, cobros en espera, reintegros por Mercado Pago, contracargos y notas internas), productos y medios de pago preferidos, gráficos de compras por mes y exportación a Excel.",
     impact: "Desactivado, queda el historial básico del cliente (vale, compras y devoluciones) en la lista de clientes.",

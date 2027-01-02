@@ -2,9 +2,9 @@
   "_doc": "Umbrales de los advisors de seguridad de Supabase (GET /v1/projects/{ref}/advisors/security) para `deploy-check --advisors` (SEC-04, workflow drift.yml). `max` = cantidad de lints con ese `name` permitida; superarlo da A1 con la severidad indicada (error por defecto). Bajar un umbral cuando se corrige; subirlo exige justificarlo en el PR (y, para SECURITY DEFINER, sumar la función a supabase/security/anon-allowlist.json).",
   "advisors": {
     "anon_security_definer_function_executable": {
-      "max": 20,
+      "max": 21,
       "severity": "error",
-      "reason": "Las 20 funciones de supabase/security/anon-allowlist.json (SEC-13; +public_withdrawal_request, FIS-055). Cualquier otra además da A2."
+      "reason": "Las 21 funciones de supabase/security/anon-allowlist.json (SEC-13; +public_withdrawal_request, FIS-055; +reminders_unsubscribe, PRD-26). Cualquier otra además da A2."
     },
     "function_search_path_mutable": {
       "max": 0,

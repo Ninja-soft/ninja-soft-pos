@@ -125,6 +125,7 @@ const CRON_EDGES = [
   "nubceo_sync",
   "platform_fx_sync",
   "platform_mp_reconcile",
+  "reminders_email",
   "settlements",
   "shipping",
 ];

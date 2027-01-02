@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.24",
+    "date": "2027-01-02",
+    "time": "06:40",
+    "title": "Escaneo sin duplicados en Caja rápida y medición de la velocidad del cobro",
+    "changes": [
+      "Arreglo: en Caja rápida cada producto escaneado se agregaba dos veces. Ahora entra una sola vez y el buscador queda limpio.",
+      "El POS mide cuántos segundos y toques lleva cada venta, sin datos personales y sin frenar el cobro. Se puede apagar en Configuración › Operación (\"Medir la velocidad del cobro\").",
+      "Arreglo: la balanza ya no muestra \"-0,000 kg\" cuando el peso neto queda en cero."
+    ]
+  },
+  {
     "version": "0.2.23",
     "date": "2027-01-02",
     "time": "04:21",

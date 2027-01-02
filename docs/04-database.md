@@ -991,7 +991,14 @@ Migración `20270219120000_prd26_recordatorios`. No redefine funciones; reemplaz
 - [x] `reminder_log(tenant_id, customer_id, kind appointment|birthday|winback, ref_key, ref_id, recipient, status queued|sending|sent|failed|skipped, skip_reason, error, attempts, claimed_at, system_email_id, unsub_hash, sent_at)`: único `(tenant_id, customer_id, kind, ref_key)` (no se encola dos veces). Lectura del negocio + `customers.view`.
 - [x] Sólo service_role: `reminders_tick(límite)` (encola en hora de Argentina con tope diario), `reminders_claim(límite)` y `reminders_mark(id, estado, error)`; los usa la Edge `reminders_email` (pg_cron `reminders-email`, cada 15 minutos). Anon: `reminders_unsubscribe(token)`. Flag `reminders_engine` (apagado).
 
-## 8.28 Extensión H41: membresías prepagas sobre los packs (PRD-29, ADR-339)
+## 8.28 Extensión H40: recordatorios en la UI (PRD-27, ADR-338)
+
+Migración `20270220100000_prd27_recordatorios_ui`. No redefine funciones ni toca tablas.
+
+- [x] `reminder_settings_status()` (STABLE, authenticated): `{feature, flag, email_configured, can_edit, settings, defaults, brand}` para la pantalla (el flag y `tenant_email_smtp` no se leen por el Data API; del email sólo sale un booleano, con la misma condición que `reminders_tick`).
+- [x] `customer_set_reminders_opt_out(cliente, baja)` (authenticated, `customers.edit`): marca o saca `customers.reminders_opt_out` desde la ficha; audita `reminders_opt_out` / `reminders_opt_in` con `source = staff`. No exige la feature de plan.
+
+## 8.29 Extensión H41: membresías prepagas sobre los packs (PRD-29, ADR-339)
 
 Migración `20270220110000_prd29_membresias`. Redefine `customer_pack_credits(uuid, boolean)` (copia de `20260608560000_service_packs`); no recrea `create_sale`.
 

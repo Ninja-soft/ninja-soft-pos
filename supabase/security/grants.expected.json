@@ -6330,6 +6330,13 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "customer_set_reminders_opt_out(p_customer_id uuid, p_opt_out boolean)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -11969,6 +11976,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "reminder_settings_save(p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reminder_settings_status()"
     },
     {
       "anon": false,

@@ -157,6 +157,11 @@ const GroupAccountTermsCard = dynamic(
   () => import("@/components/account/GroupAccountTermsCard").then((m) => m.GroupAccountTermsCard),
   { loading },
 );
+// Recordatorios automáticos por email (PRD-27 · ADR-338).
+const RemindersSettings = dynamic(
+  () => import("@/components/reminders/RemindersSettings").then((m) => m.RemindersSettings),
+  { loading },
+);
 // Alertas programadas (F24 · H162, ADR-176).
 const AlertsSettings = dynamic(
   () => import("@/components/alerts/AlertsSettings").then((m) => m.AlertsSettings),
@@ -462,6 +467,9 @@ function SectionBody({ section }: { section: SettingsSectionKey }) {
       );
     case "devoluciones":
       return <ReturnsSettingsCard />;
+    // Recordatorios automáticos (PRD-27): la tarjeta muestra el candado si falta la feature.
+    case "recordatorios":
+      return <RemindersSettings />;
     case "escaner":
       return <ScannerCard />;
     // Pantalla del cliente / doble pantalla (F10 · H25).

@@ -224,17 +224,11 @@ describe.skipIf(!enabled)("PRD-29 · membresías prepagas", () => {
     }
   }, 60_000);
 
-  it("feature OPTIONAL del grupo ventas; Pro sí, Start no", async () => {
+  it("feature OPTIONAL del grupo ventas", async () => {
+    // La ubicación por plan (Pro sí, Start no) la controla el test unitario: el
+    // seed local carga los planes después de las migraciones.
     const { data } = await ctx.admin.from("features").select("grupo, is_basic").eq("key", "membresias").single();
     expect(data).toMatchObject({ grupo: "ventas", is_basic: false });
-    const { data: plans } = await ctx.admin.from("plans").select("key, limits").is("tenant_id", null).in("key", ["start", "pro"]);
-    const mod = (k: string) =>
-      ((plans ?? []) as { key: string; limits: { modules?: Record<string, boolean> } }[]).find((p) => p.key === k)?.limits
-        .modules?.membresias;
-    if (plans?.length) {
-      expect(mod("start")).toBe(false);
-      expect(mod("pro")).toBe(true);
-    }
   });
 
   it("sin la feature: no se crea el pack con período; el pack clásico se vende como siempre", async () => {

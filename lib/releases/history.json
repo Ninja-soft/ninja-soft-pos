@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.2.23",
+    "date": "2027-01-02",
+    "time": "04:21",
+    "title": "Color de tu negocio en el panel, QR de cliente, manifiesto de envíos y fotos más livianas",
+    "changes": [
+      "El panel del dueño usa el color de acento de tu negocio, ajustado para que siempre se lea bien. Cada usuario puede desactivarlo en Apariencia.",
+      "QR de cliente: imprimilo o compartilo, y al escanearlo en el POS el cliente queda asociado a la venta. Se puede regenerar o anular.",
+      "Envíos: \"Manifiesto del día\" en PDF por logística y sucursal, con firmas para el retiro.",
+      "Reportes: nuevo \"Costo de envío\", lo cobrado al cliente contra lo que cobra la logística, exportable a Excel.",
+      "Las fotos de producto nuevas se guardan en tres tamaños: el POS y el catálogo cargan mucho más rápido.",
+      "Reordená las fotos de un producto arrastrándolas o con las flechas; la primera es la principal.",
+      "Arreglo: al borrar una foto ahora se elimina también el archivo.",
+      "Arreglo: en la agenda, el detalle del turno se actualiza al confirmarlo o iniciarlo, y se puede cobrar sin cerrarlo."
+    ]
+  },
+  {
     "version": "0.2.22",
     "date": "2027-01-02",
     "time": "00:04",

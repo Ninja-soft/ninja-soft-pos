@@ -20,7 +20,21 @@ export interface TipShare {
   share: number;
 }
 
-const toCents = (n: number) => Math.round((Number(n) || 0) * 100);
+export const toCents = (n: number) => Math.round((Number(n) || 0) * 100);
+
+/**
+ * Reparte `totalCents` (entero) en `n` partes iguales al centavo. Regla
+ * (ADR-335): base = floor(total / n) y el resto (menos de n centavos) va de a
+ * 1 centavo a las primeras partes. La suma es siempre exactamente el total:
+ * 100000 en 3 → [33334, 33333, 33333].
+ */
+export function splitCentsEvenly(totalCents: number, n: number): number[] {
+  if (!Number.isInteger(n) || n <= 0) return [];
+  const total = Math.trunc(totalCents);
+  const base = Math.floor(total / n);
+  const rest = total - base * n;
+  return Array.from({ length: n }, (_, i) => base + (i < rest ? 1 : 0));
+}
 
 export function splitTips(rows: WaiterTipRow[], mode: TipSplitMode): TipShare[] {
   const active = rows.filter((r) => r.orders > 0);
@@ -28,14 +42,11 @@ export function splitTips(rows: WaiterTipRow[], mode: TipSplitMode): TipShare[] 
     return active.map((r) => ({ waiter: r.waiter, generated: r.tips, share: toCents(r.tips) / 100 }));
   }
   const totalCents = active.reduce((acc, r) => acc + toCents(r.tips), 0);
-  const n = active.length;
-  if (n === 0) return [];
-  const base = Math.floor(totalCents / n);
-  const rest = totalCents - base * n;
+  const parts = splitCentsEvenly(totalCents, active.length);
   return active.map((r, i) => ({
     waiter: r.waiter,
     generated: r.tips,
-    share: (base + (i < rest ? 1 : 0)) / 100,
+    share: (parts[i] ?? 0) / 100,
   }));
 }
 

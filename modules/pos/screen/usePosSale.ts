@@ -5,6 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/ui/Toast";
 import type { CheckoutPayment, PaymentExtra, Promo } from "@/components/pos/checkout/types";
 import { appointmentsApi } from "@/modules/agenda/api";
+import { tipSplitApi } from "@/modules/sales/tipSplit";
+import { tipSplitErrorCopy } from "@/lib/tips/saleTipSplit";
 import { buildSaleItemsAndExtras, type SaleArgsLine } from "@/modules/pending-charges/logic";
 import { usePosMutations, usePosSettings } from "@/modules/pos/hooks";
 import { usePosSaleTimer } from "@/modules/pos/screen/usePosSaleTimer";
@@ -366,6 +368,21 @@ export function usePosSale(ctx: {
           await appointmentsApi.linkSale(ctx.appointmentId, res.sale_id);
         } catch (linkErr) {
           console.warn("No se pudo enlazar el turno con la venta:", linkErr);
+        }
+      }
+      // PRD-25 (ADR-335): reparto de la propina (best-effort, idempotente).
+      // Si no se guarda, la venta queda igual y la propina va al profesional
+      // de la venta; se puede repartir desde el detalle.
+      const tipSplit = (extras ?? []).find((e) => e.kind === "tip_split")?.splits ?? [];
+      if (tipSplit.length > 0) {
+        try {
+          await tipSplitApi.set(res.sale_id, tipSplit);
+        } catch (splitErr) {
+          toast({
+            title: "La propina no se repartió",
+            description: `${tipSplitErrorCopy((splitErr as Error).message)} Podés repartirla desde el detalle de la venta.`,
+            variant: "error",
+          });
         }
       }
       toast({

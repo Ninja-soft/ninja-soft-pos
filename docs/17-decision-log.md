@@ -12184,6 +12184,46 @@ HW-08 pedía probar el criterio de H23 ("100 productos seguidos sin perder foco 
 
 Revertir el PR (vuelve el listener en burbuja y el doble agregado en Caja rápida).
 
+## ADR-335: Reparto de la propina de una venta entre varios profesionales con `sale_tip_splits`, suma exacta al centavo por constraint trigger diferido y `set_sale_tip_split` auditada e idempotente (PRD-25 · H39 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270219100000_prd25_reparto_propinas.sql` · **Edge:** ninguna · **Base:** H39 (`20260608550000_commissions_tips.sql`), H52 (reparto entre mozos, `lib/gastro/tips.ts`), ADR-052 (`internal_scope()`), ADR-267 (guard de rol antes del lookup)
+
+### Contexto
+
+`sales.tip_amount` se atribuía entero a un solo profesional (el del turno o `sales.professional_id`). H39 dejaba "el reparto manual entre varios" como mejora futura. En gastronomía el reparto por mozo ya existía, pero sobre el total del período, no por venta.
+
+### Decisión
+
+1. **Tabla `sale_tip_splits`** (`tenant_id`, `sale_id`, `professional_id`, `amount`, `created_by`, `deleted_at`, `deleted_by`). `amount > 0` y con 2 decimales como máximo (CHECK). Un profesional una vez por venta (unique parcial sobre las activas). **Baja lógica:** cambiar el reparto archiva las partes anteriores.
+2. **Suma exacta:** `sale_tip_splits_sum` es un `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` que, al cerrar la transacción, exige que la suma de las partes activas de la venta sea 0 (sin reparto) o **exactamente** `sales.tip_amount`. La misma función corre si cambia `sales.tip_amount` de una venta con reparto (`sales_tip_splits_sum`). Un trigger BEFORE (`sale_tip_splits_guard`) valida que la venta y el profesional sean del mismo negocio y que las partes no se editen (se archivan y se insertan).
+3. **Escritura sólo por la RPC `set_sale_tip_split(p_sale_id, p_splits)`** (SECURITY DEFINER): guard de rol antes de buscar la venta (dueño o encargado; cajero y viewer → 42501), personal operativo, switch prendido, venta completada y con propina (`FOR UPDATE`). **El encargado sólo el día de la venta** (fecha local de la sucursal, `stores.timezone`); **el dueño, cualquier día** (el "permiso" de la tarjeta). `p_splits = [{professional_id, amount}]` con Σ = propina; `[]` quita el reparto. **Idempotente:** si el reparto normalizado (ordenado por profesional, comparación numérica) es el vigente, no escribe ni audita y devuelve `changed: false`. Si cambia, archiva, inserta y escribe `audit_logs` (`sale_tip_split_set`, reparto anterior y nuevo). Tabla con SELECT por RLS del negocio (con `staff_sees_own_only`, el staff ve sólo sus partes) o `internal_scope()`; sin grants de escritura.
+4. **Caja y cierres no cambian.** La propina ya entró a la caja al cobrar (payment + `cash_movement` de tipo tip, H39). El reparto es sólo atribución: no toca `payments`, `cash_movements` ni `sales`.
+5. **`staff_productivity`** (copiada de `20261015200000_reportes_por_sucursal.sql`, igual a prod según `pg_get_functiondef` el 2027-01-02): `tips` sale de un CTE `tip_alloc` que toma las partes del reparto cuando la venta tiene y, si no, la propina entera del profesional de la venta (turno gana sobre venta directa, como antes). Un profesional que sólo cobró propina por reparto aparece en el reporte. Σ `tips` = Σ `tip_amount` de las ventas con profesional o con reparto. El resto del reporte (facturado, comisión, servicios) sigue atribuido al profesional de la venta.
+6. **Regla de redondeo de "partes iguales"** (la misma del pozo de mozos, extraída a `splitCentsEvenly` en `lib/gastro/tips.ts`): en centavos enteros, `base = floor(total / n)` y el resto (menos de n centavos) va de a 1 centavo a las primeras partes en el orden elegido. $1.000 en 3 → 333,34 · 333,33 · 333,33. **El servidor no redondea**: recibe montos y exige la suma exacta; la regla vive en el cliente (`lib/tips/saleTipSplit.ts`), que arma la propuesta.
+7. **Clasificación: FLAG-OPERATIVO** (decisión por defecto de la tarjeta): `pos_settings.tip_split_enabled boolean default false`, switch "Repartir propinas entre profesionales" en Configuración › Operación. La RPC lo lee (la UI no es la única barrera). Sin key en `features`, sin `plans.limits.modules` ni comparación de planes: extiende las propinas, que son BASE.
+8. **UI:** en la hoja de cobro, dentro de "Propina, garantía y vendedor", con propina > 0, el switch prendido y 2 o más profesionales: "Repartir propina" con partes iguales o montos (`TipSplitEditor`). Partes iguales se recalculan sobre la propina final al confirmar. El reparto viaja como extra `tip_split` que **no** va a `create_sale` (`buildSaleItemsAndExtras` lo filtra): `usePosSale` llama a la RPC después de la venta, best-effort (un reintento `replayed` es idempotente); si falla, avisa y la venta queda con la propina al profesional de la venta. En el detalle de la venta, la sección "Propina" muestra a quién va y, para el dueño o el encargado, "Repartir propina" / "Quitar reparto".
+
+### Alternativas descartadas
+
+- **Pasar el reparto en `p_extras` de `create_sale`:** atómico, pero obliga a redefinir `create_sale` (la función más cargada del sistema) por una atribución que no mueve dinero; la RPC aparte es idempotente y también sirve desde el detalle.
+- **Redondear en el servidor con un modo "iguales":** dos lugares con la regla; el servidor sólo valida la suma exacta.
+- **Trigger por fila no diferido:** rechazaría el estado intermedio (archivar + insertar) de un cambio de reparto.
+- **Feature de plan:** la tarjeta lo define como flag operativo; las propinas son BASE.
+
+### Deuda y riesgos
+
+- El reparto del checkout no se guarda en ventas offline ni en el cobro en espera diferido (se reparte después desde el detalle).
+- Comisión y facturado siguen yendo al profesional de la venta; sólo la propina se reparte.
+- El switch es de negocio (no se pisa por sucursal ni caja).
+
+### Verificación
+
+`tests/unit/saleTipSplit.test.ts` (regla al centavo, $1.000 en 3, Σ siempre exacta, validación, parseo de importes, borrador del editor, espejo del reporte que cuadra) y `tests/integration/rls-prd25-reparto-propinas.test.ts` (reparto auditado, idempotencia, Σ distinta / importes / repetidos / profesional ajeno, cajero y viewer rechazados, encargado sólo el día, dueño cualquier día, otro negocio, sin escritura directa, switch apagado, `staff_productivity` con reparto y total que cuadra, quitar reparto, cambio de `tip_amount` bloqueado, `rls_internal_scope_leaks`).
+
+### Rollback
+
+Revertir el PR y una migración nueva que restaure `staff_productivity` de `20261015200000_reportes_por_sucursal.sql`, borre `set_sale_tip_split`, los triggers `sales_tip_splits_sum` / `sale_tip_splits_*`, sus funciones, la tabla `sale_tip_splits` y `pos_settings.tip_split_enabled`.
+
 ## ADR-336: Diseño del comprobante por sucursal (modelo A4, modelo de ticket, color y logo) en `config_overrides` con vista previa (PLT-07 · H9 / H92, F6 / F17)
 
 **Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270219110000_plt07_diseno_sucursal` · **Edge:** ninguna · **Base:** ADR-049 (configuración heredable, H92), ADR-112 / ADR-119 (`tenant_branding.invoice_style`), ADR-124 (textos del dominio `ticket`), ADR-321 / ADR-322 (PLT-02/03)

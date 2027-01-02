@@ -12717,6 +12717,13 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "set_sale_tip_split(p_sale_id uuid, p_splits jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "set_store_stock_settings(p_store_id uuid, p_product_id uuid, p_variant_id uuid, p_min_qty numeric, p_max_qty numeric, p_location text)"
     },
     {
@@ -15175,6 +15182,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_sale_returns_supervisor()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_sale_tip_splits_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_sale_tip_splits_sum()"
     },
     {
       "anon": false,
@@ -19173,6 +19194,15 @@
       "columns": {},
       "kind": "r",
       "name": "sale_tax_lines",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "sale_tip_splits",
       "policies": 1,
       "rls": true
     },

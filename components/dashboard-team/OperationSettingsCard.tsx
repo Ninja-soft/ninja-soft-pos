@@ -24,6 +24,7 @@ import {
   CreditCard,
   Banknote,
   Timer,
+  Gift,
   Utensils,
   Bike,
   ChevronDown,
@@ -82,6 +83,8 @@ type Settings = {
   staff_sees_own_only: boolean;
   // PRD-20 (ADR-333): medir segundos y toques por venta en el POS.
   measure_sale_timing?: boolean;
+  // PRD-25 (ADR-335): repartir la propina entre varios profesionales.
+  tip_split_enabled?: boolean;
   dining_enabled: boolean;
   delivery_enabled: boolean;
   // ADR-116: qué vende el negocio (null = según el rubro).
@@ -172,6 +175,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
           allow_free_sale: true,
           staff_sees_own_only: false,
           measure_sale_timing: true,
+          tip_split_enabled: false,
           dining_enabled: false,
           delivery_enabled: false,
         }
@@ -203,6 +207,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
   const [freeCap, setFreeCap] = useState<{ manager: string; cashier: string }>({ manager: "", cashier: "" });
   const [staffSeesOwnOnly, setStaffSeesOwnOnly] = useState(false);
   const [measureSaleTiming, setMeasureSaleTiming] = useState(true);
+  const [tipSplitEnabled, setTipSplitEnabled] = useState(false);
   const [diningEnabled, setDiningEnabled] = useState(false);
   const [deliveryEnabled, setDeliveryEnabled] = useState(false);
   // ADR-116: modo del catálogo (FLAG-OPERATIVO). Sin elegir, el del rubro.
@@ -262,6 +267,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
     });
     setStaffSeesOwnOnly(settings.staff_sees_own_only ?? false);
     setMeasureSaleTiming(settings.measure_sale_timing ?? true);
+    setTipSplitEnabled(settings.tip_split_enabled ?? false);
     setDiningEnabled(settings.dining_enabled ?? false);
     setDeliveryEnabled(settings.delivery_enabled ?? false);
     setCatalogMode(effectiveCatalogMode(settings.catalog_mode, myTenant?.industry));
@@ -302,6 +308,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
           max_free_sale: freeCapPayload(freeCap),
           staff_sees_own_only: staffSeesOwnOnly,
           measure_sale_timing: measureSaleTiming,
+          tip_split_enabled: tipSplitEnabled,
           dining_enabled: diningEnabled,
           delivery_enabled: deliveryEnabled,
           catalog_mode: catalogMode,
@@ -717,6 +724,31 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
             checked={measureSaleTiming}
             onCheckedChange={setMeasureSaleTiming}
             label="Medir segundos y toques por venta en el POS"
+          />
+        </CardContent>
+      </Card>
+
+      {/* PRD-25 (ADR-335): FLAG-OPERATIVO. Repartir la propina de una venta
+          entre varios profesionales. Default apagado; apagado, el servidor
+          rechaza el reparto. */}
+      <Card>
+        <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+          <div>
+            <div className="flex items-center gap-2 font-semibold">
+              <Gift size={16} className="text-ninja-flameSoft" /> Repartir propinas entre profesionales
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Al cobrar, o después desde el detalle de la venta, la propina se
+              puede repartir entre varios profesionales en partes iguales (al
+              centavo) o con montos. La caja no cambia: sólo a quién se le
+              cuenta en el reporte de productividad. El encargado puede
+              repartir el día de la venta; el dueño, cualquier día.
+            </p>
+          </div>
+          <Switch
+            checked={tipSplitEnabled}
+            onCheckedChange={setTipSplitEnabled}
+            label="Repartir la propina de una venta entre varios profesionales"
           />
         </CardContent>
       </Card>

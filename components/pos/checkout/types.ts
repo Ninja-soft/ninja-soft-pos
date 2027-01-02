@@ -5,8 +5,10 @@ import type { ChargeOutcomeKind } from "@/lib/payments/chargeOutcome";
 // Extra del cobro hacia el POS. `kind` decide qué hace create_sale (ver
 // SaleExtraInput): warranty/surcharge entran como ítem de venta; 'tip' va a
 // sales.tip_amount (no es ítem); 'professional' atribuye la comisión.
+// 'tip_split' (PRD-25) NO viaja a create_sale: el POS lo guarda después con
+// set_sale_tip_split.
 export interface PaymentExtra {
-  kind: "warranty" | "surcharge" | "tip" | "professional";
+  kind: "warranty" | "surcharge" | "tip" | "professional" | "tip_split";
   /** Etiqueta del ítem de venta (sólo warranty/surcharge). */
   name?: string;
   amount?: number;
@@ -17,6 +19,8 @@ export interface PaymentExtra {
   /** ADR-096 (kind='warranty'): plan elegido y línea del carrito que cubre. */
   planId?: string;
   forLineId?: string;
+  /** PRD-25 (kind='tip_split'): partes del reparto de la propina. */
+  splits?: { professional_id: string; amount: number }[];
 }
 
 /** Ítem del carrito para dividir "por ítem". */

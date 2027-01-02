@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PRD-25 (ADR-335): reparto de la propina; se lee por RLS y se escribe sólo por set_sale_tip_split.
+  sale_tip_splits: {
+    migration: "20270219100000_prd25_reparto_propinas.sql",
+    sql: "revoke all on sale_tip_splits from anon, authenticated;\ngrant select on sale_tip_splits to authenticated;",
+  },
   // PRD-26 (ADR-337): configuración y bitácora de recordatorios; el negocio sólo lee (escriben RPC y la Edge).
   reminder_settings: {
     migration: "20270219120000_prd26_recordatorios.sql",

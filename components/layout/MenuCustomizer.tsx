@@ -315,7 +315,7 @@ export function MenuCustomizer({
           <button
             type="button"
             onClick={onDone}
-            className="ml-auto inline-flex h-9 items-center rounded-lg bg-[var(--pos-solid)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pos-solid-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            className="ml-auto inline-flex h-9 items-center rounded-lg bg-[var(--pos-solid)] px-4 text-sm font-semibold text-[color:var(--pos-on)] transition hover:bg-[var(--pos-solid-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           >
             Listo
           </button>

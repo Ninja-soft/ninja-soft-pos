@@ -151,7 +151,7 @@ export function TienditaIntroScene({
         {/* Centro: alto reservado, nunca se encoge ni lo invade una cinta. */}
         <div className="ti-center relative z-10 mx-auto w-full max-w-3xl shrink-0 px-6 text-center">
           <div className="ti-up mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground" style={{ ["--d" as string]: "80ms" }}>
-            <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--pos-solid)] text-white">
+            <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--pos-solid)] text-[color:var(--pos-on)]">
               <Sparkles size={12} />
             </span>
             NinjaSoft · Catálogos
@@ -188,7 +188,7 @@ export function TienditaIntroScene({
                 e.stopPropagation();
                 close();
               }}
-              className="group inline-flex h-12 items-center gap-2 rounded-lg bg-[var(--pos-solid)] px-8 text-[15px] font-semibold text-white transition hover:bg-[var(--pos-solid-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ninja-flame focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[0.98]"
+              className="group inline-flex h-12 items-center gap-2 rounded-lg bg-[var(--pos-solid)] px-8 text-[15px] font-semibold text-[color:var(--pos-on)] transition hover:bg-[var(--pos-solid-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ninja-flame focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[0.98]"
             >
               Entrar
               <ArrowRight size={18} className="transition-transform group-hover:translate-x-0.5" />

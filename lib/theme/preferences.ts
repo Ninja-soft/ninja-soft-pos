@@ -9,6 +9,8 @@ export interface UiPrefs {
   price?: string;
   bg?: string;
   priceAccent?: string;
+  /** PLT-04: "on" | "off" — acento del negocio en el panel. */
+  businessAccent?: string;
 }
 
 const KEYS = {
@@ -17,6 +19,7 @@ const KEYS = {
   price: "ninja-price",
   bg: "ninja-bg",
   priceAccent: "ninja-price-accent",
+  businessAccent: "ninja-business-accent",
 };
 
 export function readLocalPrefs(): UiPrefs {
@@ -28,6 +31,7 @@ export function readLocalPrefs(): UiPrefs {
     price: g(KEYS.price),
     bg: g(KEYS.bg),
     priceAccent: g(KEYS.priceAccent),
+    businessAccent: g(KEYS.businessAccent),
   };
 }
 

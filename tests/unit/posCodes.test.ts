@@ -46,6 +46,22 @@ describe("QR interno de cobro (HW-06)", () => {
 
   it("el diagnóstico del lector lo reconoce", () => {
     expect(inferFormat(`NSP1:ps:${ID}`)).toBe("QR de cobro (NinjaSoft)");
+    expect(inferFormat(`NSP1:cu:${ID}`)).toBe("QR de cliente (NinjaSoft)");
     expect(inferFormat("7790001001234")).toBe("EAN-13");
+  });
+});
+
+describe("credencial QR del cliente (HW-07)", () => {
+  it("arma y parsea NSP1:cu:<token>, también con el teclado en español", () => {
+    expect(encodePosCode("customer", ID)).toBe(`NSP1:cu:${ID}`);
+    expect(parsePosCode(`NSP1:cu:${ID}`)).toEqual({ kind: "customer", id: ID });
+    expect(parsePosCode(`NSP1ÑCUñ${ID.replace(/-/g, "'")}`)).toEqual({ kind: "customer", id: ID });
+  });
+
+  it("sólo acepta un UUID como token (no un DNI, un nombre ni otro dato)", () => {
+    expect(() => encodePosCode("customer", "30123456")).toThrow("pos_code_invalid_id");
+    expect(parsePosCode("NSP1:cu:30123456")).toBeNull();
+    expect(parsePosCode("NSP1:cu:juan-perez")).toBeNull();
+    expect(looksLikePosCode("NSP1:cu:30123456")).toBe(true);
   });
 });

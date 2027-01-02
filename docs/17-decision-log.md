@@ -11997,3 +11997,42 @@ El dueño no sabía si lo que le cobra al cliente por el envío cubre lo que le 
 ### Rollback
 
 Revertir el PR y `drop function if exists shipping_cost_report(timestamptz, timestamptz, uuid);` (no escribe datos).
+
+## ADR-327: Credencial QR del cliente con token aleatorio propio (`NSP1:cu:<token>`), rotable y revocable, resuelta por RPC en el negocio activo (HW-07 · H23 / F10)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217130000_hw07_qr_cliente.sql` · **Edge:** ninguna · **Base:** ADR-315 (QR interno de cobro), ADR-083 (membresía en `current_tenant_id()`), ADR-267 (guard de rol antes del lookup)
+
+### Contexto
+
+H23 tenía pendiente el "QR de cliente". La tarjeta pide reutilizar el formato `NSP1:<tipo>:<uuid>` de `posCodes.ts` (HW-06) y el pipeline del escáner del POS, que la ficha del cliente ofrezca ver, imprimir y compartir la credencial, y que escanearla asocie el cliente al carrito con un error genérico si no es del negocio. Un QR de cliente se imprime y se comparte (queda en manos del cliente), así que no puede exponer datos personales ni ser falsificable, enumerable o permanente.
+
+### Decisión
+
+1. **El QR no lleva el id del cliente:** `NSP1:cu:<token>`, donde `<token>` es un UUID v4 aleatorio (122 bits) de la tabla nueva `customer_qr_credentials` (una fila por cliente, `tenant_id`, `token` único, `rotated_at`, baja lógica en `deleted_at`). Si el QR se filtra no revela nada del cliente; tampoco se puede armar un QR válido a partir de un id o un DNI.
+2. **Tabla sin acceso directo:** RLS activa, sin policies y sin grants a `anon` / `authenticated` (como `api_access_tokens`): entra en la allowlist SEC-17 (`service-role-tables.json`, grupo `tokens`) con la marca en el comentario de la tabla; como la migración de SEC-17 es inmutable, `tests/unit/sec17ServiceRoleTables.test.ts` acepta tablas posteriores que dejan la marca en su propia migración (`POST_SEC17_TABLES`). Todo pasa por tres RPC SECURITY DEFINER:
+   - `customer_qr_issue(p_customer_id, p_rotate default false)`: devuelve la credencial vigente; la crea la primera vez, la **rota** con `p_rotate` (token nuevo, el QR anterior deja de andar) y la reactiva con token nuevo si estaba revocada. Cajero o más: primero el guard de rol (`member_role_in` null → `forbidden`, viewer → `forbidden_read_only`, chofer → `forbidden`) y `assert_staff_operational()`, después la feature y el cliente del negocio (`customer_not_found`). Audita `customer_qr_issued` / `customer_qr_rotated` (sólo cuando cambia algo; sin el token).
+   - `customer_qr_revoke(p_customer_id)`: baja lógica, audita `customer_qr_revoked`. Mismo guard.
+   - `customer_qr_resolve(p_token)` (STABLE): `{id, name}` del cliente del **negocio activo** o `null`. Sin membresía activa (`current_tenant_id()` la valida, H118, y además `member_role_in`), token de otro negocio, revocado, rotado o cliente dado de baja → `null`, sin distinguir el motivo. Sólo devuelve id y nombre.
+3. **POS:** `handlePosCodeScan` (el mismo interceptor de HW-06 que usan el lector y la Caja rápida) reconoce `cu` y llama a `resolveCustomerQr`; si hay cliente hace `setCustomer` (lo mismo que elegirlo en el buscador) y avisa "Cliente asociado a la venta: <nombre>"; si no, "Cliente no encontrado". Sin conexión no intenta resolver. El diagnóstico del lector lo muestra como "QR de cliente (NinjaSoft)".
+4. **Ficha:** botón "Credencial QR" en la lista de clientes y en la ficha 360 (que es Pro; la lista cubre el plan base). `CustomerQrModal`: vista previa, **Imprimir etiqueta** (rollo 80 mm por `printTicketIsolated`), **Compartir** (PNG dibujado local, `navigator.share` o descarga), **Generar otro QR** y **Revocar** con confirmación. La etiqueta impresa muestra el nombre (es del cliente); el QR no.
+5. **Gating:** BASE dentro de `clientes` (decisión por defecto de la tarjeta), sin feature nueva: `tenant_has_feature_for(tenant, 'clientes')` en `customer_qr_issue` y `customer_qr_resolve`. No se agrega key a `features` ni a `plans.limits.modules`; la comparación de planes no cambia. Sin puntos ni fidelización (H55).
+
+### Alternativas descartadas
+
+- **`NSP1:cu:<customer_id>`:** el id es aleatorio, pero es permanente (no se puede revocar un QR perdido sin cambiar el id del cliente) y queda en sistemas que lo comparten (exportaciones, API). Un token aparte se rota sin tocar al cliente.
+- **Firma HMAC del id:** exige un secreto por negocio y rotación de claves; un token aleatorio guardado da lo mismo (no falsificable, revocable) con una búsqueda por índice único.
+- **Leer `customers` con la RLS desde el POS:** la tarjeta pide un RPC que verifique la pertenencia y la tabla de credenciales no debe ser legible.
+
+### Deuda y riesgos
+
+- La credencial se emite al abrir la tarjeta por primera vez (un cajero puede emitirla); quien la tiene identifica al cliente en la caja. No autoriza pagos ni cuenta corriente: sólo asocia el cliente, como buscarlo por nombre.
+- No funciona sin conexión (no hay caché local de tokens).
+- Sin fidelización por QR (H55).
+
+### Verificación
+
+`tests/unit/posCodes.test.ts` (formato `cu`, teclado en español, sólo UUID), `tests/unit/posCodeScan.test.ts` (asocia, no encontrado genérico, sin conexión, fallo de la RPC), `tests/components/CustomerQrCredential.test.tsx` (la tarjeta muestra `NSP1:cu:<token>` sin id ni nombre, rotar cambia el token, sin permiso no ofrece rotar/revocar, escanear asocia, token ajeno o revocado → "Cliente no encontrado") y `tests/integration/rls-qr-cliente.test.ts` (aislamiento entre negocios, anon, viewer, rotar/revocar, tabla sin acceso directo, auditoría sin token). `grants.expected.json` y `rpcRoleManifest` (issue / revoke: cajero) actualizados.
+
+### Rollback
+
+Revertir el PR y una migración nueva que borre las tres funciones y la tabla (no hay otros dependientes).

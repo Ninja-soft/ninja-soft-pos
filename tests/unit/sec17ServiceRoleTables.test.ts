@@ -26,6 +26,14 @@ const allow = readJson<Allow>("service-role-tables.json");
 const noPolicy = expected.tables.filter((t) => t.kind === "r" && t.rls && t.policies === 0);
 const migration = fs.readFileSync(path.join(ROOT, "supabase", "migrations", "20270208240000_sec17_tablas_service_role.sql"), "utf8");
 
+// Tablas service_role only creadas DESPUÉS de SEC-17 (esa migración es
+// inmutable): la migración que la crea deja la misma marca en el comentario.
+const SEC17_MARKER = "service_role only (RLS sin policy a propósito, SEC-17)";
+const POST_SEC17_TABLES: Record<string, string> = {
+  // HW-07 (ADR-327): credenciales QR de clientes.
+  customer_qr_credentials: "20270217130000_hw07_qr_cliente.sql",
+};
+
 describe("SEC-17 · tablas service_role only", () => {
   it("toda tabla con RLS sin policies está en la allowlist documentada", () => {
     const missing = noPolicy.map((t) => t.name).filter((n) => !(n in allow.tables));
@@ -51,8 +59,14 @@ describe("SEC-17 · tablas service_role only", () => {
 
   it("la migración SEC-17 comenta cada tabla de la allowlist", () => {
     const listed = [...migration.matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]);
-    const missing = Object.keys(allow.tables).filter((n) => !listed.includes(n));
+    const missing = Object.keys(allow.tables).filter((n) => !listed.includes(n) && !POST_SEC17_TABLES[n]);
     expect(missing).toEqual([]);
+    for (const [name, file] of Object.entries(POST_SEC17_TABLES)) {
+      const sql = fs.readFileSync(path.join(ROOT, "supabase", "migrations", file), "utf8");
+      expect(sql, name).toMatch(new RegExp(`comment on table ${name} is[^;]*SEC-17`));
+      expect(sql, name).toContain(SEC17_MARKER);
+      expect(sql, name).not.toMatch(new RegExp(`create policy[^;]* on ${name}\\b`, "i"));
+    }
     expect(migration).not.toMatch(/\bgrant\b[^;]*\bto\b[^;]*\b(anon|authenticated)\b/i);
     expect(migration).not.toMatch(/create policy/i);
   });

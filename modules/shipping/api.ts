@@ -8,6 +8,7 @@
 import { createClient } from "@/lib/supabase/client";
 import type { QuoteChoice } from "@/lib/shipping/form";
 import type { DispatchShipmentSource } from "@/lib/shipping/fromDispatch";
+import { MANIFEST_EXCLUDED_STATUSES, manifestDayRange, type ManifestFilter } from "@/lib/shipping/manifest";
 
 export interface ShippingProvider {
   key: string;
@@ -184,6 +185,27 @@ export const shippingApi = {
       q = q.or(`tracking_number.ilike.%${safe}%,order_ref.ilike.%${safe}%,recipient->>name.ilike.%${safe}%`);
     }
     const { data, error } = (await q) as Res;
+    if (error) throw new Error(error.message);
+    return (data ?? []) as Shipment[];
+  },
+
+  /**
+   * LOG-05 (ADR-325): envíos del manifiesto diario. Lectura por RLS (negocio y
+   * sucursal); `buildManifest` vuelve a filtrar estados y día.
+   */
+  async manifest(f: ManifestFilter): Promise<Shipment[]> {
+    const { from, to } = manifestDayRange(f.date);
+    const { data, error } = (await db()
+      .from("shipments")
+      .select("*")
+      .is("deleted_at", null)
+      .eq("provider_key", f.provider)
+      .eq("store_id", f.storeId)
+      .gte("created_at", from)
+      .lt("created_at", to)
+      .not("status", "in", `(${MANIFEST_EXCLUDED_STATUSES.join(",")})`)
+      .order("created_at", { ascending: true })
+      .limit(1000)) as Res;
     if (error) throw new Error(error.message);
     return (data ?? []) as Shipment[];
   },

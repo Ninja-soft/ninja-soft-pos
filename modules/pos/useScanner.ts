@@ -42,6 +42,14 @@ export function inferFormat(code: string): string {
   return "Alfanumérico (Code 39/128)";
 }
 
+// HW-08: el lector teclea también en el input con foco (p. ej. la búsqueda del
+// POS). Tras la lectura se saca del campo el código escaneado (al final, como
+// lo dejó el lector) y se conserva lo que la persona ya había tipeado antes.
+export function stripScannedCode(value: string, code: string): string {
+  const v = value.trimEnd();
+  return code && v.endsWith(code) ? v.slice(0, v.length - code.length) : value;
+}
+
 // AudioContext perezoso compartido para el beep de feedback.
 let audioCtx: AudioContext | null = null;
 function beepNow() {
@@ -110,6 +118,11 @@ export function useScanner(
         if (buffer.length >= minLength && now - last < gapMs * 4) {
           const raw = buffer;
           buffer = "";
+          // HW-08: el Enter del lector es del escáner. Sin esto también
+          // disparaba el Enter del input con foco (Caja rápida: quickEnter) y
+          // el producto entraba dos veces, o enviaba el formulario abierto.
+          e.preventDefault();
+          e.stopPropagation();
 
           // Limpieza de prefijo/sufijo configurados por el tenant.
           let code = raw;
@@ -162,7 +175,8 @@ export function useScanner(
       }
     };
 
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Captura: se decide antes que los onKeyDown de React del input con foco.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [enabled, gapMs, minLength, prefix, suffix, beep, dupMs]);
 }

@@ -12151,3 +12151,35 @@ El criterio de H36 (cobrar en menos de 15 segundos) no tenía instrumentación y
 ### Rollback
 
 Revertir el PR (el POS deja de medir) y una migración nueva que restaure `internal_tenant_activation` de `20261106100300`, desprograme `pos-sale-timings-purge` y borre `pos_sale_timings` y `pos_settings.measure_sale_timing`.
+
+## ADR-334: El Enter de una lectura del escáner es del escáner: `useScanner` escucha en captura y no lo deja llegar al input con foco (HW-08 · H23 / F10)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** H23 (`useScanner` v2), ADR-315 (HW-06), ADR-327 (HW-07)
+
+### Contexto
+
+HW-08 pedía probar el criterio de H23 ("100 productos seguidos sin perder foco ni duplicar lecturas; un móvil usa cámara como fallback"). Al armar el test con el foco en la búsqueda de Caja rápida apareció un bug real: el lector teclea en el input con foco y cierra con Enter. Ese Enter llegaba primero al `onKeyDown` del campo (`quickEnter` → `addByCode`) y después al listener global de `useScanner` (`onScan` → `addByCode`): cada producto entraba **dos veces** (200 en lugar de 100 en el test) y el anti-duplicado no lo frenaba porque `quickEnter` no pasa por él. Si había texto tipeado antes ("yer"), `quickEnter` además buscaba "yer7790…".
+
+### Decisión
+
+1. `useScanner` registra su `keydown` en **captura** sobre `window` (antes que los handlers de React del elemento con foco) y, cuando el Enter cierra una lectura (aceptada o descartada por duplicada), hace `preventDefault()` + `stopPropagation()`. Un Enter humano (sin ráfaga) sigue su camino normal: el PLU tipeado + Enter de Caja rápida sigue funcionando.
+2. Como `quickEnter` ya no limpia la búsqueda tras un escaneo, el POS saca el código escaneado del campo con `stripScannedCode` (sólo si está al final, conservando lo tipeado antes).
+
+### Alternativas descartadas
+
+- **Deduplicar en el POS** (recordar el último código de `quickEnter` y saltearlo en `onScan`): depende del orden de los handlers y de una ventana de tiempo; el mismo bug aparece en cualquier otro input con Enter (formularios que se envían solos).
+- **Que el input ignore su Enter si es del lector** (como `ProductSearchCombobox`): el input no sabe distinguirlo; el que mide la ráfaga es `useScanner`.
+
+### Deuda y riesgos
+
+- Un lector configurado sólo con Tab de terminador no genera lecturas (queda documentado en el test; "Enter automático" por perfil sigue en H23/F4). Tab + Enter funciona.
+- El lector sigue tecleando los caracteres en el input con foco; el POS los saca tras la lectura, otras pantallas con `useScanner` no cambian.
+- Falta confirmarlo con un lector físico en el mostrador.
+
+### Verificación
+
+`tests/unit/scannerWedge.test.tsx` (100 EAN a 2/5/8/15/30 ms por tecla, con y sin foco, pegados, con tecleo humano intercalado, anti-duplicado, Tab/Tab + Enter, prefijo/sufijo, QR `NSP1:cu:` y `NSP1:pc:`) y `tests/components/ScannerHw08.test.tsx` (Caja rápida con el foco en la búsqueda: 100 productos una vez cada uno y el campo limpio; cámara con `BarcodeDetector` mockeado). Sin el arreglo fallan 4 casos (Caja rápida: 200 en lugar de 100).
+
+### Rollback
+
+Revertir el PR (vuelve el listener en burbuja y el doble agregado en Caja rápida).

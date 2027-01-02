@@ -61,7 +61,7 @@ import {
 import { effectivePreset, posBootKey, posBootScope, safeLocalStorage, writePosBoot } from "@/lib/pos/bootCache";
 import { useReconciled } from "@/hooks/useReconciled";
 import { PosBootSkeleton } from "@/components/pos/screen/PosBootSkeleton";
-import { useScanner } from "@/modules/pos/useScanner";
+import { stripScannedCode, useScanner } from "@/modules/pos/useScanner";
 import { useFeature } from "@/modules/saas/gating";
 import { usePointsBalance } from "@/modules/loyalty/hooks";
 import { useAppointmentDeposits } from "@/modules/agenda/hooks";
@@ -1399,6 +1399,8 @@ function PosPageInner() {
   // Lector USB/Bluetooth (HID). Se desactiva con el escaneo de DNI abierto.
   useScanner(
     async (code) => {
+      // HW-08: con foco en la búsqueda el lector también tecleó ahí el código.
+      setSearch((s) => stripScannedCode(s, code));
       try {
         if (!(await addByCode(code))) {
           setSearch(code);

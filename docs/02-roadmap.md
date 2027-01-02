@@ -576,7 +576,7 @@ Objetivo: que el POS opere como sistema de mostrador profesional: impresoras con
   - [~] QR de cliente/fidelización. · *HW-07 · ADR-327: credencial QR del cliente `NSP1:cu:<token>` (token aleatorio de `customer_qr_credentials`, rotable y revocable, no es el id ni lleva datos personales) en la lista de clientes y la ficha 360: ver, imprimir en etiqueta y compartir. El escáner del POS la resuelve con `customer_qr_resolve` (sólo el negocio activo) y asocia el cliente a la venta; si no se encuentra, "Cliente no encontrado". Falta la fidelización (puntos por QR, H55).*
   - [x] Etiquetas internas de balanza/precio-peso. · *ADR-063: `lib/barcode/scaleLabel.ts` decodifica EAN-13 con prefijo 20-29, código de 4 a 6 dígitos, precio o peso embebido, decimales, DV del EAN y DV del valor (GS1); formato por negocio o sucursal (`pos_settings.scale_label`, heredable). El escáner del POS lo intercepta antes de la búsqueda común y agrega la línea pesada (PLU o SKU). Tests `tests/unit/scaleLabel.test.ts`.*
   - [x] Diagnóstico de scanner: pantalla de prueba que muestra caracteres recibidos, tiempos y formato detectado. — *Configuración → Escáner: últimas 10 capturas con código/crudo/largo/duración/gap/formato/duplicado (2026-06-07).*
-  - [ ] *Criterio:* un lector USB escanea 100 productos seguidos sin perder foco ni duplicar lecturas; un móvil usa cámara como fallback.
+  - [x] *Criterio:* un lector USB escanea 100 productos seguidos sin perder foco ni duplicar lecturas; un móvil usa cámara como fallback. · *HW-08 · ADR-334: probado con el simulador de lector `tests/fixtures/scanner/wedge.ts` (fake timers) en `tests/unit/scannerWedge.test.tsx` y `tests/components/ScannerHw08.test.tsx`, incluida Caja rápida con el foco en la búsqueda (arreglado: agregaba dos veces) y la cámara con `BarcodeDetector` mockeado. Con un lector físico queda por confirmar en el mostrador.*
 
 - [~] **H24 — Etiquetas, códigos y balanzas.** — *Generador + impresión por lote hechos (PR #79); etiquetas PRO con diseños, tamaños, A4 y QR a ficha pública (ADR-148). Balanza: etiquetas y lectura en vivo por Web Serial o puente local (ADR-063, `feat/balanza-cajon`); presets de marca sin validar con el equipo.*
   - [x] Generador de etiquetas de producto con nombre, precio y código de barras (Code 39 sin dependencias, SVG). Variantes pendientes (cruza con F6/H10).
@@ -1911,7 +1911,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
 | **F9** | 20/20 | 0 | 0 | 100% | 100% |
-| **F10** | 33/48 | 14 | 1 | 69% | 83% |
+| **F10** | 34/48 | 14 | 0 | 71% | 85% |
 | **F11** | 85/93 | 7 | 1 | 91% | 95% |
 | **F12** | 49/58 | 5 | 4 | 84% | 89% |
 | **F13** | 41/74 | 25 | 8 | 55% | 72% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 765/1351 | 306 | 280 | 57% | 68% |
+| **Total** | 766/1351 | 306 | 279 | 57% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

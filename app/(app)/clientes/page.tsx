@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Cake, Clock, Download, Gift, Pencil, Plus, Search, Trash2, Upload, UserRound, Wallet } from "lucide-react";
+import { Cake, Clock, Download, Gift, Pencil, Plus, QrCode, Search, Trash2, Upload, UserRound, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Eyebrow, Display } from "@/components/ui/Typography";
 import { headerActionsRow } from "@/components/ui/PageHeader";
@@ -14,6 +14,7 @@ import { Pagination } from "@/components/ui/Pagination";
 import { GatedButton } from "@/components/saas/GatedAction";
 import { CustomerFormModal } from "@/components/customers/CustomerFormModal";
 import { CustomerHistoryModal } from "@/components/customers/CustomerHistoryModal";
+import { CustomerQrModal } from "@/components/customers/CustomerQrModal";
 import { BirthdaysModal } from "@/components/customers/BirthdaysModal";
 import { ImportCustomersModal } from "@/components/customers/ImportCustomersModal";
 import { useCustomersPaged, useCustomerMutations } from "@/modules/customers/hooks";
@@ -50,6 +51,7 @@ export default function ClientesPage() {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Customer | null>(null);
   const [historyCustomer, setHistoryCustomer] = useState<Customer | null>(null);
+  const [qrCustomer, setQrCustomer] = useState<Customer | null>(null);
   const [delTarget, setDelTarget] = useState<Customer | null>(null);
   const debouncedSearch = useDebouncedValue(search, 350);
 
@@ -267,6 +269,14 @@ export default function ClientesPage() {
                       </button>
                       <RoleIconButton
                         denied={deniedUpdate}
+                        onClick={() => setQrCustomer(c)}
+                        title="Credencial QR"
+                        className="rounded-md p-2 text-muted-foreground transition hover:bg-muted hover:text-ninja-flameSoft"
+                      >
+                        <QrCode size={16} />
+                      </RoleIconButton>
+                      <RoleIconButton
+                        denied={deniedUpdate}
                         onClick={() => {
                           setSelected(c);
                           setFormOpen(true);
@@ -313,6 +323,12 @@ export default function ClientesPage() {
         onOpenChange={(o) => !o && setHistoryCustomer(null)}
         customer={historyCustomer}
       />
+      {qrCustomer && (
+        <CustomerQrModal
+          customer={{ id: qrCustomer.id, name: qrCustomer.name }}
+          onOpenChange={(o) => !o && setQrCustomer(null)}
+        />
+      )}
       <ConfirmDialog
         open={delTarget !== null}
         onOpenChange={(o) => !o && setDelTarget(null)}

@@ -132,6 +132,7 @@ import { formatCurrency } from "@/lib/utils/format";
 import { usePosPark, type EditingCharge } from "@/modules/pos/screen/usePosPark";
 import { usePosPause } from "@/modules/pos/screen/usePosPause";
 import { handlePosCodeScan } from "@/modules/pos/screen/posCodeScan";
+import { resolveCustomerQr } from "@/modules/customers/qr";
 import { pausedSalesApi } from "@/modules/paused-sales/api";
 import { usePriceRefresh } from "@/modules/pos/screen/usePriceRefresh";
 import { SaleActions } from "@/components/pos/screen/SaleActions";
@@ -1332,6 +1333,9 @@ function PosPageInner() {
         void pauseRef.current.resume(sale);
       },
       notify: (title, variant) => toast({ title, variant }),
+      // HW-07: credencial QR del cliente → mismo efecto que elegirlo.
+      resolveCustomerQr,
+      attachCustomer: (c) => setCustomer(c),
     });
     if (posCode) return true;
     // Etiqueta de balanza (H23, ADR-063): EAN-13 con prefijo 20-29 y precio o

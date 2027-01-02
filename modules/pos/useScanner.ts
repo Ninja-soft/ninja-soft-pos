@@ -28,8 +28,10 @@ export interface UseScannerOpts {
 // Infiere el formato del código a partir de su contenido. Heurística simple,
 // suficiente para el diagnóstico del lector.
 export function inferFormat(code: string): string {
-  // QR interno de un cobro en espera o una venta pausada (HW-06).
-  if (parsePosCode(code)) return "QR de cobro (NinjaSoft)";
+  // QR interno de un cobro en espera o una venta pausada (HW-06) o la
+  // credencial de un cliente (HW-07).
+  const pos = parsePosCode(code);
+  if (pos) return pos.kind === "customer" ? "QR de cliente (NinjaSoft)" : "QR de cobro (NinjaSoft)";
   if (/^https?:\/\//i.test(code)) return "URL/QR";
   if (/^\d+$/.test(code)) {
     if (code.length === 13) return "EAN-13";

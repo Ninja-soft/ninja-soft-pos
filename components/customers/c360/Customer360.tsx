@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Download, Lock, Pencil, Store, Wallet } from "lucide-react";
+import { ArrowLeft, Download, Lock, Pencil, QrCode, Store, Wallet } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Eyebrow, Display } from "@/components/ui/Typography";
@@ -13,6 +13,9 @@ import { UpgradeModal } from "@/components/saas/UpgradeModal";
 import { KpiCard } from "@/components/reports/KpiCard";
 import { C360Warranties } from "./C360Warranties";
 import { CustomerFormModal } from "@/components/customers/CustomerFormModal";
+import { CustomerQrModal } from "@/components/customers/CustomerQrModal";
+import { RoleButton } from "@/components/permissions/RoleGate";
+import { useRolePermissions } from "@/lib/permissions/useRole";
 import { cn } from "@/lib/utils/cn";
 import { formatCurrency, formatInt } from "@/lib/utils/format";
 import { exportXlsx } from "@/lib/utils/xlsx";
@@ -56,6 +59,8 @@ export function Customer360({ customerId }: { customerId: string | null }) {
   const branchCtx = useBranchContext();
   const [storeId, setStoreId] = useState<string>("");
   const [editing, setEditing] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const deniedQr = useRolePermissions().denied("customers:update");
   const [upgrade, setUpgrade] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [filters, setFilters] = useState<{ kinds: TimelineKind[]; from: string; to: string }>({
@@ -236,6 +241,9 @@ export function Customer360({ customerId }: { customerId: string | null }) {
           <Button variant="secondary" onClick={() => setEditing(true)}>
             <Pencil size={15} /> Editar
           </Button>
+          <RoleButton variant="secondary" denied={deniedQr} onClick={() => setQrOpen(true)}>
+            <QrCode size={15} /> Credencial QR
+          </RoleButton>
           {accountEnabled !== false && (
             <Link href={`/clientes/cuentas/${customerId}`} className={buttonVariants({ variant: "secondary" })}>
               <Wallet size={15} /> Cuenta corriente
@@ -358,6 +366,13 @@ export function Customer360({ customerId }: { customerId: string | null }) {
           onFilters={setFilters}
           tlFilters={tlFilters}
           isManager={s.is_manager}
+        />
+      )}
+
+      {qrOpen && customerId && (
+        <CustomerQrModal
+          customer={{ id: customerId, name: String(p.name) }}
+          onOpenChange={(o) => !o && setQrOpen(false)}
         />
       )}
 

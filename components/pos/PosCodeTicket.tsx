@@ -19,8 +19,11 @@ import { brandDisplayName } from "@/lib/branding/businessName";
 import { formatCurrency, formatQty } from "@/lib/utils/format";
 import { useTicketBranding } from "@/modules/tickets/hooks";
 
+/** Comprobantes de cobro (la credencial del cliente tiene su propia tarjeta, HW-07). */
+export type PosCodeTicketKind = Exclude<PosCodeKind, "customer">;
+
 export interface PosCodeTicketData {
-  kind: PosCodeKind;
+  kind: PosCodeTicketKind;
   id: string;
   /** Cliente, nombre o nota de la venta. */
   title: string | null;
@@ -31,7 +34,7 @@ export interface PosCodeTicketData {
   expiresAt?: string | null;
 }
 
-const HEADING: Record<PosCodeKind, string> = {
+const HEADING: Record<PosCodeTicketKind, string> = {
   pending_charge: "COBRO EN ESPERA",
   paused_sale: "VENTA PAUSADA",
 };

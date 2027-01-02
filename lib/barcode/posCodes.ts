@@ -10,8 +10,13 @@
 // Los lectores HID "teclean" según la distribución del teclado: con el
 // teclado en español, el ":" del lector en inglés llega como "Ñ" y el "-"
 // como "'". El parser acepta esas variantes y mayúsculas/minúsculas.
+//
+// HW-07 (ADR-327): `NSP1:cu:<token>` es la credencial QR de un cliente. El
+// <token> NO es el id del cliente: es un UUID aleatorio propio de la
+// credencial (customer_qr_credentials), rotable y revocable, que sólo se
+// resuelve con la RPC customer_qr_resolve dentro del negocio activo.
 
-export type PosCodeKind = "pending_charge" | "paused_sale";
+export type PosCodeKind = "pending_charge" | "paused_sale" | "customer";
 
 export interface PosCode {
   kind: PosCodeKind;
@@ -20,14 +25,14 @@ export interface PosCode {
 
 export const POS_CODE_PREFIX = "NSP1";
 
-const KIND_TAG: Record<PosCodeKind, string> = { pending_charge: "pc", paused_sale: "ps" };
-const TAG_KIND: Record<string, PosCodeKind> = { pc: "pending_charge", ps: "paused_sale" };
+const KIND_TAG: Record<PosCodeKind, string> = { pending_charge: "pc", paused_sale: "ps", customer: "cu" };
+const TAG_KIND: Record<string, PosCodeKind> = { pc: "pending_charge", ps: "paused_sale", cu: "customer" };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // Separador ":" o su versión con el teclado en español ("Ñ"/"ñ").
-const CODE_RE = /^NSP1[:Ññ](PC|PS)[:Ññ]([0-9A-F'-]{36})$/i;
+const CODE_RE = /^NSP1[:Ññ](PC|PS|CU)[:Ññ]([0-9A-F'-]{36})$/i;
 
-/** Texto del QR de un cobro en espera o de una venta pausada. */
+/** Texto del QR de un cobro en espera, una venta pausada o la credencial de un cliente. */
 export function encodePosCode(kind: PosCodeKind, id: string): string {
   const uuid = id.trim().toLowerCase();
   if (!UUID_RE.test(uuid)) throw new Error("pos_code_invalid_id");

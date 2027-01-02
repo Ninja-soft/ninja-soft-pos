@@ -991,6 +991,15 @@ Migración `20270219120000_prd26_recordatorios`. No redefine funciones; reemplaz
 - [x] `reminder_log(tenant_id, customer_id, kind appointment|birthday|winback, ref_key, ref_id, recipient, status queued|sending|sent|failed|skipped, skip_reason, error, attempts, claimed_at, system_email_id, unsub_hash, sent_at)`: único `(tenant_id, customer_id, kind, ref_key)` (no se encola dos veces). Lectura del negocio + `customers.view`.
 - [x] Sólo service_role: `reminders_tick(límite)` (encola en hora de Argentina con tope diario), `reminders_claim(límite)` y `reminders_mark(id, estado, error)`; los usa la Edge `reminders_email` (pg_cron `reminders-email`, cada 15 minutos). Anon: `reminders_unsubscribe(token)`. Flag `reminders_engine` (apagado).
 
+## 8.28 Extensión H41: membresías prepagas sobre los packs (PRD-29, ADR-339)
+
+Migración `20270220110000_prd29_membresias`. Redefine `customer_pack_credits(uuid, boolean)` (copia de `20260608560000_service_packs`); no recrea `create_sale`.
+
+- [x] `service_packs.period` (NULL = pack clásico, `month` | `week` = membresía), `sessions_per_period` (NULL = ilimitadas, sólo con período) y `renewable` (default true). Una membresía no lleva `validity_days`. Crear o cambiar un pack con período exige la feature `membresias` (trigger).
+- [x] `customer_memberships(tenant_id, customer_id, pack_id, pack_name, period, status active|paused|expired|cancelled, timezone, anchor_date, periods_count, pause_days, started_at, current_period_end, paused_at, expired_at, cancelled_at, status_reason, last_sale_id, deleted_at)`: una vigente (activa o pausada) por cliente y pack. Lectura del negocio + `customers.view`; escritura sólo por triggers y RPC. Fin del período n = medianoche local de `anchor_date` + n períodos + `pause_days`.
+- [x] `customer_pack_credits.membership_id`, `valid_from` (inicio del período) y `unlimited`: cada venta de la membresía es un crédito de UN período (`sessions_total = sessions_per_period`, vence al fin del período). Trigger BEFORE INSERT crea o renueva la membresía; trigger BEFORE UPDATE exige membresía activa y período empezado para consumir, y bloquea desde el Data API los campos de la membresía.
+- [x] `membership_set_status(id, pause|resume|cancel, motivo)` (customers.edit + feature, auditada, idempotente). Sólo service_role: `memberships_expire_tick(límite)` (pg_cron `memberships-expire-daily`, 03:10 UTC), vence y avisa al dueño y al encargado.
+
 ## 9. Migraciones iniciales sugeridas
 
 Orden recomendado de migraciones para el Hito 0:

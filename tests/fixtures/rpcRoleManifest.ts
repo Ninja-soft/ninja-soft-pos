@@ -349,6 +349,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "loyalty_program_save(p_program jsonb)": { min: "owner", note: "PRD-06: config.edit (sólo el dueño); además exige la feature fidelizacion." },
   "loyalty_redeem(p_customer uuid, p_points integer, p_client_request_id uuid)": { min: "cashier", note: "PRD-07: sales.create + customers.view (cajero sí; Vendedor y solo lectura no); además exige la feature fidelizacion." },
   "margin_settings_save(p_min_margin_pct numeric, p_notify boolean)": { min: "cashier" },
+  "membership_set_status(p_membership_id uuid, p_action text, p_reason text)": { min: "cashier", note: "PRD-29: customers.edit (has_active_capability); además exige la feature membresias." },
   "mark_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },
   "mark_comanda_void_printed(p_void_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con una anulación real la corta role_write_guard (probado en el test de arreglo de OPS-27)." },
   "mark_delivery_comanda_printed(p_order_id uuid, p_item_ids uuid[])": { min: "cashier", viewer: "trigger", note: "Con IDs ficticios no toca filas; con filas reales corta role_write_guard (operate) de la tabla de ítems / anulaciones." },

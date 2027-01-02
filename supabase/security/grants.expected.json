@@ -1447,6 +1447,34 @@
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
+      "sig": "_membership_credit_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_membership_on_credit_insert()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_membership_period_end(p_anchor date, p_period text, p_periods integer, p_pause_days integer, p_tz text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_membership_tz(p_tz text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
       "sig": "_ml_available_qty(p_map ml_location_map, p_product uuid, p_variant uuid)"
     },
     {
@@ -2890,6 +2918,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_service_clarifications_audit()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_service_pack_membership_gate()"
     },
     {
       "anon": false,
@@ -8602,6 +8637,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "member_role_in(p_tenant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "membership_set_status(p_membership_id uuid, p_action text, p_reason text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "memberships_expire_tick(p_limit integer)"
     },
     {
       "anon": false,
@@ -16653,6 +16702,15 @@
       "kind": "r",
       "name": "customer_groups",
       "policies": 4,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "customer_memberships",
+      "policies": 2,
       "rls": true
     },
     {

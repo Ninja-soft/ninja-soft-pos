@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Packs · membresías prepagas, el schema (PRD-29 · ADR-339).** Un pack puede tener período (mensual o semanal) con sesiones por período o ilimitadas: venderlo en el POS (el extra `pack` de siempre, sin cambios en `create_sale`) crea la membresía del cliente con saldo hasta el fin del período (medianoche de la sucursal, un mes o una semana después), y volver a venderlo la renueva un período desde el fin de lo pagado; el saldo del período siguiente no se usa antes de tiempo y no se arrastran sesiones. Pausar, reanudar (corre el vencimiento los días pausada) y cancelar con `membership_set_status`; vencimiento diario con aviso al dueño y al encargado (cron `memberships-expire-daily`). Feature `membresias` (Pro) con gating en la base. Los packs comunes no cambian. La pantalla es PRD-30. Migración `20270220110000_prd29_membresias`; sin Edges.
+
 ---
 
 ## [0.2.25] - 2027-01-02

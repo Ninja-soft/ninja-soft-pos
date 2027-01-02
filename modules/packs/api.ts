@@ -29,7 +29,16 @@ export interface ServicePack {
   is_active: boolean;
   sort: number;
   notes: string | null;
+  // PRD-29 (ADR-339): membresía = pack con período. null = pack clásico.
+  period?: MembershipPeriod | null;
+  // Sesiones por período; null = ilimitadas (sólo con period).
+  sessions_per_period?: number | null;
+  // false = no se vuelve a vender mientras la membresía está vigente.
+  renewable?: boolean;
 }
+
+export type MembershipPeriod = "month" | "week";
+export type MembershipStatus = "active" | "paused" | "expired" | "cancelled";
 
 export interface ServicePackInput {
   name: string;
@@ -54,7 +63,35 @@ export interface CustomerPackCredit {
   expired: boolean;
   sale_id: string | null;
   created_at: string;
+  // PRD-29: datos de la membresía (null / false en un pack clásico).
+  membership_id?: string | null;
+  membership_status?: MembershipStatus | null;
+  unlimited?: boolean;
+  valid_from?: string | null; // ISO; inicio del período
+  not_started?: boolean; // renovación anticipada: el período todavía no empezó
 }
+
+// Membresía del cliente (tabla customer_memberships, sólo lectura por RLS).
+export interface CustomerMembership {
+  id: string;
+  customer_id: string;
+  pack_id: string | null;
+  pack_name: string;
+  period: MembershipPeriod;
+  status: MembershipStatus;
+  timezone: string;
+  anchor_date: string; // YYYY-MM-DD local
+  periods_count: number;
+  pause_days: number;
+  started_at: string;
+  current_period_end: string; // ISO, pagado hasta (exclusivo)
+  paused_at: string | null;
+  expired_at: string | null;
+  cancelled_at: string | null;
+  status_reason: string | null;
+}
+
+export type MembershipAction = "pause" | "resume" | "cancel";
 
 // ── Definición de packs ───────────────────────────────────────────────────────
 
@@ -128,5 +165,41 @@ export const customerPackCreditsApi = {
     } as never);
     if (error) throw error;
     return (data ?? []) as unknown as CustomerPackCredit[];
+  },
+};
+
+// ── Membresías (PRD-29 · ADR-339) ─────────────────────────────────────────────
+// Se crean y renuevan vendiendo el pack con período (create_sale, extra
+// kind=pack); la UI es PRD-30. Pausar / reanudar / cancelar: RPC
+// membership_set_status (customers.edit + feature membresias, auditada).
+
+export const membershipsApi = {
+  listByCustomer: async (customerId: string): Promise<CustomerMembership[]> => {
+    const supabase = createClient();
+    const { data, error } = await supabase
+      .from("customer_memberships" as never)
+      .select(
+        "id, customer_id, pack_id, pack_name, period, status, timezone, anchor_date, periods_count, pause_days, started_at, current_period_end, paused_at, expired_at, cancelled_at, status_reason",
+      )
+      .eq("customer_id", customerId)
+      .is("deleted_at", null)
+      .order("started_at", { ascending: false });
+    if (error) throw error;
+    return (data ?? []) as unknown as CustomerMembership[];
+  },
+
+  setStatus: async (
+    membershipId: string,
+    action: MembershipAction,
+    reason?: string,
+  ): Promise<{ changed: boolean; shifted_days?: number; membership: CustomerMembership }> => {
+    const supabase = createClient();
+    const { data, error } = await supabase.rpc("membership_set_status" as never, {
+      p_membership_id: membershipId,
+      p_action: action,
+      p_reason: reason ?? null,
+    } as never);
+    if (error) throw error;
+    return data as unknown as { changed: boolean; shifted_days?: number; membership: CustomerMembership };
   },
 };

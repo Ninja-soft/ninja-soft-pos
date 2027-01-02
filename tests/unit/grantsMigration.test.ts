@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PRD-29 (ADR-339): membresías prepagas; el negocio sólo lee (escriben triggers y RPC).
+  customer_memberships: {
+    migration: "20270220110000_prd29_membresias.sql",
+    sql: "revoke all on customer_memberships from anon, authenticated;\ngrant select on customer_memberships to authenticated;",
+  },
   // PRD-25 (ADR-335): reparto de la propina; se lee por RLS y se escribe sólo por set_sale_tip_split.
   sale_tip_splits: {
     migration: "20270219100000_prd25_reparto_propinas.sql",

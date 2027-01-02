@@ -12077,3 +12077,38 @@ Con 36 fotos reales (JPG de cámara) pasadas por el mismo pipeline (WebP 0,82, L
 ### Rollback
 
 Revertir el PR (las fotos con sufijo `_900` siguen funcionando como imagen completa) y una migración nueva que borre el CHECK, las dos columnas y la policy `product_images_read_own`.
+
+## ADR-331: Reordenar las fotos del producto con pointer events y una RPC atómica `product_images_reorder` que deja la primera como principal (PLT-06 · H7 / F6)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217170000_plt06_reordenar_fotos.sql` · **Edge:** ninguna · **Base:** ADR-329 (galería `product_images`), ADR-267 (guard de rol antes del lookup)
+
+### Contexto
+
+La galería del producto (`components/products/ProductImages.tsx`) se ordena por `product_images.sort` y marca la principal con la estrella, que hacía tres `update` sueltos desde el navegador (todas `is_primary=false`, la elegida `true`, `products.image_url`). No había forma de reordenar, y la principal podía no ser la primera del orden.
+
+### Decisión
+
+1. **RPC `product_images_reorder(p_product_id uuid, p_image_ids uuid[])`**, SECURITY DEFINER, una transacción: bloquea el producto y sus fotos activas (`FOR UPDATE`), exige que la lista sea exactamente ese conjunto (sin faltantes, repetidos, nulos ni ids de otro producto o negocio → `invalid_order`, sin cambios a medias), deja `sort = 0..n-1`, marca la primera como principal y sincroniza `products.image_url` con ella (la misma convención que la estrella). Escribe `audit_logs` (`product_images_reordered`, orden anterior y nuevo) sólo si el orden cambió.
+2. **Guard:** como el trigger `role_write_guard` no valida capacidades dentro de una RPC DEFINER, la RPC pide lo mismo que el REST para `products` (tabla `manage`): rol activo no viewer, no repartidor, `assert_staff_operational()` y `products.edit`, **antes** de buscar el producto (ADR-267). El negocio sale de `current_tenant_id()`; producto y fotos se filtran por ese `tenant_id` (otro negocio recibe `product_not_found`). En el manifiesto de la matriz de RPC: `min: "manager"` (el cajero no tiene `products.edit` por defecto).
+3. **La estrella usa la misma RPC:** lleva la foto al primer lugar. Así "la primera es la principal" vale siempre y marcar principal deja de ser tres escrituras sueltas.
+4. **Drag & drop con pointer events nativos, sin librería** (decisión por defecto de la tarjeta; `@dnd-kit` ya está instalado pero el menú lo carga a demanda y para una grilla de pocas fotos no hace falta): `setPointerCapture` en la foto, la de abajo del puntero se busca con `elementFromPoint`, vista previa del orden mientras se arrastra y se guarda al soltar (un click sin moverse más de 6 px no reordena). Con mouse se arrastra desde cualquier parte de la foto; en táctil sólo desde el asa (`touch-action: none`) para que deslizar sobre la galería siga scrolleando. Actualización optimista del orden; si la RPC falla se vuelve a leer.
+5. **Alternativa accesible:** botones ← → en cada foto (`aria-label` "Mover la foto N a la izquierda/derecha", deshabilitados en los extremos) y un aviso `aria-live` con el lugar nuevo ("ahora es la principal").
+6. **Gating:** ninguno nuevo. Es parte de la foto de producto, BASE (`productos`); la RPC igual chequea `tenant_has_feature_for(tenant, 'productos')`. Sin cambios en `features`, `plans.limits.modules` ni en la comparación de planes.
+
+### Alternativas descartadas
+
+- **`update` de `sort` fila por fila desde el navegador (lo que sugería la tarjeta):** n+1 escrituras no atómicas; un corte a mitad deja dos fotos con el mismo `sort` o la principal desincronizada de `image_url`.
+- **`@dnd-kit`:** suma peso al chunk de la ficha de producto para una grilla de 3-10 fotos; los botones ← → cubren el teclado sin su `KeyboardSensor`.
+
+### Deuda y riesgos
+
+- El cajero con permiso de operar fotos (`product_images` es tabla `operate`) puede subir y borrar, pero no reordenar ni cambiar la principal (antes la estrella le fallaba a medias en `products.image_url`).
+- El borrado de la principal sigue haciendo escrituras sueltas (fuera de alcance).
+
+### Verificación
+
+`tests/components/ProductImagesReorder.test.tsx` (arrastrar la foto 3 al lugar 1 deja `sort` 0,1,2 y actualiza `image_url`; un click no reordena; flechas ← → con extremos deshabilitados y aviso; la estrella la lleva al primer lugar), `tests/unit/imageOrder.test.ts` y `tests/integration/rls-plt06-reordenar-fotos.test.ts` (dueño reordena con auditoría; listas inválidas sin cambios; otro negocio y el cajero no reordenan).
+
+### Rollback
+
+Revertir el PR (la estrella vuelve a los `update` sueltos) y una migración nueva con `drop function product_images_reorder(uuid, uuid[])`.

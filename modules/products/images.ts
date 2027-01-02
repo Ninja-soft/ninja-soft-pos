@@ -90,3 +90,25 @@ export async function removeStoredFile(row: {
   if (paths.length === 0) return;
   await createClient().storage.from(PRODUCT_IMAGES_BUCKET).remove(paths);
 }
+
+/**
+ * PLT-06 (ADR-331): guarda el orden nuevo de la galería en una sola
+ * transacción (RPC product_images_reorder): sort 0..n-1, la primera queda
+ * principal y pasa a products.image_url. `imageIds` es la lista completa de
+ * fotos activas del producto.
+ */
+export async function reorderProductImages(
+  productId: string,
+  imageIds: string[],
+): Promise<{ image_url: string | null }> {
+  // La RPC no está en types/database.ts: se castea (como modules/customers/qr).
+  const loose = createClient() as unknown as {
+    rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message: string } | null }>;
+  };
+  const { data, error } = await loose.rpc("product_images_reorder", {
+    p_product_id: productId,
+    p_image_ids: imageIds,
+  });
+  if (error) throw new Error(error.message);
+  return (data ?? { image_url: null }) as { image_url: string | null };
+}

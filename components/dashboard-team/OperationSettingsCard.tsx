@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   CreditCard,
   Banknote,
+  Timer,
   Utensils,
   Bike,
   ChevronDown,
@@ -79,6 +80,8 @@ type Settings = {
   // Tope de venta libre por rol y por venta (ADR-056). Sin clave = sin tope.
   max_free_sale?: Record<string, number>;
   staff_sees_own_only: boolean;
+  // PRD-20 (ADR-333): medir segundos y toques por venta en el POS.
+  measure_sale_timing?: boolean;
   dining_enabled: boolean;
   delivery_enabled: boolean;
   // ADR-116: qué vende el negocio (null = según el rubro).
@@ -168,6 +171,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
           require_card_voucher: false,
           allow_free_sale: true,
           staff_sees_own_only: false,
+          measure_sale_timing: true,
           dining_enabled: false,
           delivery_enabled: false,
         }
@@ -198,6 +202,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
   const [allowFreeSale, setAllowFreeSale] = useState(true);
   const [freeCap, setFreeCap] = useState<{ manager: string; cashier: string }>({ manager: "", cashier: "" });
   const [staffSeesOwnOnly, setStaffSeesOwnOnly] = useState(false);
+  const [measureSaleTiming, setMeasureSaleTiming] = useState(true);
   const [diningEnabled, setDiningEnabled] = useState(false);
   const [deliveryEnabled, setDeliveryEnabled] = useState(false);
   // ADR-116: modo del catálogo (FLAG-OPERATIVO). Sin elegir, el del rubro.
@@ -256,6 +261,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
       cashier: settings.max_free_sale?.cashier != null ? String(settings.max_free_sale.cashier) : "",
     });
     setStaffSeesOwnOnly(settings.staff_sees_own_only ?? false);
+    setMeasureSaleTiming(settings.measure_sale_timing ?? true);
     setDiningEnabled(settings.dining_enabled ?? false);
     setDeliveryEnabled(settings.delivery_enabled ?? false);
     setCatalogMode(effectiveCatalogMode(settings.catalog_mode, myTenant?.industry));
@@ -295,6 +301,7 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
           allow_free_sale: allowFreeSale,
           max_free_sale: freeCapPayload(freeCap),
           staff_sees_own_only: staffSeesOwnOnly,
+          measure_sale_timing: measureSaleTiming,
           dining_enabled: diningEnabled,
           delivery_enabled: deliveryEnabled,
           catalog_mode: catalogMode,
@@ -686,6 +693,30 @@ export function OperationSettingsCard({ view = "operacion" }: { view?: View }) {
             checked={staffSeesOwnOnly}
             onCheckedChange={setStaffSeesOwnOnly}
             label="Cada profesional/cajero ve sólo su propia agenda y comisión"
+          />
+        </CardContent>
+      </Card>
+
+      {/* PRD-20 (ADR-333): FLAG-OPERATIVO. Mide segundos y toques por venta
+          para saber si el cobro es rápido. Sin datos personales. Default
+          activado; apagado, el servidor rechaza la medición. */}
+      <Card>
+        <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+          <div>
+            <div className="flex items-center gap-2 font-semibold">
+              <Timer size={16} className="text-ninja-flameSoft" /> Medir la velocidad del cobro
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              El POS anota cuántos segundos y toques lleva cada venta, desde el
+              primer producto hasta que queda registrada. No guarda quién cobró
+              ni datos del cliente, y nunca demora el cobro. Sirve para ver si la
+              caja es rápida.
+            </p>
+          </div>
+          <Switch
+            checked={measureSaleTiming}
+            onCheckedChange={setMeasureSaleTiming}
+            label="Medir segundos y toques por venta en el POS"
           />
         </CardContent>
       </Card>

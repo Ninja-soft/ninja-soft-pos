@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PRD-20 (ADR-333): segundos y toques por venta; el cajero inserta la de su venta (RLS), nadie edita.
+  pos_sale_timings: {
+    migration: "20270218110000_prd20_metricas_venta.sql",
+    sql: "revoke all on pos_sale_timings from anon, authenticated;\ngrant select, insert on pos_sale_timings to authenticated;",
+  },
   // HW-07 (ADR-327): credenciales QR de clientes; sólo por RPC SECURITY DEFINER.
   customer_qr_credentials: {
     migration: "20270217130000_hw07_qr_cliente.sql",

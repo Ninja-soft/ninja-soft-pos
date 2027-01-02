@@ -18384,6 +18384,15 @@
     },
     {
       "anon": "",
+      "authenticated": "si",
+      "columns": {},
+      "kind": "r",
+      "name": "pos_sale_timings",
+      "policies": 2,
+      "rls": true
+    },
+    {
+      "anon": "",
       "authenticated": "siud",
       "columns": {},
       "kind": "r",

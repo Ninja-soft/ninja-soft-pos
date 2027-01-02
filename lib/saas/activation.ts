@@ -12,6 +12,10 @@ export interface TenantActivation {
   first_pack_sold_at: string | null;
   favorites_count: number;
   favorite_lines_share_30d: number | null;
+  // PRD-20 (ADR-333): últimas 50 ventas medidas en el POS.
+  sale_timing_count: number;
+  sale_timing_median_seconds: number | null;
+  sale_timing_median_taps: number | null;
 }
 
 export interface ActivationMilestone {
@@ -54,6 +58,9 @@ export function parseActivation(raw: unknown): TenantActivation | null {
     first_pack_sold_at: str(r.first_pack_sold_at),
     favorites_count: num(r.favorites_count) ?? 0,
     favorite_lines_share_30d: num(r.favorite_lines_share_30d),
+    sale_timing_count: num(r.sale_timing_count) ?? 0,
+    sale_timing_median_seconds: num(r.sale_timing_median_seconds),
+    sale_timing_median_taps: num(r.sale_timing_median_taps),
   };
 }
 
@@ -111,4 +118,13 @@ export function isActivated(a: TenantActivation): boolean {
 export function activationScore(a: TenantActivation): number {
   const ms = activationMilestones(a);
   return Math.round((ms.filter((m) => m.done).length / ms.length) * 100);
+}
+
+// PRD-20 (ADR-333): "Mediana de 8,5 s y 6 toques · 50 ventas". null = sin datos.
+export function saleTimingSummary(a: TenantActivation): string | null {
+  if (!a.sale_timing_count || a.sale_timing_median_seconds == null) return null;
+  const n = (v: number) => v.toLocaleString("es-AR", { maximumFractionDigits: 1 });
+  const taps = a.sale_timing_median_taps != null ? ` y ${n(a.sale_timing_median_taps)} toques` : "";
+  const ventas = a.sale_timing_count === 1 ? "1 venta" : `${a.sale_timing_count} ventas`;
+  return `Mediana de ${n(a.sale_timing_median_seconds)} s${taps} por venta · últimas ${ventas}`;
 }

@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.2.25",
+    "date": "2027-01-02",
+    "time": "10:09",
+    "title": "Diseño de comprobante por sucursal, recordatorios por email y reparto de propinas",
+    "changes": [
+      "Cada sucursal puede tener su propio modelo de factura y ticket, color y logo, con vista previa. Si una sucursal no define nada, usa el diseño del negocio como hasta ahora.",
+      "Recordatorios automáticos por email de turnos, cumpleaños y \"te extrañamos\", con link de baja en cada mail. Se activan desde el plan Pro y hay que tener configurado el email del negocio.",
+      "La propina de una venta se puede repartir entre varios profesionales, al centavo. El reporte de productividad muestra cuánto le tocó a cada uno; la caja y los cierres no cambian. Se prende en Configuración › Operación."
+    ]
+  },
+  {
     "version": "0.2.24",
     "date": "2027-01-02",
     "time": "06:40",

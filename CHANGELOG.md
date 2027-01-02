@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.25] - 2027-01-02
+
 ### Added
 
 - **Reparto de propinas entre varios profesionales (PRD-25 · ADR-335).** Con el switch "Repartir propinas entre profesionales" (Configuración › Operación, apagado por defecto), la propina de una venta se reparte en partes iguales (al centavo: $1.000 en 3 da 333,34 · 333,33 · 333,33) o con montos, al cobrar o después desde el detalle de la venta. La base exige que las partes sumen exactamente la propina (tabla `sale_tip_splits` con trigger diferido), lo guarda sólo la RPC `set_sale_tip_split` (dueño cualquier día, encargado el día de la venta; idempotente y auditada) y el reporte de productividad cuenta las propinas por el reparto. La caja y los cierres no cambian. Migración `20270219100000_prd25_reparto_propinas`. Sin Edges.

@@ -20,6 +20,7 @@ import { ProductThumb } from "@/components/products/ProductThumb";
 import { PaymentLogo } from "@/components/sales/SalePaymentLogo";
 import { FiscalStatus } from "@/components/arca/FiscalStatus";
 import { SaleDeliveries } from "@/components/sales/SaleDeliveries";
+import { SaleTipSection } from "@/components/sales/SaleTipSection";
 import { ViewEntryButton } from "@/components/accounting/ViewEntryButton";
 import { useSaleDetail } from "@/modules/sales/hooks";
 import { useSaleDetailExtras, useSalesExtras } from "@/modules/sales/listExtras";
@@ -371,6 +372,16 @@ export function SaleDetailModal(props: Props) {
               </div>
             )}
           </section>
+
+          {/* PRD-25 (ADR-335): a quién va la propina y "Repartir propina". */}
+          <SaleTipSection
+            saleId={sale.id}
+            tip={Number(sale.tip_amount ?? 0)}
+            status={sale.status}
+            professionalId={typeof sale.professional_id === "string" ? sale.professional_id : null}
+            canManage={manager}
+            enabled={open}
+          />
 
           {/* Cobros */}
           <section aria-labelledby="sd-pay">

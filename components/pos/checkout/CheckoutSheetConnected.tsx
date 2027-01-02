@@ -361,6 +361,7 @@ export function CheckoutSheetConnected({
       onAcquirerUsed={onAcquirerUsed}
       voucherRules={voucherRules}
       professionals={professionals ?? []}
+      tipSplitEnabled={Boolean(posSettings?.tipSplitEnabled)}
       voucherRequired={Boolean(posSettings?.requireCardVoucher)}
       renderElectronic={renderElectronic}
       renderAccount={renderAccount}

@@ -12,6 +12,9 @@ import { markOfflineTicketPrinted } from "@/lib/tickets/caeReprint";
 import type { OfflineQueueEntry } from "@/lib/pos/offline/queue";
 import type { SampleBrand, SampleTicketData } from "@/lib/tickets/sample";
 import { resolveInvoiceStyle } from "@/lib/invoices/style";
+import { effectiveTicketBrand } from "@/lib/tickets/branchBrand";
+import type { ConfigOverride } from "@/lib/config/inheritance";
+import { usePosResolveTarget } from "@/modules/config/hooks";
 import { docOptions, invoiceFromTicket } from "@/lib/invoices/fromTicket";
 import {
   INVOICE_SETTINGS_KEY,
@@ -78,8 +81,13 @@ export function OfflineTicketModal({
     null) as SampleBrand | null;
   const settings =
     qc.getQueryData<InvoiceSettingsRow | null>(INVOICE_SETTINGS_KEY) ?? null;
+  // PLT-07 (ADR-336): diseño pisado por la sucursal de esta caja, también de
+  // la caché (los overrides ya estaban cargados en el POS).
+  const overrides = qc.getQueryData<ConfigOverride[]>(["config-overrides"]) ?? [];
+  const target = usePosResolveTarget();
+  const invoiceOverride = brand ? (effectiveTicketBrand(brand, overrides, target, null)?.invoice_override ?? null) : null;
   // Lo guardado ya lo validó el servidor contra el plan al guardarlo.
-  const style = resolveInvoiceStyle(settings?.invoice_style ?? {}, brand, {
+  const style = resolveInvoiceStyle(settings?.invoice_style ?? {}, brand ? { ...brand, invoice_override: invoiceOverride } : null, {
     pro: true,
     unbranded: true,
   });

@@ -84,6 +84,9 @@ import { formatUsd, settleUsd, type UsdQuote } from "@/lib/pos/usd";
 import { isValidCuit, normalizeDigits } from "@/lib/tax/catalog";
 import { CheckoutTabBar, CheckoutTabsProvider, useCheckoutTabsState } from "./CheckoutTabs";
 import { depositToApply } from "@/modules/agenda/deposits";
+import { TipSplitEditor } from "@/components/sales/TipSplitEditor";
+import { Checkbox } from "@/components/ui/Checkbox";
+import { draftToParts, emptyTipSplitDraft, type TipSplitDraft } from "@/lib/tips/saleTipSplit";
 import { displayDataOf, isMpCvuAccount, type TransferAccount } from "@/lib/payments/transfer";
 import type { DisplayTransfer } from "@/lib/pos/customerDisplay";
 import type {
@@ -185,6 +188,8 @@ export interface CheckoutSheetProps {
    */
   warrantyTargets?: WarrantyTarget[];
   professionals: CheckoutProfessional[];
+  /** PRD-25 (ADR-335): pos_settings.tip_split_enabled — "Repartir propina". */
+  tipSplitEnabled?: boolean;
   voucherRequired: boolean;
   storeCreditBalance: number;
   splitItems: SplitItem[];
@@ -308,6 +313,7 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     initialWarrantyId = "",
     warrantyTargets = NO_TARGETS,
     professionals,
+    tipSplitEnabled = false,
     voucherRequired,
     storeCreditBalance,
     splitItems,
@@ -401,6 +407,9 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
   const [warrantyId, setWarrantyId] = useState("");
   const [warrantyLineId, setWarrantyLineId] = useState("");
   const [professionalId, setProfessionalId] = useState("");
+  // PRD-25: reparto de la propina (se guarda después de la venta).
+  const [tipSplitOn, setTipSplitOn] = useState(false);
+  const [tipSplitDraft, setTipSplitDraft] = useState<TipSplitDraft>(emptyTipSplitDraft);
   const [extrasOpen, setExtrasOpen] = useState(false);
   const [electronic, setElectronic] = useState<{ tender: ResolvedTender; amount: number } | null>(null);
   // Cobro en curso con la terminal integrada (ADR-053): monto y recargo
@@ -489,6 +498,8 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     setWarrantyId(restore?.warrantyId || initialWarrantyId);
     setWarrantyLineId(restore?.warrantyLineId ?? "");
     setProfessionalId(restore?.professionalId ?? "");
+    setTipSplitOn(false);
+    setTipSplitDraft(emptyTipSplitDraft());
     setExtrasOpen(Boolean(restore?.warrantyId || initialWarrantyId || restore?.tipPct != null || restore?.tipCustom || restore?.professionalId));
     setPauseNotice(null);
     setElectronic(null);
@@ -824,6 +835,10 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
     }
     if (t > 0) extras.push({ kind: "tip", amount: t, method: tipMethodFor(ls[0]?.method) });
     if (professionalId) extras.push({ kind: "professional", id: professionalId });
+    // PRD-25: con la propina ya final (partes iguales se recalculan sobre ella).
+    if (tipSplitOn && t > 0 && tipSplitDraft.ids.length > 0) {
+      extras.push({ kind: "tip_split", splits: draftToParts(t, tipSplitDraft) });
+    }
     const payments: CheckoutPayment[] = ls.map((l) => ({
       method: l.method,
       amount: l.amount,
@@ -1743,6 +1758,24 @@ export function CheckoutSheet(props: CheckoutSheetProps) {
                     className={cn(INPUT, "h-9 w-24 px-3 text-center text-[13px] font-medium")}
                   />
                 </div>
+                {/* PRD-25 (ADR-335): repartir la propina entre varios profesionales. */}
+                {tipSplitEnabled && tip > 0 && professionals.length > 1 && (
+                  <div className="mt-2">
+                    <label className="flex cursor-pointer items-center gap-2 py-1 text-sm">
+                      <Checkbox checked={tipSplitOn} onCheckedChange={setTipSplitOn} />
+                      Repartir propina
+                    </label>
+                    {tipSplitOn && (
+                      <TipSplitEditor
+                        className="mt-1"
+                        tip={tip}
+                        professionals={professionals.map((p) => ({ id: p.id, name: p.name }))}
+                        value={tipSplitDraft}
+                        onChange={setTipSplitDraft}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
             )}
             {wTarget && (

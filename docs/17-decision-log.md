@@ -12183,3 +12183,125 @@ HW-08 pedía probar el criterio de H23 ("100 productos seguidos sin perder foco 
 ### Rollback
 
 Revertir el PR (vuelve el listener en burbuja y el doble agregado en Caja rápida).
+
+## ADR-335: Reparto de la propina de una venta entre varios profesionales con `sale_tip_splits`, suma exacta al centavo por constraint trigger diferido y `set_sale_tip_split` auditada e idempotente (PRD-25 · H39 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270219100000_prd25_reparto_propinas.sql` · **Edge:** ninguna · **Base:** H39 (`20260608550000_commissions_tips.sql`), H52 (reparto entre mozos, `lib/gastro/tips.ts`), ADR-052 (`internal_scope()`), ADR-267 (guard de rol antes del lookup)
+
+### Contexto
+
+`sales.tip_amount` se atribuía entero a un solo profesional (el del turno o `sales.professional_id`). H39 dejaba "el reparto manual entre varios" como mejora futura. En gastronomía el reparto por mozo ya existía, pero sobre el total del período, no por venta.
+
+### Decisión
+
+1. **Tabla `sale_tip_splits`** (`tenant_id`, `sale_id`, `professional_id`, `amount`, `created_by`, `deleted_at`, `deleted_by`). `amount > 0` y con 2 decimales como máximo (CHECK). Un profesional una vez por venta (unique parcial sobre las activas). **Baja lógica:** cambiar el reparto archiva las partes anteriores.
+2. **Suma exacta:** `sale_tip_splits_sum` es un `CONSTRAINT TRIGGER … DEFERRABLE INITIALLY DEFERRED` que, al cerrar la transacción, exige que la suma de las partes activas de la venta sea 0 (sin reparto) o **exactamente** `sales.tip_amount`. La misma función corre si cambia `sales.tip_amount` de una venta con reparto (`sales_tip_splits_sum`). Un trigger BEFORE (`sale_tip_splits_guard`) valida que la venta y el profesional sean del mismo negocio y que las partes no se editen (se archivan y se insertan).
+3. **Escritura sólo por la RPC `set_sale_tip_split(p_sale_id, p_splits)`** (SECURITY DEFINER): guard de rol antes de buscar la venta (dueño o encargado; cajero y viewer → 42501), personal operativo, switch prendido, venta completada y con propina (`FOR UPDATE`). **El encargado sólo el día de la venta** (fecha local de la sucursal, `stores.timezone`); **el dueño, cualquier día** (el "permiso" de la tarjeta). `p_splits = [{professional_id, amount}]` con Σ = propina; `[]` quita el reparto. **Idempotente:** si el reparto normalizado (ordenado por profesional, comparación numérica) es el vigente, no escribe ni audita y devuelve `changed: false`. Si cambia, archiva, inserta y escribe `audit_logs` (`sale_tip_split_set`, reparto anterior y nuevo). Tabla con SELECT por RLS del negocio (con `staff_sees_own_only`, el staff ve sólo sus partes) o `internal_scope()`; sin grants de escritura.
+4. **Caja y cierres no cambian.** La propina ya entró a la caja al cobrar (payment + `cash_movement` de tipo tip, H39). El reparto es sólo atribución: no toca `payments`, `cash_movements` ni `sales`.
+5. **`staff_productivity`** (copiada de `20261015200000_reportes_por_sucursal.sql`, igual a prod según `pg_get_functiondef` el 2027-01-02): `tips` sale de un CTE `tip_alloc` que toma las partes del reparto cuando la venta tiene y, si no, la propina entera del profesional de la venta (turno gana sobre venta directa, como antes). Un profesional que sólo cobró propina por reparto aparece en el reporte. Σ `tips` = Σ `tip_amount` de las ventas con profesional o con reparto. El resto del reporte (facturado, comisión, servicios) sigue atribuido al profesional de la venta.
+6. **Regla de redondeo de "partes iguales"** (la misma del pozo de mozos, extraída a `splitCentsEvenly` en `lib/gastro/tips.ts`): en centavos enteros, `base = floor(total / n)` y el resto (menos de n centavos) va de a 1 centavo a las primeras partes en el orden elegido. $1.000 en 3 → 333,34 · 333,33 · 333,33. **El servidor no redondea**: recibe montos y exige la suma exacta; la regla vive en el cliente (`lib/tips/saleTipSplit.ts`), que arma la propuesta.
+7. **Clasificación: FLAG-OPERATIVO** (decisión por defecto de la tarjeta): `pos_settings.tip_split_enabled boolean default false`, switch "Repartir propinas entre profesionales" en Configuración › Operación. La RPC lo lee (la UI no es la única barrera). Sin key en `features`, sin `plans.limits.modules` ni comparación de planes: extiende las propinas, que son BASE.
+8. **UI:** en la hoja de cobro, dentro de "Propina, garantía y vendedor", con propina > 0, el switch prendido y 2 o más profesionales: "Repartir propina" con partes iguales o montos (`TipSplitEditor`). Partes iguales se recalculan sobre la propina final al confirmar. El reparto viaja como extra `tip_split` que **no** va a `create_sale` (`buildSaleItemsAndExtras` lo filtra): `usePosSale` llama a la RPC después de la venta, best-effort (un reintento `replayed` es idempotente); si falla, avisa y la venta queda con la propina al profesional de la venta. En el detalle de la venta, la sección "Propina" muestra a quién va y, para el dueño o el encargado, "Repartir propina" / "Quitar reparto".
+
+### Alternativas descartadas
+
+- **Pasar el reparto en `p_extras` de `create_sale`:** atómico, pero obliga a redefinir `create_sale` (la función más cargada del sistema) por una atribución que no mueve dinero; la RPC aparte es idempotente y también sirve desde el detalle.
+- **Redondear en el servidor con un modo "iguales":** dos lugares con la regla; el servidor sólo valida la suma exacta.
+- **Trigger por fila no diferido:** rechazaría el estado intermedio (archivar + insertar) de un cambio de reparto.
+- **Feature de plan:** la tarjeta lo define como flag operativo; las propinas son BASE.
+
+### Deuda y riesgos
+
+- El reparto del checkout no se guarda en ventas offline ni en el cobro en espera diferido (se reparte después desde el detalle).
+- Comisión y facturado siguen yendo al profesional de la venta; sólo la propina se reparte.
+- El switch es de negocio (no se pisa por sucursal ni caja).
+
+### Verificación
+
+`tests/unit/saleTipSplit.test.ts` (regla al centavo, $1.000 en 3, Σ siempre exacta, validación, parseo de importes, borrador del editor, espejo del reporte que cuadra) y `tests/integration/rls-prd25-reparto-propinas.test.ts` (reparto auditado, idempotencia, Σ distinta / importes / repetidos / profesional ajeno, cajero y viewer rechazados, encargado sólo el día, dueño cualquier día, otro negocio, sin escritura directa, switch apagado, `staff_productivity` con reparto y total que cuadra, quitar reparto, cambio de `tip_amount` bloqueado, `rls_internal_scope_leaks`).
+
+### Rollback
+
+Revertir el PR y una migración nueva que restaure `staff_productivity` de `20261015200000_reportes_por_sucursal.sql`, borre `set_sale_tip_split`, los triggers `sales_tip_splits_sum` / `sale_tip_splits_*`, sus funciones, la tabla `sale_tip_splits` y `pos_settings.tip_split_enabled`.
+
+## ADR-336: Diseño del comprobante por sucursal (modelo A4, modelo de ticket, color y logo) en `config_overrides` con vista previa (PLT-07 · H9 / H92, F6 / F17)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270219110000_plt07_diseno_sucursal` · **Edge:** ninguna · **Base:** ADR-049 (configuración heredable, H92), ADR-112 / ADR-119 (`tenant_branding.invoice_style`), ADR-124 (textos del dominio `ticket`), ADR-321 / ADR-322 (PLT-02/03)
+
+### Contexto
+
+`config_overrides` del dominio `ticket` admitía sólo textos (razón social, CUIT, contacto, título, leyenda, pie, nombre de fantasía) y `use_store_contact`. El modelo, el acento y el logo del comprobante (`tenant_branding.invoice_style`) eran sólo del negocio. El roadmap tenía pendientes "preview por sucursal" (H9) y "plantilla de ticket por sucursal" (H92).
+
+### Decisión
+
+1. **Campos nuevos del dominio `ticket`, sólo a nivel sucursal** (`scope = 'store'`; ni grupo ni caja, como decía la tarjeta para la caja): `invoice_model` (modelo A4), `ticket_model` (modelo de ticket térmico), `invoice_accent` (`#rrggbb`) e `invoice_logo_url` (`https://…`). `config_field_type` los tipa como `text` y `config_field_error` valida los valores cerrados contra las listas de `lib/invoices/models.ts` (un test compara las listas). `null` se acepta y el resolver lo ignora; para volver a heredar se usa `p_clear`.
+   - **`ticket_model` suma a la tarjeta** (que pedía sólo `invoice_model`): sin él, un kiosco con impresora térmica no podía cambiar nada de lo que imprime.
+   - **`invoice_logo_url` en lugar de `logo_url`:** `_config_base` arma la base del dominio con `to_jsonb(tenant_branding)`, así que `logo_url` heredaría el logo de la marca y se mezclaría con el logo propio de la sucursal de ADR-049 (`stores.logo_url`, que ya se usa cuando el negocio no eligió un logo propio para comprobantes). La UI ofrece "Logo de la sucursal" (guarda la URL pública del logo subido en Marca), que fuerza ese logo aunque el negocio tenga `logo_mode: custom`.
+2. **Gating server-side con el mismo criterio que el negocio:** trigger nuevo `config_overrides_invoice_style_guard` (`before insert or update on config_overrides`, SECURITY DEFINER, sin EXECUTE para `anon`/`authenticated`). Arma el `invoice_style` equivalente de las claves que **cambian** (`a4_model`, `ticket_model`, acento y logo en modo `custom`) y, si `invoice_style_needs_pro` da true, exige `tenant_has_feature_for(tenant, 'tickets_pro')` → `feature_not_in_plan: tickets_pro`. Es el mismo helper que usa `trg_assert_invoice_style_feature` en `tenant_branding`. Cubre `config_override_set` y `config_override_copy`. Limpiar (volver a heredar) o editar otros textos sigue permitido sin el plan. No hay feature nueva: es parte de `tickets_pro` (OPTIONAL) dentro del multi-sucursal (`multi_sucursal`, que ya exige `_config_scope_check`).
+3. **Acceso:** sólo dueño o encargado (`is_tenant_manager`), y sólo para las sucursales que tiene permitidas (`_config_scope_check` con `user_allowed_store_ids`). No cambia nada de RLS; `config_overrides` sigue sin policies de escritura (sólo RPC). Sin `is_internal()`.
+4. **Orden de resolución, explícito y en un solo lugar** (`lib/invoices/style.ts` → `applyBranchInvoiceStyle`): **override de la sucursal → `invoice_style` del negocio → default**. Después, `clampInvoiceStyle` vuelve al default lo que el plan no incluye (un modelo Pro de la sucursal sin `tickets_pro` se dibuja Clásico, como en el negocio). Sin override, el resultado es idéntico al de antes (test).
+5. **Dónde se aplica:** `effectiveTicketBrand` (`lib/tickets/branchBrand.ts`) resuelve los campos con la herencia de H92 (`resolveEffective`, sólo con `multi_sucursal`) y deja `invoice_override` en la marca efectiva (`SampleBrand`); `resolveInvoiceStyle` lo aplica. Así todo lo que ya dibuja con la marca de la sucursal (`useTicketBranding(…, storeId)` + `useInvoiceStyle`) lo toma sin cambios: ticket y PDF de la venta (sucursal de la venta), devoluciones y PDF de remitos / presupuestos y la prueba de impresión (sucursal del POS o del documento). El ticket provisorio sin conexión (`OfflineTicketModal`) lo calcula con los overrides de la caché y la sucursal / caja del POS. No hay render del lado del servidor: `_shared/invoiceStyle.ts` sólo lo usa el Asistente IA para proponer y aplicar el diseño **del negocio** (ADR-321/322), que no cambia; no hay Edges que redeployar.
+6. **UI:** Configuración › Ticket usa un solo selector de alcance (H92) para los textos y el diseño. Con una sucursal elegida, `components/invoices/BranchInvoiceStyle.tsx` muestra modelo A4, modelo de ticket, color y logo con la marca "heredado / personalizado" y "volver a heredar", y al lado la vista previa (A4, 80 y 58 mm) con la marca efectiva de esa sucursal. Lo Pro sin plan aparece con candado. Con un grupo elegido, avisa que el diseño se elige por sucursal.
+
+### Alternativas descartadas
+
+- **Un `invoice_style` entero por sucursal (jsonb):** duplicaría todo el diseño y cualquier cambio del negocio dejaría de llegar a la sucursal; con cuatro campos, el resto se hereda.
+- **Permitirlo por grupo:** la tarjeta lo acota a sucursal; un grupo se puede sumar después sin migrar datos.
+- **Chequear el plan sólo en `config_override_set`:** `config_override_copy` también escribe la tabla; el trigger cubre los dos caminos.
+
+### Deuda y riesgos
+
+- La vista previa usa datos de ejemplo (Factura B) con la marca efectiva de la sucursal.
+- `invoice_logo_url` guarda la URL del logo de la sucursal en ese momento: si después se cambia el logo en Marca, hay que volver a elegirlo (la URL vieja sigue sirviendo mientras exista el archivo).
+- El Asistente IA (PLT-02/03) sigue proponiendo sólo el diseño del negocio.
+
+### Verificación
+
+`tests/unit/plt07BranchInvoiceStyle.test.ts` (resolver: sin override igual que antes, sucursal gana campo por campo, acento y logo en modo custom, inválidos heredan, Pro sin plan vuelve al default; `effectiveTicketBrand`: Norte pisa y Centro hereda, sin `multi_sucursal` no aplica, grupo no aplica; listas de modelos iguales en la migración y el cliente; gating con `invoice_style_needs_pro`). `tests/integration/rls-config-sucursal.test.ts` caso PLT-07 (Pro y acento sin `tickets_pro` → `feature_not_in_plan: tickets_pro`; modelo inventado → `out_of_range`; por caja → `field_not_allowed`; cajero → `forbidden`; con el plan, Norte pisa el modelo y Centro hereda en `effective_config`; sin plan se puede volver a heredar).
+
+### Rollback
+
+Revertir el PR y una migración nueva que restaure `config_field_type` de `20261121200000_nombre_fantasia.sql` y `config_field_error` de `20261026100100_balanza_cajon.sql` y borre el trigger y la función `config_overrides_invoice_style_guard`. Los overrides guardados quedan inertes (el cliente viejo los ignora).
+
+## ADR-337: Recordatorios automáticos por email (turnos, cumpleaños, te extrañamos): `reminder_log` con índice único, `reminders_tick` en hora de Argentina y Edge `reminders_email` con el email del negocio, detrás del flag `reminders_engine` (PRD-26 · H40 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270219120000_prd26_recordatorios` · **Edge:** `reminders_email` (nueva) · **Base:** ADR-156 (email del negocio y complemento NinjaSoft), ADR-176 (alertas por email, mismo patrón de cron + Edge), ADR-205 (rate limit de RPC públicas), ADR-242 (URL del cron desde `internal_cron`), ADR-268 (`ops_job_runs`)
+
+### Contexto
+
+Los recordatorios de H40 eran links manuales (`wa.me` y `mailto`, `BirthdaysModal`). La cola `system_emails` existe, pero `process_pending_emails` sólo despacha `kind = 'system'` con los proveedores de la plataforma; los emails a clientes del negocio salen con `tenant_email_smtp` (`sendTenantEmail`, como `alerts_email` y `account_reminders`). La tarjeta pide el motor (tablas, tick, baja, gating y tests); la pantalla es PRD-27 y WhatsApp PRD-28.
+
+### Decisión
+
+1. **Tres llaves, todas server-side:** flag `reminders_engine` (`feature_flags`, per_tenant, **default false**), feature de plan `recordatorios_auto` (OPTIONAL, grupo clientes, desde Pro; start no; otros planes globales copian `promociones`) y `reminder_settings.enabled` (default false). El flag tiene otra key que la feature porque `tenant_has_feature_for` toma como override de una feature el flag con su misma key. `reminders_tick` no encola sin las tres; `reminders_claim` pasa a `skipped` (`disabled`) lo encolado si alguna se apaga; `reminder_settings_save` exige la feature.
+2. **Idempotencia:** `reminder_log` con índice único `(tenant_id, customer_id, kind, ref_key)` e `insert … on conflict do nothing`. `ref_key`: turno `appt:<id>:<inicio epoch>` (si se reprograma, avisa de nuevo), cumpleaños `birthday:<año>`, te extrañamos `winback:<id de la última venta>` (uno por "ausencia"). Además `pg_try_advisory_xact_lock` en el tick (una segunda corrida simultánea sale sin hacer nada). `system_emails` no sirve de llave: se purga a los 60 días.
+3. **A lo sumo un envío por recordatorio:** la Edge toma lotes con `reminders_claim` (`queued → sending`, `FOR UPDATE SKIP LOCKED`) y marca con `reminders_mark` (sólo desde `sending`). Un envío fallado (`failed`) o interrumpido (`sending` más de 15 minutos → `failed`, `interrupted`) **no se reintenta**: con SMTP un timeout puede haber entregado el email, y un recordatorio repetido es peor que uno perdido. Lo encolado hace más de 12 horas se descarta (`expired`).
+4. **Cuándo:** todo en `America/Argentina/Buenos_Aires` (la zona fija del resto del sistema, PRD-72). Turnos `reservado` o `confirmado` que empiezan entre 30 minutos y `appointment_hours_before` (1 a 168, default 24) desde ahora. Cumpleaños: el día local, desde `send_hour` (default 10); el 29/2 sale el 28/2 en años no bisiestos. Te extrañamos (apagado por defecto): última venta completada entre `winback_days` y `winback_days + 30` días atrás, para no barrer toda la base histórica al prenderlo.
+5. **Consentimiento y destinatario:** `customers.reminders_opt_out` (default false; el negocio también puede marcarlo). Se excluyen clientes de baja, borrados, inactivos, sin email o con email inválido. La baja se vuelve a mirar al despachar. Cada email lleva un link `/baja/<token>` (dos UUID v4, 244 bits; en la base sólo el `sha256`, uno por email en `reminder_log.unsub_hash`). `reminders_unsubscribe` (anon, en `anon-allowlist.json`): rate limit 20 por IP y 5 por token cada 10 minutos sin `raise` (SEC-34), marca la baja y audita (`reminders_opt_out`). Es la función 21 de la allowlist: el umbral del advisor `anon_security_definer_function_executable` en `scripts/security-baseline.json` pasa de 20 a 21. La página pide tocar un botón: no da de baja al abrirse, porque los antivirus de correo abren los links solos.
+6. **Remitente: sólo el email del negocio** (SMTP, Resend o el complemento NinjaSoft, que descuenta su cupo con `email_addon_consume`, ADR-156). La tarjeta decía "el email del negocio si existe"; **no hay fallback al email de la plataforma**: mandaría emails de marketing de terceros con el dominio de NinjaSoft sin pasar por el cobro del complemento. Sin email configurado el tick no encola, y si se borra después la Edge marca `skipped` (`tenant_email_not_configured`). Un rechazo del complemento (cupo, addon vencido) queda `skipped` con el motivo.
+7. **Tope por negocio:** `reminder_settings.daily_cap` (1 a 2000, default 200) por día de Argentina, contando lo no omitido, más 100 por negocio y 500 en total por tick, y 60 envíos por corrida de la Edge (el resto sale en la próxima).
+8. **Plantillas:** `reminder_settings.templates` (`{appointment|birthday|winback: {subject, body}}`, asunto hasta 150 y cuerpo hasta 2000 caracteres); lo que falta usa `_reminder_default_templates()`. Variables `{{cliente}}`, `{{negocio}}`, `{{fecha}}`, `{{hora}}`, `{{servicio}}`, `{{profesional}}`, `{{con_profesional}}`, `{{dias}}`. El cuerpo se escapa entero y después se insertan los valores escapados; el asunto va sin caracteres de control. El pie con el link de baja no se puede sacar. El render es SQL (`_reminder_render`), con la marca del negocio (nombre de fantasía, color, logo `https://`).
+9. **Cron:** `reminders-email` (`4-59/15 * * * *`) → Edge `reminders_email` con la URL y los headers de `platform_secrets.internal_cron` (OPS-61); sólo dispara si hay algún negocio con `reminder_settings.enabled` o algo encolado. La Edge corre `reminders_tick`, despacha y registra la corrida en `ops_job_runs` (`withJobLog`). No hace falta ningún secreto nuevo.
+10. **RLS y grants:** `reminder_settings` y `reminder_log` sólo SELECT para `authenticated` (`tenant_id = (select current_tenant_id())` o `internal_scope()`, nunca `is_internal()`; el log además exige `customers.view`). Escribe sólo `reminder_settings_save` (dueño o encargado, `is_tenant_manager`, auditada) y las funciones del motor (`service_role`).
+
+### Alternativas descartadas
+
+- **Reintentar los fallidos con backoff** (como `process_pending_emails`): riesgo de duplicar ante un timeout después de la entrega. Se prefirió a lo sumo una vez.
+- **Despachar con `process_pending_emails`:** usa los proveedores de la plataforma; cambiarlo a email del negocio mezclaba dos circuitos.
+- **Token de baja fijo por cliente en `customers`:** una columna con default volátil reescribe la tabla y el token quedaría en claro; uno por email, hasheado, sale gratis en `reminder_log`.
+- **Un tick SQL puro por pg_cron y otra Edge de envío** (como alertas): dos jobs para una sola corrida; con uno, `ops_job_runs` registra las dos partes.
+
+### Deuda y riesgos
+
+- No hay UI (PRD-27): hoy se configura con `reminder_settings_save` y el flag desde internal.
+- Sin reintentos, una caída del SMTP del negocio pierde los recordatorios de esa corrida (quedan `failed` con el error en `reminder_log` y `system_emails`).
+- El tick recorre los clientes de cada negocio habilitado cada 15 minutos (cumpleaños y te extrañamos). Con bases grandes puede hacer falta un índice por día de cumpleaños.
+- La hora es la de Argentina para todos los negocios (igual que el resto del sistema).
+
+### Verificación
+
+`tests/unit/prd26Recordatorios.test.ts` (corrida de la Edge con puerto y transporte falsos: manda una vez, dos corridas no repiten, sin email del negocio `skipped`, cupo del complemento `skipped`, otro error `failed` sin reintento, tope por corrida; link de baja; featureInfo y comparación de planes; controles estáticos de la migración: gating, índice único, consentimiento, zona horaria, grants, escape). `tests/integration/rls-prd26-recordatorios.test.ts` (un turno a 24 h encola 1 email y correr el tick dos veces o dos a la vez no duplica; sin la feature no encola; con el flag apagado no encola; sin email, con baja, lejos o email inválido no encola; cumpleaños de hoy uno por año; claim y mark; baja por link con auditoría; configuración con permisos, feature y auditoría; RLS). `tests/unit/cronAuth.test.ts` suma `reminders_email`.
+
+### Rollback
+
+Apagar el flag `reminders_engine` corta todo sin deploy. Para sacarlo: `cron.unschedule('reminders-email')`, borrar la Edge y una migración nueva que borre las funciones del motor, `reminder_log`, `reminder_settings` y las columnas `customers.reminders_opt_out(_at)`, y restaure `system_emails_kind_check` de `20270114100000_h162_alertas`.

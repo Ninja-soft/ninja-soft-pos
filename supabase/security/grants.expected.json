@@ -2594,6 +2594,41 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reminder_default_templates()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reminder_escape(p text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reminder_fill(p_text text, p_vars jsonb, p_escape boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "_reminder_render(p_kind text, p_templates jsonb, p_vars jsonb, p_brand jsonb, p_unsub_url text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "_reminders_flag_on(p_tenant uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "_remito_assert(p_store uuid)"
     },
@@ -6068,6 +6103,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "config_overrides_hardware_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "config_overrides_invoice_style_guard()"
     },
     {
       "anon": false,
@@ -11874,6 +11916,41 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reminder_settings_save(p jsonb)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reminders_claim(p_limit integer)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reminders_mark(p_id uuid, p_status text, p_error text)"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reminders_tick(p_limit integer)"
+    },
+    {
+      "anon": true,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "reminders_unsubscribe(p_token text)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -12634,6 +12711,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "set_reservation_status(p_id uuid, p_status text)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "set_sale_tip_split(p_sale_id uuid, p_splits jsonb)"
     },
     {
       "anon": false,
@@ -15098,6 +15182,20 @@
       "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_sale_returns_supervisor()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_sale_tip_splits_guard()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_sale_tip_splits_sum()"
     },
     {
       "anon": false,
@@ -18828,6 +18926,24 @@
       "authenticated": "s",
       "columns": {},
       "kind": "r",
+      "name": "reminder_log",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "reminder_settings",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
       "name": "remito_items",
       "policies": 2,
       "rls": true
@@ -19078,6 +19194,15 @@
       "columns": {},
       "kind": "r",
       "name": "sale_tax_lines",
+      "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "s",
+      "columns": {},
+      "kind": "r",
+      "name": "sale_tip_splits",
       "policies": 1,
       "rls": true
     },

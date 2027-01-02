@@ -228,5 +228,6 @@ export function parseFrame(frame: string, cfg: ScaleProtocolConfig): FrameResult
   let stableFlag: boolean | null = null;
   if (/\b(US|M|MOTION)\b/i.test(text)) stableFlag = false;
   else if (/\bST\b/i.test(text)) stableFlag = true;
-  return { weightKg: Math.round(kg * 1000) / 1000, stableFlag };
+  // `|| 0` normaliza el -0 de "-0.000" (si no, la pantalla muestra "-0,000 kg").
+  return { weightKg: Math.round(kg * 1000) / 1000 || 0, stableFlag };
 }

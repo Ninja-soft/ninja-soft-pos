@@ -84,6 +84,14 @@ Lista canónica vive en `lib/feature-flags/catalog.ts` y se siembra vía migraci
 | `shipping_enviopack` | `false` | `per_tenant` | Piloto de Envíopack, agregador multi-correo (LOG-03, ADR-320). La logística sigue `skeleton` hasta validar con una cuenta real (LOG-H01); con el flag, `_shipping_feature_check` la deja operar (vía `shipping_pilot_flag_on`, sin redefinirla), `shipping_effective_connections` la lista para cotizar en la pantalla Envíos y la Edge `shipping` prueba la conexión contra Envíopack (migración `20270216140000`). La key de plan `enviopack` (Business) se sigue exigiendo. Se prende por negocio desde internal (Negocios → el negocio → Feature flags). |
 | `shipping_oca` | `false` | `per_tenant` | Piloto de OCA e-Pak por SOAP (LOG-02, ADR-323). La logística sigue `skeleton` hasta validar con una cuenta real (LOG-H01); con el flag, `_shipping_feature_check` la deja operar (vía `shipping_pilot_flag_on`, sin redefinirla), `shipping_effective_connections` la lista para cotizar y la Edge `shipping` prueba la conexión tarifando con el CUIT y las operativas (migración `20270216170000`). La key de plan `oca` (Pro) se sigue exigiendo. Se prende por negocio desde internal (Negocios → el negocio → Feature flags). |
 
+### 4.1 Switches operativos en `pos_settings` (FLAG-OPERATIVO)
+
+No son filas de `feature_flags`: los prende o apaga el dueño en Configuración, sin costo de plan. Cuando el switch protege una escritura, el servidor lo lee (la UI no es la única barrera).
+
+| Columna | Default | Dónde | Descripción |
+|---|---|---|---|
+| `measure_sale_timing` | `true` | Configuración › Operación, "Medir la velocidad del cobro" | PRD-20 (ADR-333): el POS mide segundos y toques por venta en `pos_sale_timings` (sin datos personales, envío diferido). Apagado, la policy de INSERT de `pos_sale_timings` rechaza la fila. Sólo a nivel negocio. |
+
 ## 5. Estrategias de rollout
 
 ### 5.1 `all`

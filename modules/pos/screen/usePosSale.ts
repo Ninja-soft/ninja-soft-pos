@@ -6,7 +6,8 @@ import { useToast } from "@/components/ui/Toast";
 import type { CheckoutPayment, PaymentExtra, Promo } from "@/components/pos/checkout/types";
 import { appointmentsApi } from "@/modules/agenda/api";
 import { buildSaleItemsAndExtras, type SaleArgsLine } from "@/modules/pending-charges/logic";
-import { usePosMutations } from "@/modules/pos/hooks";
+import { usePosMutations, usePosSettings } from "@/modules/pos/hooks";
+import { usePosSaleTimer } from "@/modules/pos/screen/usePosSaleTimer";
 import { usePriceRefresh } from "@/modules/pos/screen/usePriceRefresh";
 import type { CartLine } from "@/modules/pos/store";
 import { formatCurrency } from "@/lib/utils/format";
@@ -228,6 +229,10 @@ export function usePosSale(ctx: {
   const qc = useQueryClient();
   const { sale } = usePosMutations();
   const handlePriceMismatch = usePriceRefresh();
+  // PRD-20 (ADR-333): segundos y toques por venta (FLAG-OPERATIVO
+  // pos_settings.measure_sale_timing). Fire-and-forget: no frena el cobro.
+  const { data: posSettings } = usePosSettings();
+  const saleTimer = usePosSaleTimer({ enabled: posSettings?.measureSaleTiming ?? false });
   // Idempotencia del lado del POS (docs/35-idempotencia-ventas.md): un segundo
   // "Cobrar" mientras el primero está en vuelo se descarta acá. `sale.isPending`
   // deshabilita el botón recién en el próximo render; el ref corta el doble
@@ -343,6 +348,8 @@ export function usePosSale(ctx: {
       });
       // La venta quedó: la próxima, aunque sea igual, es otro cobro.
       keyEvent("confirmed", cart);
+      // PRD-20: sólo la venta nueva (un reintento ya la midió o no la midió).
+      if (!res.replayed) saleTimer.finish(res.sale_id, ctx.lines.length);
       if (res.deliveries && res.deliveries.length > 0) ctx.onDeliveries?.(res.deliveries, res.number);
       // SEC-43: la venta ya había entrado (reintento después de un corte). El
       // código de retiro sólo se muestra una vez (se guarda su hash).

@@ -12112,3 +12112,74 @@ La galería del producto (`components/products/ProductImages.tsx`) se ordena por
 ### Rollback
 
 Revertir el PR (la estrella vuelve a los `update` sueltos) y una migración nueva con `drop function product_images_reorder(uuid, uuid[])`.
+
+## ADR-333: Segundos y toques por venta en el POS con `pos_sale_timings`, envío diferido en lote y mediana en Activación (PRD-20 · H36 / H42 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270218110000_prd20_metricas_venta.sql` · **Edge:** ninguna · **Base:** ADR-082 (activación), ADR-077 (venta offline), ADR-187 (idempotencia del cobro)
+
+### Contexto
+
+El criterio de H36 (cobrar en menos de 15 segundos) no tenía instrumentación y `internal_tenant_activation` (ADR-082) dejaba "taps y segundos por venta no se miden" como deuda. PRD-21 (e2e en tablet) y PRD-22 (pantalla táctil real) dependen de esta medición.
+
+### Decisión
+
+1. **Tabla `pos_sale_timings`** (`tenant_id`, `sale_id` único, `ms`, `taps`, `items`, `is_touch`, `created_at`). **Sin datos personales:** ni usuario, ni cliente, ni dispositivo, ni montos (quién cobró ya está en `sales.created_by`; no se repite). CHECK de rangos (ms hasta 24 h).
+2. **RLS:** INSERT sólo si `tenant_id = current_tenant_id()`, el usuario es miembro activo no viewer, la venta es del mismo negocio **y la creó él** (`sales.created_by = auth.uid()`), y el switch del negocio está prendido. SELECT del negocio o `internal_scope()` (nunca `is_internal()`, ADR-052). **Sin UPDATE ni DELETE** (sin grants ni policies). `role_write_guard('operate')` como el resto de las tablas operativas. Grants: `authenticated` select + insert; anon nada.
+3. **Clasificación: FLAG-OPERATIVO** (no feature de plan, decisión por defecto de la tarjeta): `pos_settings.measure_sale_timing boolean default true`, switch "Medir la velocidad del cobro" en Configuración › Operación. La policy de INSERT lo lee, así que apagado el servidor rechaza la fila (la UI no es la única barrera). No entra en `features`, `plans.limits.modules` ni en la comparación de planes.
+4. **Cliente (`usePosSaleTimer`, dentro de `usePosSale`):** arranca con el primer ítem del carrito (suscripción al store), se descarta con el carrito vacío, cuenta `pointerdown` con un listener pasivo en captura (no cambia ningún handler) y marca táctil si hubo un toque `touch`/`pen` o el puntero es grueso. Al confirmar `create_sale` (no en un reintento `replayed`) llama a `finish(saleId, ítems)`, **síncrono, que no tira y no se espera**: la fila va a una cola en `localStorage` (tope 50, vence a 7 días) y se envía en segundo plano (`requestIdleCallback`, o 1,5 s) en **un solo lote** con `upsert … ignoreDuplicates` sobre `sale_id` (idempotente). Error de red o sesión: queda y se reintenta al volver `online` o al abrir el POS; cualquier otro error (RLS, switch apagado): se descarta. El cobro no se entera de nada.
+5. **Venta offline (ADR-077): no se mide.** No tiene `sale_id` hasta sincronizar y la cola de ventas offline no se toca para esto. Las filas de otro negocio (cambio de negocio en el mismo navegador) esperan en la cola hasta vencer.
+6. **Activación:** `internal_tenant_activation` (copiada de `20261106100300_activacion_demo_agenda.sql`, única definición) suma `sale_timing_count`, `sale_timing_median_seconds` y `sale_timing_median_taps` de las **últimas 50 ventas medidas** (`percentile_cont(0.5)`). La tarjeta Activación del panel interno muestra "Mediana de X s y N toques por venta · últimas 50 ventas".
+7. **Retención: 180 días** con pg_cron diario (`pos-sale-timings-purge`, 06:40 UTC). Es telemetría, no dato de negocio: el borrado físico es a propósito (excepción a la baja lógica). Sin pg_cron (local, CI) se omite.
+
+### Alternativas descartadas
+
+- **RPC SECURITY DEFINER para insertar:** la tarjeta pide INSERT por RLS; con la policy alcanza, el lote entra en un solo request y no suma una función al manifiesto.
+- **Medir hasta el toque de "Cobrar" (sin la latencia del servidor):** el criterio de H36 es lo que vive el cajero; se mide hasta que la venta queda registrada.
+- **Guardar el timing en la cola offline de ventas:** acopla una métrica al flujo crítico de sincronización; se prefirió no medir la venta offline.
+- **Feature flag en `feature_flags`:** es una elección del dueño, gratis, como el resto de los switches de `pos_settings`.
+
+### Deuda y riesgos
+
+- Un carrito restaurado (recarga o venta en espera retomada) arranca el cronómetro al restaurarse, no al cargar el primer ítem original.
+- Las ventas offline y las del cobro en espera diferido no quedan medidas.
+- El switch es de negocio (no se pisa por sucursal ni caja).
+
+### Verificación
+
+`tests/unit/saleTiming.test.ts` (cronómetro, fila sin datos personales, cola con tope y vencimiento, lote por negocio, retry/drop, resumen de la tarjeta), `tests/unit/usePosSaleTimer.test.tsx` (mide desde el primer ítem, cuenta toques, `finish` síncrono, la fila queda si falla la red, apagado no envía) y `tests/integration/rls-prd20-metricas-venta.test.ts` (el cajero registra su venta sin duplicar; no se puede insertar el timing de una venta de otro negocio ni de otro cajero; viewer no inserta; sin UPDATE/DELETE; switch apagado rechaza; mediana en la activación).
+
+### Rollback
+
+Revertir el PR (el POS deja de medir) y una migración nueva que restaure `internal_tenant_activation` de `20261106100300`, desprograme `pos-sale-timings-purge` y borre `pos_sale_timings` y `pos_settings.measure_sale_timing`.
+
+## ADR-334: El Enter de una lectura del escáner es del escáner: `useScanner` escucha en captura y no lo deja llegar al input con foco (HW-08 · H23 / F10)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** H23 (`useScanner` v2), ADR-315 (HW-06), ADR-327 (HW-07)
+
+### Contexto
+
+HW-08 pedía probar el criterio de H23 ("100 productos seguidos sin perder foco ni duplicar lecturas; un móvil usa cámara como fallback"). Al armar el test con el foco en la búsqueda de Caja rápida apareció un bug real: el lector teclea en el input con foco y cierra con Enter. Ese Enter llegaba primero al `onKeyDown` del campo (`quickEnter` → `addByCode`) y después al listener global de `useScanner` (`onScan` → `addByCode`): cada producto entraba **dos veces** (200 en lugar de 100 en el test) y el anti-duplicado no lo frenaba porque `quickEnter` no pasa por él. Si había texto tipeado antes ("yer"), `quickEnter` además buscaba "yer7790…".
+
+### Decisión
+
+1. `useScanner` registra su `keydown` en **captura** sobre `window` (antes que los handlers de React del elemento con foco) y, cuando el Enter cierra una lectura (aceptada o descartada por duplicada), hace `preventDefault()` + `stopPropagation()`. Un Enter humano (sin ráfaga) sigue su camino normal: el PLU tipeado + Enter de Caja rápida sigue funcionando.
+2. Como `quickEnter` ya no limpia la búsqueda tras un escaneo, el POS saca el código escaneado del campo con `stripScannedCode` (sólo si está al final, conservando lo tipeado antes).
+
+### Alternativas descartadas
+
+- **Deduplicar en el POS** (recordar el último código de `quickEnter` y saltearlo en `onScan`): depende del orden de los handlers y de una ventana de tiempo; el mismo bug aparece en cualquier otro input con Enter (formularios que se envían solos).
+- **Que el input ignore su Enter si es del lector** (como `ProductSearchCombobox`): el input no sabe distinguirlo; el que mide la ráfaga es `useScanner`.
+
+### Deuda y riesgos
+
+- Un lector configurado sólo con Tab de terminador no genera lecturas (queda documentado en el test; "Enter automático" por perfil sigue en H23/F4). Tab + Enter funciona.
+- El lector sigue tecleando los caracteres en el input con foco; el POS los saca tras la lectura, otras pantallas con `useScanner` no cambian.
+- Falta confirmarlo con un lector físico en el mostrador.
+
+### Verificación
+
+`tests/unit/scannerWedge.test.tsx` (100 EAN a 2/5/8/15/30 ms por tecla, con y sin foco, pegados, con tecleo humano intercalado, anti-duplicado, Tab/Tab + Enter, prefijo/sufijo, QR `NSP1:cu:` y `NSP1:pc:`) y `tests/components/ScannerHw08.test.tsx` (Caja rápida con el foco en la búsqueda: 100 productos una vez cada uno y el campo limpio; cámara con `BarcodeDetector` mockeado). Sin el arreglo fallan 4 casos (Caja rápida: 200 en lugar de 100).
+
+### Rollback
+
+Revertir el PR (vuelve el listener en burbuja y el doble agregado en Caja rápida).

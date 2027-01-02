@@ -198,6 +198,65 @@ export function invoiceStyleLooksPro(s: InvoiceStyleSettings): boolean {
   );
 }
 
+/**
+ * PLT-07 (ADR-336): diseño del comprobante pisado por la sucursal
+ * (config_overrides, dominio "ticket", sólo scope store). Vacío o inválido =
+ * hereda del negocio.
+ */
+export interface BranchInvoiceOverride {
+  /** Modelo A4. */
+  invoice_model?: unknown;
+  ticket_model?: unknown;
+  /** Color de resalte propio (#rrggbb). */
+  invoice_accent?: unknown;
+  /** Logo propio del comprobante (https). */
+  invoice_logo_url?: unknown;
+}
+
+/** Campos del dominio "ticket" que pisan el diseño del comprobante (sólo sucursal). */
+export const BRANCH_INVOICE_FIELDS = ["invoice_model", "ticket_model", "invoice_accent", "invoice_logo_url"] as const;
+
+const HTTPS_URL = /^https:\/\/\S+$/;
+
+/** ¿El override de la sucursal pisa algo? */
+export function hasBranchInvoiceOverride(o: BranchInvoiceOverride | null | undefined): boolean {
+  if (!o) return false;
+  return (
+    isA4Model(o.invoice_model) ||
+    isTicketModel(o.ticket_model) ||
+    (typeof o.invoice_accent === "string" && HEX.test(o.invoice_accent)) ||
+    (typeof o.invoice_logo_url === "string" && HTTPS_URL.test(o.invoice_logo_url.trim()))
+  );
+}
+
+/**
+ * Orden de resolución del diseño (PLT-07): override de la sucursal → diseño
+ * del negocio (`invoice_style`) → default. Sin override devuelve el diseño del
+ * negocio normalizado (comportamiento de siempre). El plan se aplica después
+ * (clampInvoiceStyle): un modelo Pro de la sucursal sin `tickets_pro` vuelve
+ * al default, como en el negocio. Espejo del trigger
+ * config_overrides_invoice_style_guard (acento y logo propios = modo custom).
+ */
+export function applyBranchInvoiceStyle(
+  raw: unknown,
+  o: BranchInvoiceOverride | null | undefined,
+): InvoiceStyleSettings {
+  const s = normalizeInvoiceStyle(raw);
+  if (!o) return s;
+  if (isA4Model(o.invoice_model)) s.a4_model = o.invoice_model;
+  if (isTicketModel(o.ticket_model)) s.ticket_model = o.ticket_model;
+  if (typeof o.invoice_accent === "string" && HEX.test(o.invoice_accent)) {
+    s.accent_mode = "custom";
+    s.accent_custom = o.invoice_accent;
+  }
+  const logo = typeof o.invoice_logo_url === "string" ? o.invoice_logo_url.trim() : "";
+  if (logo && HTTPS_URL.test(logo)) {
+    s.logo_mode = "custom";
+    s.logo_custom_url = logo;
+  }
+  return s;
+}
+
 /** ¿La elección pide `comprobantes_sin_sello`? */
 export const invoiceStyleNeedsUnbranded = (s: InvoiceStyleSettings) => s.show_ninja_seal === false;
 
@@ -238,6 +297,8 @@ export interface InvoiceBrandInput {
   trade_name?: string | null;
   tenant_name?: string | null;
   legal_name?: string | null;
+  /** PLT-07: diseño pisado por la sucursal del comprobante (gana sobre `raw`). */
+  invoice_override?: BranchInvoiceOverride | null;
 }
 
 /** Defaults cuando la tienda no tiene marca: Ninja POS (negocios) o Ninja Soft (plataforma). */
@@ -336,7 +397,8 @@ export function resolveInvoiceStyle(
   ent: InvoiceEntitlements,
   defaults: InvoiceDefaults = BUSINESS_DEFAULTS,
 ): ResolvedInvoiceStyle {
-  const s = clampInvoiceStyle(normalizeInvoiceStyle(raw), ent);
+  // PLT-07: sucursal → negocio → default; después, lo que el plan no incluye vuelve al default.
+  const s = clampInvoiceStyle(applyBranchInvoiceStyle(raw, brand?.invoice_override), ent);
   const brandAccent = brand?.accent && HEX.test(brand.accent) ? brand.accent : null;
   const accent = s.accent_mode === "custom" && s.accent_custom ? s.accent_custom : brandAccent ?? defaults.accent;
   const brandLogo = brand?.logo_url?.trim() || null;

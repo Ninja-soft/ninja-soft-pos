@@ -394,6 +394,82 @@ describe.skipIf(!enabled)("F17 · configuración por sucursal, terminales e impr
     expect(denied.error?.message).toMatch(/forbidden|printer_not_found/);
   });
 
+  it("PLT-07: diseño del comprobante por sucursal — Norte pisa el modelo, Centro hereda; Pro sin plan da error", async () => {
+    // Pro sin tickets_pro: el trigger de plan lo rechaza (también el acento propio).
+    const proNoPlan = await rpc(ctx.owner, "config_override_set", {
+      p_scope: "store",
+      p_scope_id: ctx.norte,
+      p_domain: "ticket",
+      p_patch: { invoice_model: "moderno" },
+    });
+    expect(proNoPlan.error?.message).toMatch(/feature_not_in_plan: tickets_pro/);
+    const accentNoPlan = await rpc(ctx.owner, "config_override_set", {
+      p_scope: "store",
+      p_scope_id: ctx.norte,
+      p_domain: "ticket",
+      p_patch: { invoice_accent: "#00aa55" },
+    });
+    expect(accentNoPlan.error?.message).toMatch(/feature_not_in_plan: tickets_pro/);
+
+    // Valores cerrados y sólo a nivel sucursal.
+    const bad = await rpc(ctx.owner, "config_override_set", {
+      p_scope: "store",
+      p_scope_id: ctx.norte,
+      p_domain: "ticket",
+      p_patch: { invoice_model: "inventado" },
+    });
+    expect(bad.error?.message).toMatch(/out_of_range/);
+    const reg = await rpc(ctx.owner, "config_override_set", {
+      p_scope: "register",
+      p_scope_id: ctx.cajaNorte,
+      p_domain: "ticket",
+      p_patch: { invoice_model: "clasico" },
+    });
+    expect(reg.error?.message).toMatch(/field_not_allowed/);
+
+    // Un cajero no edita el diseño.
+    const cashier = await rpc(ctx.cashier, "config_override_set", {
+      p_scope: "store",
+      p_scope_id: ctx.norte,
+      p_domain: "ticket",
+      p_patch: { invoice_model: "clasico" },
+    });
+    expect(cashier.error?.message).toMatch(/forbidden/);
+
+    // Con tickets_pro, Norte pisa el modelo; Centro hereda.
+    const { error: addErr } = await ctx.admin
+      .from("subscription_addons")
+      .insert({ tenant_id: ctx.tenantM, addon_key: "tickets_pro", status: "active", source: "granted" });
+    expect(addErr).toBeNull();
+    const ok = await rpc(ctx.owner, "config_override_set", {
+      p_scope: "store",
+      p_scope_id: ctx.norte,
+      p_domain: "ticket",
+      p_patch: { invoice_model: "moderno", invoice_accent: "#00aa55" },
+    });
+    expect(ok.error).toBeNull();
+
+    const norte = await rpc(ctx.owner, "effective_config", { p_domain: "ticket", p_key: "", p_store_id: ctx.norte });
+    expect(norte.error).toBeNull();
+    const n = norte.data as { value: Record<string, unknown>; sources: Record<string, string> };
+    expect(n.value.invoice_model).toBe("moderno");
+    expect(n.sources.invoice_model).toBe(`store:${ctx.norte}`);
+    const centro = await rpc(ctx.owner, "effective_config", { p_domain: "ticket", p_key: "", p_store_id: ctx.centro });
+    const c = centro.data as { value: Record<string, unknown>; sources: Record<string, string> };
+    expect(c.value.invoice_model ?? null).toBeNull();
+    expect(c.sources.invoice_model ?? "tenant").toBe("tenant");
+
+    await ctx.admin.from("subscription_addons").delete().eq("tenant_id", ctx.tenantM).eq("addon_key", "tickets_pro");
+    // Sin plan, volver a heredar (limpiar) sigue permitido.
+    const clear = await rpc(ctx.owner, "config_override_set", {
+      p_scope: "store",
+      p_scope_id: ctx.norte,
+      p_domain: "ticket",
+      p_clear: ["invoice_model", "invoice_accent"],
+    });
+    expect(clear.error).toBeNull();
+  });
+
   it("ADR-052: las tablas nuevas no abren otros negocios con is_internal()", async () => {
     const { data, error } = await rpc(ctx.admin, "rls_internal_scope_leaks", {});
     // La función la agrega fix/sucursales-tenant; sin ella no hay qué medir.

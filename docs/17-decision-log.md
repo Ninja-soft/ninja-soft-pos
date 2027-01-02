@@ -12183,3 +12183,42 @@ HW-08 pedía probar el criterio de H23 ("100 productos seguidos sin perder foco 
 ### Rollback
 
 Revertir el PR (vuelve el listener en burbuja y el doble agregado en Caja rápida).
+
+## ADR-336: Diseño del comprobante por sucursal (modelo A4, modelo de ticket, color y logo) en `config_overrides` con vista previa (PLT-07 · H9 / H92, F6 / F17)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270219110000_plt07_diseno_sucursal` · **Edge:** ninguna · **Base:** ADR-049 (configuración heredable, H92), ADR-112 / ADR-119 (`tenant_branding.invoice_style`), ADR-124 (textos del dominio `ticket`), ADR-321 / ADR-322 (PLT-02/03)
+
+### Contexto
+
+`config_overrides` del dominio `ticket` admitía sólo textos (razón social, CUIT, contacto, título, leyenda, pie, nombre de fantasía) y `use_store_contact`. El modelo, el acento y el logo del comprobante (`tenant_branding.invoice_style`) eran sólo del negocio. El roadmap tenía pendientes "preview por sucursal" (H9) y "plantilla de ticket por sucursal" (H92).
+
+### Decisión
+
+1. **Campos nuevos del dominio `ticket`, sólo a nivel sucursal** (`scope = 'store'`; ni grupo ni caja, como decía la tarjeta para la caja): `invoice_model` (modelo A4), `ticket_model` (modelo de ticket térmico), `invoice_accent` (`#rrggbb`) e `invoice_logo_url` (`https://…`). `config_field_type` los tipa como `text` y `config_field_error` valida los valores cerrados contra las listas de `lib/invoices/models.ts` (un test compara las listas). `null` se acepta y el resolver lo ignora; para volver a heredar se usa `p_clear`.
+   - **`ticket_model` suma a la tarjeta** (que pedía sólo `invoice_model`): sin él, un kiosco con impresora térmica no podía cambiar nada de lo que imprime.
+   - **`invoice_logo_url` en lugar de `logo_url`:** `_config_base` arma la base del dominio con `to_jsonb(tenant_branding)`, así que `logo_url` heredaría el logo de la marca y se mezclaría con el logo propio de la sucursal de ADR-049 (`stores.logo_url`, que ya se usa cuando el negocio no eligió un logo propio para comprobantes). La UI ofrece "Logo de la sucursal" (guarda la URL pública del logo subido en Marca), que fuerza ese logo aunque el negocio tenga `logo_mode: custom`.
+2. **Gating server-side con el mismo criterio que el negocio:** trigger nuevo `config_overrides_invoice_style_guard` (`before insert or update on config_overrides`, SECURITY DEFINER, sin EXECUTE para `anon`/`authenticated`). Arma el `invoice_style` equivalente de las claves que **cambian** (`a4_model`, `ticket_model`, acento y logo en modo `custom`) y, si `invoice_style_needs_pro` da true, exige `tenant_has_feature_for(tenant, 'tickets_pro')` → `feature_not_in_plan: tickets_pro`. Es el mismo helper que usa `trg_assert_invoice_style_feature` en `tenant_branding`. Cubre `config_override_set` y `config_override_copy`. Limpiar (volver a heredar) o editar otros textos sigue permitido sin el plan. No hay feature nueva: es parte de `tickets_pro` (OPTIONAL) dentro del multi-sucursal (`multi_sucursal`, que ya exige `_config_scope_check`).
+3. **Acceso:** sólo dueño o encargado (`is_tenant_manager`), y sólo para las sucursales que tiene permitidas (`_config_scope_check` con `user_allowed_store_ids`). No cambia nada de RLS; `config_overrides` sigue sin policies de escritura (sólo RPC). Sin `is_internal()`.
+4. **Orden de resolución, explícito y en un solo lugar** (`lib/invoices/style.ts` → `applyBranchInvoiceStyle`): **override de la sucursal → `invoice_style` del negocio → default**. Después, `clampInvoiceStyle` vuelve al default lo que el plan no incluye (un modelo Pro de la sucursal sin `tickets_pro` se dibuja Clásico, como en el negocio). Sin override, el resultado es idéntico al de antes (test).
+5. **Dónde se aplica:** `effectiveTicketBrand` (`lib/tickets/branchBrand.ts`) resuelve los campos con la herencia de H92 (`resolveEffective`, sólo con `multi_sucursal`) y deja `invoice_override` en la marca efectiva (`SampleBrand`); `resolveInvoiceStyle` lo aplica. Así todo lo que ya dibuja con la marca de la sucursal (`useTicketBranding(…, storeId)` + `useInvoiceStyle`) lo toma sin cambios: ticket y PDF de la venta (sucursal de la venta), devoluciones y PDF de remitos / presupuestos y la prueba de impresión (sucursal del POS o del documento). El ticket provisorio sin conexión (`OfflineTicketModal`) lo calcula con los overrides de la caché y la sucursal / caja del POS. No hay render del lado del servidor: `_shared/invoiceStyle.ts` sólo lo usa el Asistente IA para proponer y aplicar el diseño **del negocio** (ADR-321/322), que no cambia; no hay Edges que redeployar.
+6. **UI:** Configuración › Ticket usa un solo selector de alcance (H92) para los textos y el diseño. Con una sucursal elegida, `components/invoices/BranchInvoiceStyle.tsx` muestra modelo A4, modelo de ticket, color y logo con la marca "heredado / personalizado" y "volver a heredar", y al lado la vista previa (A4, 80 y 58 mm) con la marca efectiva de esa sucursal. Lo Pro sin plan aparece con candado. Con un grupo elegido, avisa que el diseño se elige por sucursal.
+
+### Alternativas descartadas
+
+- **Un `invoice_style` entero por sucursal (jsonb):** duplicaría todo el diseño y cualquier cambio del negocio dejaría de llegar a la sucursal; con cuatro campos, el resto se hereda.
+- **Permitirlo por grupo:** la tarjeta lo acota a sucursal; un grupo se puede sumar después sin migrar datos.
+- **Chequear el plan sólo en `config_override_set`:** `config_override_copy` también escribe la tabla; el trigger cubre los dos caminos.
+
+### Deuda y riesgos
+
+- La vista previa usa datos de ejemplo (Factura B) con la marca efectiva de la sucursal.
+- `invoice_logo_url` guarda la URL del logo de la sucursal en ese momento: si después se cambia el logo en Marca, hay que volver a elegirlo (la URL vieja sigue sirviendo mientras exista el archivo).
+- El Asistente IA (PLT-02/03) sigue proponiendo sólo el diseño del negocio.
+
+### Verificación
+
+`tests/unit/plt07BranchInvoiceStyle.test.ts` (resolver: sin override igual que antes, sucursal gana campo por campo, acento y logo en modo custom, inválidos heredan, Pro sin plan vuelve al default; `effectiveTicketBrand`: Norte pisa y Centro hereda, sin `multi_sucursal` no aplica, grupo no aplica; listas de modelos iguales en la migración y el cliente; gating con `invoice_style_needs_pro`). `tests/integration/rls-config-sucursal.test.ts` caso PLT-07 (Pro y acento sin `tickets_pro` → `feature_not_in_plan: tickets_pro`; modelo inventado → `out_of_range`; por caja → `field_not_allowed`; cajero → `forbidden`; con el plan, Norte pisa el modelo y Centro hereda en `effective_config`; sin plan se puede volver a heredar).
+
+### Rollback
+
+Revertir el PR y una migración nueva que restaure `config_field_type` de `20261121200000_nombre_fantasia.sql` y `config_field_error` de `20261026100100_balanza_cajon.sql` y borre el trigger y la función `config_overrides_invoice_style_guard`. Los overrides guardados quedan inertes (el cliente viejo los ignora).

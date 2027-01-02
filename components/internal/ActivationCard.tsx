@@ -9,6 +9,7 @@ import {
   activationScore,
   isActivated,
   parseActivation,
+  saleTimingSummary,
 } from "@/lib/saas/activation";
 
 function fmt(iso: string | null) {
@@ -62,8 +63,9 @@ export function ActivationCard({ tenantId }: { tenantId: string }) {
                 </li>
               ))}
             </ul>
+            {/* PRD-20 (ADR-333): segundos y toques por venta (meta H36: < 15 s). */}
             <p className="mt-3 text-xs text-muted-foreground">
-              Taps y segundos por venta todavía no se miden.
+              {saleTimingSummary(data) ?? "Todavía no hay ventas medidas en el POS (segundos y toques por venta)."}
             </p>
           </>
         )}

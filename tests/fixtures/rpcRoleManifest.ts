@@ -443,6 +443,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "price_schedules_apply_due()": { min: "member", note: "Puesta al día perezosa: aplica precios que ya programó un encargado (idempotente)." },
   "price_settings_save(p jsonb)": { min: "owner" },
   "printer_mark_test(p_printer_id uuid, p_ok boolean)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta printer_not_found antes del guard de rol; falta probarla con una entidad real." },
+  "product_images_reorder(p_product_id uuid, p_image_ids uuid[])": { min: "manager" },
   "public_catalog_order_create(p_slug text, p_order jsonb)": { min: "token" },
   "public_catalog_order_status(p_token text)": { min: "token" },
   "public_withdrawal_request(p_email text, p_doc text, p_name text, p_reason text, p_website text)": { min: "token", note: "Botón de arrepentimiento público (FIS-055): sin token, lo protege el rate limit por IP, email y global." },

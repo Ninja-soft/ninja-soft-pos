@@ -9,6 +9,7 @@ import { createClient } from "@/lib/supabase/client";
 import type { QuoteChoice } from "@/lib/shipping/form";
 import type { DispatchShipmentSource } from "@/lib/shipping/fromDispatch";
 import { MANIFEST_EXCLUDED_STATUSES, manifestDayRange, type ManifestFilter } from "@/lib/shipping/manifest";
+import { normalizeShippingCostRows, type ShippingCostRow } from "@/lib/shipping/costReport";
 
 export interface ShippingProvider {
   key: string;
@@ -208,6 +209,16 @@ export const shippingApi = {
       .limit(1000)) as Res;
     if (error) throw new Error(error.message);
     return (data ?? []) as Shipment[];
+  },
+
+  /**
+   * LOG-06 (ADR-326): cobrado al cliente vs. costo de la logística, por
+   * logística y sucursal. RPC SECURITY INVOKER (RLS del usuario), dueño o
+   * encargado, feature `envios`.
+   */
+  async costReport(fromISO: string, toISO: string, storeId: string | null): Promise<ShippingCostRow[]> {
+    const data = await rpc<unknown>("shipping_cost_report", { p_from: fromISO, p_to: toISO, p_store: storeId });
+    return normalizeShippingCostRows(data);
   },
 
   async get(id: string): Promise<Shipment | null> {

@@ -151,6 +151,8 @@ export function shippingErrorMessage(e: unknown): string {
     [/label_not_ready/, "La etiqueta todavía no está lista."],
     [/format_not_available/, "Esa logística no genera la etiqueta en ese formato."],
     [/no_labels/, "Ninguno de los envíos elegidos tiene etiqueta en ese formato."],
+    [/invalid_range/, "Revisá el período: la fecha de fin tiene que ser posterior a la de inicio."],
+    [/range_too_long/, "Elegí un período de hasta un año."],
     [/Could not find the (function|table)|does not exist|schema cache/, "Falta aplicar la migración de Envíos en la base."],
   ];
   for (const [re, text] of map) if (re.test(msg)) return text;

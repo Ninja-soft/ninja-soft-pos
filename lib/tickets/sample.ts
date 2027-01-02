@@ -1,4 +1,5 @@
 // Tipos de los datos de una venta para el comprobante (motor ADR-112) y una venta ficticia de ejemplo.
+import type { BranchInvoiceOverride } from "@/lib/invoices/style";
 import type { TicketFiscal } from "@/lib/arca/ticket";
 export interface SampleBrand {
   logo_url: string | null;
@@ -24,6 +25,9 @@ export interface SampleBrand {
   // e inicio de actividades. Opcionales: vienen de useInvoiceSettings.
   iibb?: string | null;
   activity_start?: string | null;
+  // PLT-07 (ADR-336): diseño del comprobante pisado por la sucursal (modelo,
+  // acento y logo). Lo arma effectiveTicketBrand; lo aplica resolveInvoiceStyle.
+  invoice_override?: BranchInvoiceOverride | null;
 }
 
 export interface SampleTicketData {

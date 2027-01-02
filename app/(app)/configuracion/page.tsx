@@ -132,6 +132,11 @@ const InvoiceStyleCard = dynamic(
   () => import("@/components/invoices/InvoiceStyleCard").then((m) => m.InvoiceStyleCard),
   { loading },
 );
+// PLT-07 (ADR-336): diseño del comprobante por sucursal con vista previa.
+const BranchInvoiceStyle = dynamic(
+  () => import("@/components/invoices/BranchInvoiceStyle").then((m) => m.BranchInvoiceStyle),
+  { loading },
+);
 const PrintSettingsCard = dynamic(
   () => import("@/components/dashboard-team/PrintSettingsCard").then((m) => m.PrintSettingsCard),
   { loading },
@@ -337,12 +342,18 @@ function SectionBody({ section }: { section: SettingsSectionKey }) {
     case "tickets":
       return (
         <div className="space-y-4">
-          <ScopedSection domain="ticket" fields={TICKET_TEXT_FIELDS}>
+          {/* Un solo selector de alcance: con "Todo el negocio", los ajustes
+              y el diseño de comprobantes (ADR-112 / ADR-119, el único diseño);
+              con una sucursal, sus textos y (PLT-07) su modelo, color y logo
+              con vista previa. */}
+          <ScopedSection
+            domain="ticket"
+            fields={TICKET_TEXT_FIELDS}
+            scopedExtra={(s) => <BranchInvoiceStyle scope={s} />}
+          >
             <TicketSettingsCard />
+            <InvoiceStyleCard />
           </ScopedSection>
-          {/* ADR-112 / ADR-119: modelos de factura A4 y ticket, color, logo,
-              sello y opciones. Es el único diseño de comprobantes. */}
-          <InvoiceStyleCard />
         </div>
       );
     // Impresión por tipo de documento (F10 · H22; owner/manager).

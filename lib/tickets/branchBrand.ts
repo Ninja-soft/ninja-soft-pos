@@ -2,12 +2,14 @@
 //
 // Orden: datos del negocio (tenant_branding) ← overrides del dominio "ticket"
 // (grupo y sucursal: razón social, CUIT, teléfono, dirección, título,
-// leyenda, pie) ← datos propios de la sucursal:
+// leyenda, pie; sólo sucursal: diseño del comprobante, PLT-07) ← datos
+// propios de la sucursal:
 //   * use_store_contact: dirección y teléfono salen de la ficha de la
 //     sucursal (Sucursales y cajas), no se tipean dos veces.
 //   * logo de la sucursal (opcional): si no tiene, hereda el del negocio.
 
 import { resolveEffective, type ConfigOverride, type ResolveTarget } from "@/lib/config/inheritance";
+import { BRANCH_INVOICE_FIELDS, hasBranchInvoiceOverride, type BranchInvoiceOverride } from "@/lib/invoices/style";
 import type { SampleBrand } from "./sample";
 
 export interface StoreContact {
@@ -35,6 +37,8 @@ export function effectiveTicketBrand(
   if (!brand && !store) return brand;
   const base: Record<string, unknown> = { use_store_contact: false };
   for (const k of TICKET_FIELDS) base[k] = brand?.[k] ?? null;
+  // PLT-07: diseño del comprobante (sólo sucursal); null = hereda del negocio.
+  for (const k of BRANCH_INVOICE_FIELDS) base[k] = null;
   const eff = resolveEffective("ticket", "", base, overrides, target).value;
   const out: SampleBrand = {
     ...(brand ?? {
@@ -60,6 +64,10 @@ export function effectiveTicketBrand(
     out.address = storeAddressLine(store) ?? out.address;
     out.phone = (store.phone ?? "").trim() || out.phone;
   }
+  // PLT-07 (ADR-336): modelo, acento y logo del comprobante de la sucursal.
+  const inv: BranchInvoiceOverride = {};
+  for (const k of BRANCH_INVOICE_FIELDS) inv[k] = eff[k];
+  out.invoice_override = hasBranchInvoiceOverride(inv) ? inv : null;
   // Logo propio de la sucursal sólo con multi-sucursal activa (si no, hereda).
   if (store?.logo_url && target.multiStore) out.logo_url = store.logo_url;
   return out;

@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Comprobantes · diseño por sucursal con vista previa (PLT-07 · ADR-336).** En Configuración › Ticket, con una sucursal elegida en el selector de alcance, se puede pisar el modelo de factura A4, el modelo de ticket, el color y el logo del comprobante de esa sucursal (el logo es el que se subió para la sucursal en Marca), con la vista previa en A4, 80 y 58 mm con los datos de esa sucursal. Lo que no se elige sale del diseño del negocio; sin nada elegido, todo sigue igual. Se aplica en el ticket y el PDF de la venta (sucursal de la venta), devoluciones, remitos, presupuestos y el ticket provisorio sin conexión (sucursal del POS). Sólo dueño o encargado y sólo en sus sucursales; un modelo, color o logo propio exige personalización de comprobantes (`tickets_pro`) también en el servidor. Requiere multi-sucursal. Migración `20270219110000_plt07_diseno_sucursal` (`config_field_type` y `config_field_error` redefinidas, trigger `config_overrides_invoice_style_guard`); sin Edges.
+
 ---
 
 ## [0.2.24] - 2027-01-02

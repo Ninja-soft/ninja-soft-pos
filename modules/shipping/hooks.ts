@@ -33,6 +33,15 @@ export function useShipments(f: ShipmentFilters) {
   });
 }
 
+/** LOG-05: envíos del manifiesto (logística + sucursal + día). */
+export function useManifestShipments(f: { provider: string; storeId: string; date: string } | null) {
+  return useQuery({
+    queryKey: [...KEY, "manifest", f],
+    queryFn: () => shippingApi.manifest(f!),
+    enabled: Boolean(f?.provider && f?.storeId && f?.date),
+  });
+}
+
 export function useShipment(id: string | null) {
   return useQuery({
     queryKey: [...KEY, "one", id],

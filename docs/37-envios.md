@@ -6,6 +6,7 @@
 
 - **Configuración > Envíos**: conectar cada logística con las credenciales del contrato del negocio, para todo el negocio o para una sucursal (la sucursal pisa al negocio, como los medios de pago). Botón **Probar** antes de guardar. Ambiente de prueba o producción.
 - **Envíos** (menú Operación): crear un envío desde una venta del POS (por número de venta), un pedido o a mano; cotizar entre las logísticas conectadas de la sucursal; elegir servicio (a domicilio o a sucursal o punto de retiro); imprimir la etiqueta (PDF por el navegador, o ZPL directo a una Zebra registrada por el puente local: **Imprimir lote en Zebra**, un trabajo por etiqueta y sin diálogo; sin Zebra o sin puente se descarga el `.zpl`, HW-04 · ADR-317); seguimiento con línea de tiempo; cancelar; filtros por estado, logística y sucursal; impresión por lote.
+- **Manifiesto del día** (LOG-05 · ADR-325): en Envíos se elige logística, sucursal y fecha y se descarga un PDF A4 con los envíos creados ese día (hora de Argentina) para esa logística y sucursal: seguimiento, destinatario, destino, bultos, peso y valor declarado, totales y firma de quien retira (aclaración, DNI y hora). No entran borradores, cotizados, cancelados ni con error. Lee sólo lo guardado (no llama al carrier ni agenda el retiro) y sale por el mismo motor de PDF que los remitos.
 - **Simulador de envíos**: disponible en cualquier negocio con Envíos, sin contrato. Sirve para probar todo el circuito y capacitar al personal. Las etiquetas dicen "Etiqueta de prueba". Escenarios por el nombre del destinatario: `[rechazo]`, `[caido]`, `[timeout]`, `[ausente]`.
 
 Plan: Envíos está desde **Pro** (feature `envios`). Andreani, Correo Argentino y OCA desde Pro; Envíopack (agregador) desde Business.
@@ -82,4 +83,4 @@ No publican su API: la documentación la entrega un comercial después del alta.
 
 ## 5. Próximas fases
 
-Ver [`02-roadmap.md`](./02-roadmap.md) F19: Correo Argentino, OCA y un agregador con webhooks (fase 2); puntos de retiro y Mercado Libre ME1 y Flex (fase 3); impresión ZPL local sin diálogo, manifiesto diario y retiros programados (fase 4).
+Ver [`02-roadmap.md`](./02-roadmap.md) F19: Correo Argentino, OCA y un agregador con webhooks (fase 2); puntos de retiro y Mercado Libre ME1 y Flex (fase 3); retiros programados y reportes de costo (fase 4; la impresión ZPL local sin diálogo y el manifiesto diario ya están: ADR-317, ADR-325).

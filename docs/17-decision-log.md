@@ -11876,3 +11876,41 @@ Revert del front (sin botones vuelve a ser sólo vista previa) y redeploy de `ai
 ### Rollback
 
 Migración nueva que borre la fila `shipping_oca` de `feature_flags` (cascadea los overrides); revertir el adaptador al esqueleto y redeployar `shipping`.
+
+---
+
+## ADR-325: Manifiesto diario de retiro por logística y sucursal, PDF del cliente con el motor de remitos y sólo datos de `shipments` (LOG-05 · H124 / F19)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** ADR-103 (envíos y logística), ADR-119 (PDF del comprobante), ADR-136 (remitos)
+
+### Contexto
+
+Al entregar los paquetes al chofer de la logística el negocio necesita una hoja con la lista de envíos del día, los bultos y la firma de quien retira. La pantalla Envíos ya filtra por estado, logística y sucursal e imprime etiquetas por lote, pero no armaba esa hoja. El "retiro programado" con el carrier requiere una API por carrier y queda fuera (decisión por defecto de la tarjeta).
+
+### Decisión
+
+1. **Botón "Manifiesto del día" en Envíos** (`components/shipping/ManifestModal.tsx`): se elige logística, sucursal (las permitidas del usuario) y fecha (hoy por defecto, en hora de Argentina) y se descarga el PDF. Cualquier rol que ve Envíos puede sacarlo (es sólo lectura).
+2. **Sólo lectura por RLS, sin SQL nuevo:** `shippingApi.manifest` lee `shipments` con el cliente del usuario; la policy `shipments_select` (20261110300100: `tenant_id = current_tenant_id()` y `store_id` en `user_allowed_store_ids()`) ya acota negocio y sucursal. No hay RPC, migración ni cambio en `grants.expected.json` / manifiesto de roles. No se llama a ninguna API de carrier.
+3. **Qué entra** (`lib/shipping/manifest.ts`, puro): la logística y la sucursal elegidas, creados ese día calendario en hora de Argentina (`[AAAA-MM-DDT00:00-03:00, día siguiente)`; Argentina no tiene horario de verano), sin baja lógica y fuera de `draft`, `quoted`, `cancelled` y `error` (nunca se entregan al carrier). La consulta filtra en la base y `buildManifest` vuelve a filtrar, así el documento nunca lista un envío de otro día, logística o sucursal. Se ordena por hora de alta; bultos (`package_count`, mínimo 1), peso y valor declarado con totales.
+4. **Mismo motor de PDF que los remitos:** `ManifestDocument` dibuja hojas A4 `data-invoice-page` (22 renglones por hoja; totales y firma "quien retira / aclaración y DNI / hora" en la última) y `downloadInvoicePdf` (ADR-119) captura cada hoja. El PDF es idéntico a lo que se dibuja.
+5. **Gating:** es una vista de la feature `envios` (OPTIONAL, Pro+, ADR-103), no una feature nueva: la pantalla ya está detrás de `useFeature("envios")` y los envíos sólo existen si la feature está (los escriben RPC gateadas). No se agrega key a `features` ni a `plans.limits.modules`.
+
+### Alternativas descartadas
+
+- **RPC `shipping_manifest` SECURITY DEFINER:** duplicaría la regla de sucursal que ya da la RLS; una lectura simple alcanza.
+- **jsPDF con texto dibujado a mano:** la tarjeta pide el motor de remitos; con el DOM el PDF sigue el mismo estilo y la vista previa.
+- **Filtrar por `label_ready_at` o por retiro real:** no todas las logísticas informan etiqueta o retiro; `created_at` es el dato que siempre está.
+
+### Deuda y riesgos
+
+- Sin retiro programado con el carrier (requiere API por carrier; H124 sigue abierto).
+- El manifiesto no queda guardado ni numerado: se genera cada vez a partir de los envíos. Un envío creado tarde en el día aparece si se vuelve a generar.
+- Tope de 1000 envíos por manifiesto.
+
+### Verificación
+
+`tests/unit/shippingManifest.test.tsx`: filtro por día (bordes 02:59:59Z / 03:00Z), logística, sucursal, estados excluidos y baja lógica; destino y valores por defecto; rango del día y validación de fecha; partición en hojas; **snapshot en texto** de la hoja (lo que captura el PDF), varias hojas con la firma sólo en la última y el aviso sin envíos.
+
+### Rollback
+
+Revertir el PR (sólo frontend).

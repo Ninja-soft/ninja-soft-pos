@@ -3,7 +3,7 @@
 import { LogisticsNav } from "@/components/logistics/LogisticsNav";
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Lock, PackageOpen, Plus, Printer, Settings2, Truck } from "lucide-react";
+import { ClipboardList, Lock, PackageOpen, Plus, Printer, Settings2, Truck } from "lucide-react";
 import { PageContainer, PageHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/Toast";
 import { UpgradeModal } from "@/components/saas/UpgradeModal";
 import { ShipmentFormModal } from "@/components/shipping/ShipmentFormModal";
 import { ShipmentDetailModal } from "@/components/shipping/ShipmentDetailModal";
+import { ManifestModal } from "@/components/shipping/ManifestModal";
 import { formatCurrency } from "@/lib/utils/format";
 import { shippingErrorMessage } from "@/lib/shipping/form";
 import { openPdfForPrint, sendZpl } from "@/lib/shipping/print";
@@ -34,6 +35,7 @@ import { useShipments, useShippingProviders } from "@/modules/shipping/hooks";
 // alta desde una venta o a mano y detalle con seguimiento.
 // HW-04: el lote ZPL sale por la Zebra registrada (un trabajo por etiqueta,
 // por el puente local, sin diálogo) o se descarga el .zpl si no hay Zebra.
+// LOG-05: "Manifiesto del día" (PDF por logística, sucursal y fecha).
 
 type Group = "all" | (typeof STATUS_GROUPS)[number]["key"];
 
@@ -57,6 +59,7 @@ export default function EnviosPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [manifestOpen, setManifestOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const zebra = useZebraTarget();
 
@@ -113,6 +116,9 @@ export default function EnviosPage() {
       actions={
         enabled ? (
           <div className="contents">
+            <Button variant="secondary" onClick={() => setManifestOpen(true)}>
+              <ClipboardList size={16} /> Manifiesto del día
+            </Button>
             {canManage && (
               <Link href="/configuracion?seccion=envios">
                 <Button variant="secondary">
@@ -262,6 +268,15 @@ export default function EnviosPage() {
         stores={ctx.allowed}
         defaultStoreId={ctx.posStoreId ?? ctx.filterStoreId ?? ctx.allowed[0]?.id ?? null}
         onCreated={(s) => setDetail(s.id)}
+      />
+      <ManifestModal
+        open={manifestOpen}
+        onOpenChange={setManifestOpen}
+        providers={providers}
+        stores={ctx.allowed}
+        business={me?.name ?? ""}
+        defaultProvider={provider || null}
+        defaultStoreId={storeId || ctx.posStoreId || ctx.filterStoreId || null}
       />
       <ShipmentDetailModal
         id={detail}

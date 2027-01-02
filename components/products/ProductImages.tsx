@@ -12,6 +12,7 @@ import {
   uploadProductImage,
   type ProductImageRow,
 } from "@/modules/products/images";
+import { productImageVariantUrl } from "@/lib/products/imageVariants";
 
 type Img = ProductImageRow;
 
@@ -40,7 +41,7 @@ export function ProductImages({
     queryFn: async (): Promise<Img[]> => {
       const { data } = await supabase
         .from("product_images")
-        .select("id, path, url, is_primary")
+        .select("id, path, url, is_primary, thumb_path, card_path")
         .eq("product_id", productId)
         .is("deleted_at", null)
         .order("sort", { ascending: true });
@@ -117,7 +118,7 @@ export function ProductImages({
 
   const remove = useMutation({
     mutationFn: async (img: Img) => {
-      await removeStoredFile(img.path);
+      await removeStoredFile(img);
       await supabase.from("product_images").delete().eq("id", img.id);
       if (img.is_primary) {
         const next = rows.find((i) => i.id !== img.id);
@@ -150,7 +151,12 @@ export function ProductImages({
           tiles.map((img) => (
             <div key={img.id} className="relative aspect-square overflow-hidden rounded-lg bg-white">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={img.url} alt="" className="h-full w-full object-contain p-1.5" />
+              <img
+                src={productImageVariantUrl(img.url, "card") ?? img.url}
+                alt=""
+                loading="lazy"
+                className="h-full w-full object-contain p-1.5"
+              />
               {img.is_primary && (
                 <span className="absolute left-1.5 top-1.5 rounded-md bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur">
                   Principal

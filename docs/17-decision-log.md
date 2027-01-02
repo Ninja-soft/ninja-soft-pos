@@ -12036,3 +12036,44 @@ H23 tenía pendiente el "QR de cliente". La tarjeta pide reutilizar el formato `
 ### Rollback
 
 Revertir el PR y una migración nueva que borre las tres funciones y la tabla (no hay otros dependientes).
+
+## ADR-329: Miniaturas de producto en 3 WebP generados en el navegador (900 / 400 / 160 px) con sufijo de ancho en el path, sin regenerar las fotos viejas (PLT-05 · H7 / F6)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217150000_plt05_miniaturas.sql` · **Edge:** ninguna · **Base:** ADR-217 (límites de los buckets públicos)
+
+### Contexto
+
+Cada foto de producto se guardaba como un único WebP de 900 px (`lib/utils/image.ts` → `resizeToWebp`) y la grilla del POS, los listados del panel y el catálogo público `/c/<slug>` bajaban esa imagen completa aunque la mostraran a 44 px. El repo no usa las transformaciones de imagen de Supabase Storage (`/render/image`): son del plan Pro de Supabase y cobran por imagen transformada; `sharp` no corre en Edge (Deno).
+
+### Decisión
+
+1. **Tres WebP por subida, en el navegador:** `resizeToWebpSizes` decodifica una vez y exporta 900, 400 y 160 px (calidad 0,82, sin agrandar). `uploadProductImage` sube los tres con el mismo prefijo y un sufijo de ancho: `tenant/product/<uuid>_900.webp` (completa, `path` y `products.image_url`), `_400.webp` (card) y `_160.webp` (thumb). Si falla alguna subida se borran las que entraron y la foto no se registra (las 3 o ninguna).
+2. **Migración `20270217150000_plt05_miniaturas`:** `product_images.thumb_path` y `card_path`, nullable, con CHECK de que el primer segmento sea el `tenant_id` de la fila (un negocio no puede apuntar sus variantes a archivos de otro y borrarlos al eliminar la foto). Sin funciones redefinidas; grants de tabla sin cambios.
+3. **El sufijo `_900` es la marca de que existen las variantes:** `lib/products/imageVariants.ts` deriva la URL de la card o del thumb desde `products.image_url` (sólo URLs públicas del bucket `product-images` terminadas en `_900.webp`). Así el POS, los listados y el catálogo no necesitan leer `product_images` ni cambian las RPC que devuelven `image_url`. `ProductThumb` (listados del panel: thumb hasta 80 px, card en mosaico), el POS (thumb en tiles de texto, card en Boutique), el catálogo público (card en la grilla, thumb en el carrito; la ficha sigue con la completa) y la galería del producto (card) usan la variante y, si esa falla, pasan una vez a la completa.
+4. **Compatibilidad:** las fotos anteriores (`<uuid>.webp`), las copias de Tiendita (`<uuid>.<ext>`) y las externas no tienen la marca y se siguen mostrando con la imagen completa. No se regeneran ni hay backfill (decisión por defecto de la tarjeta): las miniaturas aparecen a medida que se suben fotos nuevas. La Edge `tiendita_copy_image` no cambia.
+5. **Borrado:** `removeStoredFile(row)` borra la completa y sus variantes (`thumb_path` / `card_path`, o derivadas del sufijo). Para que `remove()` de Storage funcione (hace `DELETE … RETURNING`, que según la doc de Supabase pide una policy SELECT además de DELETE), la migración agrega `product_images_read_own`: SELECT en `storage.objects` sólo dentro de la carpeta del propio negocio, igual que `transfer_logos_read`. Sin ella (desde `20260531001000`, que quitó la lectura para que no se liste el bucket) el borrado desde el panel dejaba los archivos huérfanos. Nadie lista el bucket entero ni la carpeta de otro; la lectura pública por URL no cambia.
+6. **Gating:** ninguno. Es una optimización de la foto de producto, que es BASE (`productos`); no hay feature nueva, ni cambio en `plans.limits.modules` ni en la comparación de planes.
+
+### Medición
+
+Con 36 fotos reales (JPG de cámara) pasadas por el mismo pipeline (WebP 0,82, Lanczos) en promedio: 900 px → 61 KB, 400 px → 20 KB, 160 px → 5,5 KB. Una grilla de 50 productos con foto baja de ~3,0 MB a ~275 KB en Mostrador / Salón (tiles de texto, **−91 %**) y a ~990 KB en Boutique (tiles con foto grande, card de 400 px, **−67,5 %**). Las fotos viejas no bajan hasta que se vuelvan a subir.
+
+### Alternativas descartadas
+
+- **Transformaciones de imagen de Supabase Storage:** costo por imagen y dependencia del plan; además las URL con parámetros no se cachean igual que un objeto fijo.
+- **Columnas `image_thumb_url` / `image_card_url` en `products`:** obliga a sincronizarlas en cada cambio de principal, en la copia de Tiendita, en la API y en todas las RPC que devuelven `image_url`. El sufijo lo resuelve sin tocar esas rutas.
+- **Backfill de las fotos existentes:** un job que baje y reprocese todas las fotos de todos los negocios; la tarjeta decide no regenerarlas.
+
+### Deuda y riesgos
+
+- Boutique queda apenas por debajo del 70 % pedido (la card de 400 px es la más chica que se ve nítida en 2x en esos tiles); Mostrador, la vista por defecto, lo supera con holgura.
+- Las fotos que se suben por otros caminos (Tiendita, IA de portadas, API pública) siguen sin variantes.
+- Los archivos huérfanos de borrados anteriores a esta migración siguen en el bucket.
+
+### Verificación
+
+`tests/unit/imageVariants.test.ts` (paths de las 3 variantes, derivación de URL, fallback de fotos viejas / externas / de otro bucket, objetos a borrar) y `tests/integration/rls-plt05-miniaturas.test.ts` (el dueño sube las 3 y registra los paths; otro negocio no lee ni cambia la fila, el CHECK impide apuntar a archivos ajenos, no sube a la carpeta ajena ni borra sus objetos; el dueño borra los 3).
+
+### Rollback
+
+Revertir el PR (las fotos con sufijo `_900` siguen funcionando como imagen completa) y una migración nueva que borre el CHECK, las dos columnas y la policy `product_images_read_own`.

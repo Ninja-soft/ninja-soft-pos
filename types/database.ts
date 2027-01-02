@@ -1935,34 +1935,40 @@ export type Database = {
         Row: {
           created_at: string
           deleted_at: string | null
+          card_path: string | null
           id: string
           is_primary: boolean
           path: string
           product_id: string
           sort: number
           tenant_id: string
+          thumb_path: string | null
           url: string
         }
         Insert: {
           created_at?: string
           deleted_at?: string | null
+          card_path?: string | null
           id?: string
           is_primary?: boolean
           path: string
           product_id: string
           sort?: number
           tenant_id: string
+          thumb_path?: string | null
           url: string
         }
         Update: {
           created_at?: string
           deleted_at?: string | null
+          card_path?: string | null
           id?: string
           is_primary?: boolean
           path?: string
           product_id?: string
           sort?: number
           tenant_id?: string
+          thumb_path?: string | null
           url?: string
         }
         Relationships: [

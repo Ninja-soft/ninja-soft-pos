@@ -453,7 +453,8 @@ export interface SaleArgsLine {
 }
 
 export interface SaleArgsExtra {
-  kind: "warranty" | "surcharge" | "tip" | "professional";
+  // PRD-25: 'tip_split' no sale de acá (se guarda después de la venta).
+  kind: "warranty" | "surcharge" | "tip" | "professional" | "tip_split";
   name?: string;
   amount?: number;
   method?: string;
@@ -461,6 +462,7 @@ export interface SaleArgsExtra {
   /** ADR-096 (kind='warranty'): plan elegido y línea del carrito que cubre. */
   planId?: string;
   forLineId?: string;
+  splits?: { professional_id: string; amount: number }[];
 }
 
 export interface SaleArgsItem {

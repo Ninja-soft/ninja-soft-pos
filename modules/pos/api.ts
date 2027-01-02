@@ -757,6 +757,8 @@ export interface PosSettingsView {
   offlinePolicy: OfflinePolicy;
   // PRD-20 (ADR-333): medir segundos y toques por venta. Default true.
   measureSaleTiming: boolean;
+  /** PRD-25 (ADR-335): repartir la propina entre varios profesionales. */
+  tipSplitEnabled: boolean;
 }
 
 export function mapPosSettings(raw: Record<string, unknown> | null): PosSettingsView | null {
@@ -788,6 +790,8 @@ export function mapPosSettings(raw: Record<string, unknown> | null): PosSettings
     offlinePolicy: parseOfflinePolicy(data.offline_policy),
     // Default true: si la columna no existe aún, se mide (igual que el server).
     measureSaleTiming: (data.measure_sale_timing as boolean | undefined) ?? true,
+    // PRD-25: default false (igual que el server).
+    tipSplitEnabled: (data.tip_split_enabled as boolean | undefined) ?? false,
   };
 }
 

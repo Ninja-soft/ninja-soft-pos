@@ -91,6 +91,7 @@ No son filas de `feature_flags`: los prende o apaga el dueño en Configuración,
 | Columna | Default | Dónde | Descripción |
 |---|---|---|---|
 | `measure_sale_timing` | `true` | Configuración › Operación, "Medir la velocidad del cobro" | PRD-20 (ADR-333): el POS mide segundos y toques por venta en `pos_sale_timings` (sin datos personales, envío diferido). Apagado, la policy de INSERT de `pos_sale_timings` rechaza la fila. Sólo a nivel negocio. |
+| `tip_split_enabled` | `false` | Configuración › Operación, "Repartir propinas entre profesionales" | PRD-25 (ADR-335): repartir la propina de una venta entre varios profesionales (`sale_tip_splits`). Apagado, `set_sale_tip_split` rechaza con `tip_split_disabled`. Sólo a nivel negocio. |
 
 ## 5. Estrategias de rollout
 

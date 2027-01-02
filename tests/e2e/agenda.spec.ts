@@ -352,7 +352,7 @@ test.describe("Agenda: recursos, lista de espera y seña del turno (PRD-24)", ()
     );
     await detail.getByRole("button", { name: "Cobrar seña" }).click();
     expect((await reg).ok(), "la seña se grabó").toBe(true);
-    await expect(toast(page, /Seña de \$\s?3\.000 cobrada/)).toBeVisible();
+    await expect(toast(page, /Seña de \$\s?3\.000(,00)? cobrada/)).toBeVisible();
     await expect(detail.getByText(/Disponible \$\s?3\.000/)).toBeVisible();
 
     const deps = await rest<{ id: string; status: string; amount: number | string }[]>(

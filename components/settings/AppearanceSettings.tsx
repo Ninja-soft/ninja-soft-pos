@@ -1,6 +1,8 @@
 "use client";
 
 import { Segmented } from "@/components/ui/Segmented";
+import { Switch } from "@/components/ui/Switch";
+import { useFeature } from "@/modules/saas/gating";
 import { SettingRow, SettingsCard } from "@/components/settings/Settings";
 import { cn } from "@/lib/utils/cn";
 import { useTheme, THEMES, type ThemeName } from "@/lib/theme/ThemeProvider";
@@ -54,8 +56,20 @@ const BG_PREVIEW: Record<BgStyle, React.CSSProperties> = {
 // cambio se aplica al instante (AppearanceProvider / ThemeProvider).
 export function AppearanceSettings() {
   const { theme, setTheme } = useTheme();
-  const { display, price, bg, priceAccent, setDisplay, setPrice, setBg, setPriceAccent } =
-    useAppearance();
+  const {
+    display,
+    price,
+    bg,
+    priceAccent,
+    businessAccent,
+    setDisplay,
+    setPrice,
+    setBg,
+    setPriceAccent,
+    setBusinessAccent,
+  } = useAppearance();
+  // PLT-04: el acento del negocio en el panel pide `personalizacion_marca`.
+  const hasBranding = useFeature("personalizacion_marca");
 
   return (
     <>
@@ -94,6 +108,22 @@ export function AppearanceSettings() {
               );
             })}
           </div>
+        </SettingRow>
+
+        <SettingRow
+          label="Usar el color de mi negocio en el panel"
+          description={
+            hasBranding === false
+              ? "Tu plan no incluye personalización de marca: el panel usa los colores de NinjaSoft."
+              : "Botones, íconos y foco toman el color de acento de tu marca (Configuración > Marca), ajustado para que se lea bien en cada tema. Los colores de error y éxito no cambian."
+          }
+        >
+          <Switch
+            checked={businessAccent}
+            onCheckedChange={(v) => setBusinessAccent(v)}
+            label="Usar el color de mi negocio en el panel"
+            disabled={hasBranding === false}
+          />
         </SettingRow>
 
         <SettingRow label="Fondo" description="Patrón sutil detrás de las pantallas del panel.">

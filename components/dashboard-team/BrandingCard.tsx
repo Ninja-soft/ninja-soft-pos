@@ -19,6 +19,7 @@ import { EMITTER_CONDITIONS, FISCAL_CONDITION_LABEL, JURISDICTIONS, isValidCuit 
 import { useSaveTaxSettings, useTaxSettings } from "@/modules/tax/hooks";
 import type { TaxSettings } from "@/modules/tax/api";
 import { fetchMyMembership } from "@/lib/tenant/myMembership";
+import { BUSINESS_ACCENT_QUERY_KEY } from "@/components/system/BusinessAccentSync";
 
 const BUCKET = "tenant-assets";
 const selectCls =
@@ -231,6 +232,8 @@ export function BrandingCard() {
       toast({ title: "Marca guardada", variant: "success" });
       // ADR-124: el nombre se ve en la barra lateral, el ticket, el login, etc.
       for (const queryKey of BUSINESS_NAME_QUERY_KEYS) qc.invalidateQueries({ queryKey: [...queryKey] });
+      // PLT-04: el acento también pinta el panel.
+      qc.invalidateQueries({ queryKey: [...BUSINESS_ACCENT_QUERY_KEY] });
       router.refresh();
     },
     onError: (e) =>

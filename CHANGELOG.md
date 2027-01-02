@@ -11,6 +11,9 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+- **Apariencia · el panel toma el color de acento del negocio (PLT-04 · ADR-324).** Con personalización de marca y un acento cargado en Configuración > Marca, los botones principales, los switches, los íconos y textos de acento y el foco del panel usan ese color, ajustado por tema para cumplir contraste AA (un amarillo queda con texto oscuro y se oscurece en los temas claros; un color muy oscuro se aclara en los oscuros). Los colores de error y éxito no cambian y el POS sigue usando su propio acento si lo eligió. Cada usuario lo apaga en Apariencia con "Usar el color de mi negocio en el panel" (encendido por defecto). Sin la feature, el tema base de siempre. Sin migración ni Edges; sin cambios en `tailwind.config.ts`.
+
 ---
 
 ## [0.2.22] - 2027-01-02

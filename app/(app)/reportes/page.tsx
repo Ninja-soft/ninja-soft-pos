@@ -108,6 +108,7 @@ import { PAYMENT_METHOD_LABELS as METHOD_LABELS } from "@/lib/utils/paymentMetho
 import { ReportSection, type ReportChartSpec } from "@/components/reports/ReportSection";
 import { KpiCard } from "@/components/reports/KpiCard";
 import { PaymentFeesSection } from "@/components/reports/PaymentFeesSection";
+import { ShippingCostSection } from "@/components/reports/ShippingCostSection";
 import { OfflinePeriodNotice } from "@/components/sales/OfflineDateNotice";
 import { Segmented, type SegmentedOption } from "@/components/ui/Segmented";
 import {
@@ -198,6 +199,10 @@ export default function ReportesPage() {
   const branch = useBranchContext();
   const storeId = branch.filterStoreId;
   const scopeLabel = reportScopeLabel(branch.isMulti, branch.filterStore);
+  const periodTag = `${format(range?.from ?? new Date(), "yyyy-MM-dd")}_${format(
+    range?.to ?? range?.from ?? new Date(),
+    "yyyy-MM-dd",
+  )}`;
 
   // Filtros extra guardables (TX-5 · ADR-100): medio de pago y categoría
   // filtran el reporte de ventas en el servidor (sales_report).
@@ -1888,6 +1893,14 @@ export default function ReportesPage() {
                 />
               ),
               })}
+            {/* LOG-06 · ADR-326: cobrado de envío vs. costo de la logística. */}
+            <ShippingCostSection
+              fromISO={fromISO}
+              toISO={toISO}
+              storeId={storeId}
+              periodLabel={[scopeLabel, periodTag].filter(Boolean).join(" · ")}
+              fileTag={[branchFileTag(branch.isMulti, branch.filterStore), periodTag].filter(Boolean).join("-")}
+            />
             </div>
           </div>
         )}

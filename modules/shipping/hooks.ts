@@ -42,6 +42,15 @@ export function useManifestShipments(f: { provider: string; storeId: string; dat
   });
 }
 
+/** LOG-06: reporte de costo de envío (período + sucursal opcional). */
+export function useShippingCostReport(fromISO: string, toISO: string, storeId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: [...KEY, "cost-report", fromISO, toISO, storeId],
+    queryFn: () => shippingApi.costReport(fromISO, toISO, storeId),
+    enabled,
+  });
+}
+
 export function useShipment(id: string | null) {
   return useQuery({
     queryKey: [...KEY, "one", id],

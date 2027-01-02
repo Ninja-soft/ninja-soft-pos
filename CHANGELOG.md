@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+---
+
+## [0.2.22] - 2027-01-02
+
 ### Added
 - **Envíos · OCA e-Pak por SOAP: cotización, sucursales, alta con orden de retiro, etiqueta PDF, seguimiento y anulación, detrás del flag `shipping_oca`, apagado (LOG-02 · ADR-323).** El adaptador de OCA deja de ser esqueleto y sigue la documentación pública de e-Pak (https://developers.oca.com.ar/epak.html): tarifa corporativa por CUIT y operativa (a domicilio y a sucursal, junto a las demás logísticas), centros de imposición por CP que entregan paquetes, alta con `IngresoORMultiplesRetiros_v2` (retiro confirmado para el próximo día hábil o entrega en una sucursal de origen; guarda orden de retiro y número de envío), etiqueta PDF A4 o 10x15, seguimiento por pieza con la consulta periódica existente y anulación con los códigos de la doc. Sobres SOAP armados a mano y un parser XML liviano sin dependencias (rechaza DTD, tope de tamaño); un SOAP Fault llega con un mensaje legible. Usa el ambiente QA de OCA en modo prueba. Sin ZPL ni webhooks. Sigue como "Próximamente" y sin verificar contra OCA: sólo opera para un negocio con el flag per_tenant prendido desde internal (LOG-H01 lo valida). Migración `20270216170000_log02_oca_epak.sql`. Redeploy: `shipping`.
 - **Asistente IA · aplicar desde el chat el diseño de comprobante propuesto (PLT-03 · ADR-322).** La tarjeta de la propuesta suma **Aplicar** y **Descartar**. Aplicar sólo con un click: la Edge `ai_assistant` (acción `apply_pending_action`) verifica la firma con el negocio y el usuario de la sesión, el vencimiento (10 min) y que la propuesta no se haya aplicado antes, y escribe `tenant_branding.invoice_style` con el cliente del usuario (RLS dueño/encargado y el trigger de plan siguen decidiendo). Deja `invoice_style_applied_by_ai` en la auditoría y marca la propuesta como aplicada en el historial. Vencida → Aplicar deshabilitado. Sin migración.

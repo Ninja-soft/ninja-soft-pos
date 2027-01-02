@@ -21,6 +21,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ### Fixed
 - **Agenda · el detalle del turno se actualiza al cambiar el estado (PRD-24).** Al confirmar o iniciar un turno desde su detalle, el modal seguía mostrando el estado anterior y no aparecía **Cobrar este turno** hasta cerrarlo y volver a abrirlo. Ahora el detalle toma la versión fresca del turno. Sin migración ni Edges.
+- **Productos · miniaturas de las fotos en varios tamaños (PLT-05 · ADR-329).** Cada foto que se sube ahora se guarda en 3 tamaños (900, 400 y 160 px). El POS, los listados del panel y el catálogo público bajan la versión chica: una grilla de 50 productos con foto pesa ~91 % menos en Mostrador y ~67 % menos en Boutique. Las fotos ya cargadas no se regeneran y se siguen viendo igual (con la imagen completa). Al borrar una foto se borran los 3 archivos; también se corrige que el borrado desde el panel dejaba el archivo en el bucket. Sin feature nueva. Migración `20270217150000_plt05_miniaturas.sql` (`product_images.thumb_path` / `card_path` con CHECK de negocio y policy SELECT de Storage acotada a la carpeta del negocio; no recrea funciones). Sin Edges.
 
 ---
 

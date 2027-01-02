@@ -38,6 +38,39 @@ export async function resizeToWebp(
   return blob;
 }
 
+/**
+ * Decodifica la imagen una sola vez y devuelve un WebP por cada ancho pedido
+ * (PLT-05: completa, card y thumb), en el mismo orden. Nunca agranda.
+ */
+export async function resizeToWebpSizes(
+  file: File,
+  maxWidths: readonly number[],
+  quality = 0.82,
+): Promise<Blob[]> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const out: Blob[] = [];
+    for (const maxWidth of maxWidths) {
+      const { width, height } = computeDimensions(bitmap.width, bitmap.height, maxWidth);
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("No se pudo crear el canvas");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/webp", quality),
+      );
+      if (!blob) throw new Error("No se pudo convertir a WebP");
+      out.push(blob);
+    }
+    return out;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
 /** Área de recorte en píxeles de la imagen original (formato react-easy-crop). */
 export interface PixelCrop {
   x: number;

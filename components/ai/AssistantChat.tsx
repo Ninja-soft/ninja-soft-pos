@@ -24,6 +24,8 @@ import { cn } from "@/lib/utils/cn";
 import { Spinner } from "@/components/ui/Spinner";
 import { AssistantMark } from "./AssistantMark";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { InvoiceStyleProposalPreview } from "./InvoiceStyleProposalPreview";
+import type { PendingInvoiceStyleAction } from "@/lib/invoices/aiProposal";
 
 // Presentación del Asistente IA (launcher flotante + panel de chat). No toca
 // datos: AssistantBubble resuelve acceso, config pública, cuota y llamadas a la
@@ -33,6 +35,8 @@ export type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   consultedData?: boolean;
+  /** PLT-02: propuesta de diseño de comprobante (validada con Zod, sin aplicar). */
+  invoiceStyleProposal?: PendingInvoiceStyleAction | null;
 };
 
 // Conversación guardada del usuario (historial de 15 días).
@@ -189,6 +193,8 @@ type PanelProps = {
   deletingConversationId: string | null;
   onOpenConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
+  /** PLT-03: aplica una propuesta de diseño de comprobante (click explícito). */
+  onApplyInvoiceStyle?: (action: PendingInvoiceStyleAction) => Promise<unknown>;
 };
 
 export function AssistantPanel(props: PanelProps) {
@@ -495,6 +501,7 @@ function ChatBody({
   onSend,
   panelRef,
   loadingConversation,
+  onApplyInvoiceStyle,
 }: PanelProps & { panelRef: React.RefObject<HTMLElement> }) {
   const [input, setInput] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
@@ -610,6 +617,12 @@ function ChatBody({
                         <Database size={11} className="text-primary" />
                         Consulté los datos de tu negocio
                       </span>
+                    )}
+                    {m.invoiceStyleProposal && (
+                      <InvoiceStyleProposalPreview
+                        action={m.invoiceStyleProposal}
+                        onApply={onApplyInvoiceStyle}
+                      />
                     )}
                   </div>
                 </div>

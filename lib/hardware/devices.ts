@@ -14,7 +14,7 @@ import {
   WebUsbTransport,
 } from "@/lib/payments/terminal/transports";
 import { TerminalError } from "@/lib/payments/terminal/types";
-import type { BridgeAuth, DrawerDevice, HardwarePairing, ScaleDevice } from "./config";
+import type { BridgeAuth, DrawerDevice, HardwarePairing, PoleDisplayDevice, ScaleDevice } from "./config";
 import { escposDrawerPulse } from "./drawer";
 import { FrameSplitter, decodeCommand, parseFrame, type ScaleProtocolConfig } from "./scale/protocols";
 import { DEFAULT_STABLE, StableDetector, netWeight, type StableOptions } from "./scale/stable";
@@ -149,6 +149,22 @@ export function drawerTransport(
   if (d.transport === "none") throw new TerminalError("not_connected", "El cajón de esta caja no está configurado");
   if (!pairing?.device) throw new TerminalError("not_connected", "Falta emparejar la impresora del cajón en esta PC");
   if (d.transport === "webusb") return new WebUsbTransport(pairing.device);
+  return new WebSerialTransport(pairing.device, { ...DEFAULT_SERIAL, baudRate: d.baud });
+}
+
+/**
+ * Visor de cliente (HW-05 · ADR-318): mismos transportes que la balanza. El
+ * simulador guarda los bytes (el emulador de Diagnóstico los dibuja).
+ */
+export function poleDisplayTransport(
+  d: PoleDisplayDevice,
+  pairing: HardwarePairing | null,
+  bridge: BridgeAuth | null,
+): ByteTransport {
+  if (d.transport === "simulator") return new DrawerSimulatorTransport();
+  if (d.transport === "none") throw new TerminalError("not_connected", "Esta caja no tiene visor");
+  if (d.transport === "bridge") return bridgeTransport(bridge, d.bridge, { baudRate: d.baud });
+  if (!pairing?.device) throw new TerminalError("not_connected", "Falta emparejar el visor en esta PC");
   return new WebSerialTransport(pairing.device, { ...DEFAULT_SERIAL, baudRate: d.baud });
 }
 

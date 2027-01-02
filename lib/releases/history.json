@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.2.22",
+    "date": "2027-01-02",
+    "time": "00:04",
+    "title": "Visor de cliente, etiquetas Zebra, moneda extranjera y asistente que diseña tu comprobante",
+    "changes": [
+      "El comprobante muestra el N° de despacho de importación del lote vendido.",
+      "Impresión de etiquetas en formato ZPL directo a impresoras Zebra por el puente.",
+      "Visor de cliente de 2 líneas (por Web Serial o el puente) que muestra el ítem y el total.",
+      "Facturación en moneda extranjera (dólar) con cotización oficial, en piloto y apagada por defecto.",
+      "El asistente IA propone un diseño de comprobante con vista previa y lo aplica con un clic, validando permisos y plan.",
+      "Envíopack y OCA e-Pak listos para pilotos: cotización, sucursales, alta, etiqueta y seguimiento. Siguen como \"Próximamente\" hasta validarlos con cuentas reales.",
+      "Los pilotos de empresas de envío ahora pueden cotizar desde la pantalla de Envíos."
+    ]
+  },
+  {
     "version": "0.2.21",
     "date": "2027-01-01",
     "time": "12:07",

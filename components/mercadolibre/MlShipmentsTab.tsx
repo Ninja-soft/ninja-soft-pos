@@ -9,8 +9,10 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { SpinnerBlock } from "@/components/ui/Spinner";
 import { useToast } from "@/components/ui/Toast";
 import { selectCls } from "@/components/stock/transfers/shared";
-import { enqueueOnDevice } from "@/lib/print/deviceQueue";
-import { toBase64 } from "@/lib/print/queue";
+import { ZebraBatchButton } from "@/components/shipping/ZebraBatchButton";
+import { ZPL_DOWNLOAD_REASON } from "@/lib/print/zebra";
+import { sendZpl } from "@/lib/shipping/print";
+import { useZebraTarget } from "@/modules/shipping/zebra";
 import { formatCurrency } from "@/lib/utils/format";
 import { LABEL_BLOCKER_LABELS, logisticLabel, mlErrorMessage, shipmentStatusLabel } from "@/lib/mercadolibre/labels";
 import { useMlMutations, useMlShipments, type MlAccount, type MlShipment } from "@/modules/mercadolibre/hooks";
@@ -42,15 +44,6 @@ function openPdf(base64: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-function downloadText(text: string, name: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
 export function MlShipmentsTab({ account }: { account: MlAccount }) {
   const { toast } = useToast();
   const { data: shipments = [], isLoading } = useMlShipments(account.id);
@@ -58,6 +51,7 @@ export function MlShipmentsTab({ account }: { account: MlAccount }) {
   const [filter, setFilter] = useState("to_print");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [format, setFormat] = useState<"pdf" | "zpl2">(account.label_format);
+  const zebra = useZebraTarget();
 
   const list = useMemo(() => {
     const base =
@@ -86,14 +80,11 @@ export function MlShipmentsTab({ account }: { account: MlAccount }) {
         onSuccess: (r) => {
           if (r.pdf_base64) openPdf(r.pdf_base64);
           if (r.zpl) {
-            const ok = enqueueOnDevice({
-              doc: "label",
-              label: `Etiquetas ML (${ids.length})`,
-              printerId: "label",
-              payload: toBase64(new TextEncoder().encode(r.zpl)),
-            });
-            if (ok) toast({ title: "Etiquetas en la cola de impresión del equipo", description: "Las ves en Diagnóstico de hardware.", variant: "success" });
-            downloadText(r.zpl, "etiquetas-mercadolibre.zpl");
+            // HW-04: un trabajo por etiqueta a la Zebra por el puente; sin
+            // Zebra (o sin puente), el archivo .zpl como antes.
+            const sent = sendZpl(r.zpl, "Etiquetas ML", zebra.plan(), "etiquetas-mercadolibre.zpl");
+            if (sent.mode === "zebra") toast({ title: `${sent.jobs} etiquetas a ${sent.printerName}`, variant: "success" });
+            else toast({ title: sent.reason === "no_storage" ? "Se descargó el archivo .zpl" : ZPL_DOWNLOAD_REASON[sent.reason], variant: "warning" });
           }
           for (const b of r.blocked ?? []) {
             toast({ title: `Envío ${b.shipment_id} sin etiqueta`, description: LABEL_BLOCKER_LABELS[b.reason] ?? b.reason, variant: "error" });
@@ -121,9 +112,21 @@ export function MlShipmentsTab({ account }: { account: MlAccount }) {
           <option value="pdf">PDF</option>
           <option value="zpl2">ZPL (Zebra)</option>
         </select>
-        <Button onClick={print} disabled={selected.size === 0} loading={labels.isPending}>
-          <Printer size={15} /> Imprimir etiquetas{selected.size > 0 ? ` (${selected.size})` : ""}
-        </Button>
+        {format === "zpl2" ? (
+          <ZebraBatchButton
+            zebras={zebra.zebras}
+            printer={zebra.printer}
+            onChoose={zebra.choose}
+            onPrint={print}
+            loading={labels.isPending}
+            disabled={selected.size === 0}
+            size="md"
+          />
+        ) : (
+          <Button onClick={print} disabled={selected.size === 0} loading={labels.isPending}>
+            <Printer size={15} /> Imprimir etiquetas{selected.size > 0 ? ` (${selected.size})` : ""}
+          </Button>
+        )}
       </div>
       <p className="text-xs text-muted-foreground">Hasta {MAX_LABELS} etiquetas por vez. La etiqueta de Mercado Libre no se modifica.</p>
 

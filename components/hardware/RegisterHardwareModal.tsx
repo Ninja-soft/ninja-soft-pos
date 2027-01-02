@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Link2, Scale, Inbox } from "lucide-react";
+import { Link2, MonitorSmartphone, Scale, Inbox } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -13,21 +13,26 @@ import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils/cn";
 import {
   DRAWER_TRANSPORT_LABEL,
+  POLE_TRANSPORT_LABEL,
   SCALE_TRANSPORT_LABEL,
   loadBridgeAuth,
   loadHardwarePairing,
   saveBridgeAuth,
   saveHardwarePairing,
   serializeDrawerDevice,
+  serializePoleDevice,
   serializeScaleDevice,
   type BridgeTarget,
   type DrawerDevice,
   type DrawerTransport,
   type HardwareDevice,
+  type PoleDisplayDevice,
+  type PoleTransport,
   type RegisterHardware,
   type ScaleDevice,
   type ScaleTransport,
 } from "@/lib/hardware/config";
+import { POLE_PROTOCOL_LABEL, type PoleProtocol } from "@/lib/hardware/poleDisplay";
 import { SCALE_PROTOCOLS, protocolDefaults, regexProblem, type ScaleProtocol } from "@/lib/hardware/scale/protocols";
 import { BRIDGE_DEFAULT_URL, pairSerialPort, pairUsbDevice, transportSupport } from "@/lib/payments/terminal/transports";
 import { bridgeUrlOk } from "@/lib/payments/terminal/config";
@@ -125,21 +130,28 @@ export function RegisterHardwareModal({
   const { data: printers } = usePrinters();
   const [scale, setScale] = useState<ScaleDevice>(hw.scale);
   const [drawer, setDrawer] = useState<DrawerDevice>(hw.drawer);
+  const [pole, setPole] = useState<PoleDisplayDevice>(hw.poleDisplay);
   const [bridgeUrl, setBridgeUrl] = useState(BRIDGE_DEFAULT_URL);
   const [bridgeToken, setBridgeToken] = useState("");
-  const [pairs, setPairs] = useState<Record<HardwareDevice, string | null>>({ scale: null, drawer: null });
+  const [pairs, setPairs] = useState<Record<HardwareDevice, string | null>>({
+    scale: null,
+    drawer: null,
+    pole_display: null,
+  });
   const support = typeof window === "undefined" ? { webserial: false, webusb: false, secure: false } : transportSupport();
 
   useEffect(() => {
     if (!open) return;
     setScale(hw.scale);
     setDrawer(hw.drawer);
+    setPole(hw.poleDisplay);
     const b = loadBridgeAuth();
     setBridgeUrl(b?.url ?? BRIDGE_DEFAULT_URL);
     setBridgeToken(b?.token ?? "");
     setPairs({
       scale: loadHardwarePairing(hw.registerId, "scale")?.device?.name ?? null,
       drawer: loadHardwarePairing(hw.registerId, "drawer")?.device?.name ?? null,
+      pole_display: loadHardwarePairing(hw.registerId, "pole_display")?.device?.name ?? null,
     });
   }, [open, hw]);
 
@@ -177,11 +189,14 @@ export function RegisterHardwareModal({
       toast({ title: regexErr, variant: "error" });
       return;
     }
+    const poleOut = serializePoleDevice({ ...pole, bridge: cleanBridge(pole.bridge) });
+    const poleChanged = JSON.stringify(poleOut) !== JSON.stringify(serializePoleDevice(hw.poleDisplay));
     try {
       await mut.mutateAsync({
         registerId: hw.registerId,
         scale: serializeScaleDevice({ ...scale, bridge: cleanBridge(scale.bridge) }),
         drawer: serializeDrawerDevice({ ...drawer, bridge: cleanBridge(drawer.bridge) }),
+        poleDisplay: poleChanged ? poleOut : null,
       });
       toast({ title: "Equipos de la caja guardados", variant: "success" });
       onOpenChange(false);
@@ -466,8 +481,67 @@ export function RegisterHardwareModal({
           )}
         </section>
 
+        {/* ── Visor de cliente (HW-05) ──────────────────────────────────── */}
+        <section className="space-y-3 border-t border-border pt-5">
+          <h3 className="flex items-center gap-2 font-semibold">
+            <MonitorSmartphone size={16} aria-hidden /> Visor de cliente de 2 líneas
+          </h3>
+          <div>
+            <p className="mb-1.5 text-sm font-medium">Conexión</p>
+            <Segmented<PoleTransport>
+              aria-label="Conexión del visor"
+              value={pole.transport}
+              onChange={(t) => setPole((d) => ({ ...d, transport: t }))}
+              options={(["webserial", "bridge", "simulator", "none"] as PoleTransport[])
+                // Sin Web Serial en este navegador: sólo el puente (o el simulador).
+                .filter((t) => t !== "webserial" || support.webserial || pole.transport === "webserial")
+                .map((t) => ({
+                  value: t,
+                  label: t === "webserial" ? "USB / serie" : t === "bridge" ? "Puente" : t === "simulator" ? "Simulador" : "Sin visor",
+                }))}
+            />
+            <p className="mt-1 text-xs text-muted-foreground">{POLE_TRANSPORT_LABEL[pole.transport]}</p>
+            {!support.webserial && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Este navegador no tiene Web Serial: usá el puente local NinjaPOS para el visor.
+              </p>
+            )}
+          </div>
+          {pole.transport !== "none" && (
+            <div className="space-y-3">
+              {pole.transport === "bridge" && (
+                <BridgeTargetFields value={pole.bridge} onChange={(b) => setPole((d) => ({ ...d, bridge: b }))} allowTcp={false} />
+              )}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Select<PoleProtocol>
+                  label="Comandos del visor"
+                  value={pole.protocol}
+                  onChange={(p) => setPole((d) => ({ ...d, protocol: p }))}
+                  options={(Object.keys(POLE_PROTOCOL_LABEL) as PoleProtocol[]).map((p) => ({
+                    value: p,
+                    label: POLE_PROTOCOL_LABEL[p],
+                  }))}
+                  hint="Si muestra caracteres raros, probá el otro juego de comandos."
+                />
+                {pole.transport !== "simulator" && (
+                  <Select<Baud>
+                    label="Velocidad (baudios)"
+                    value={String(pole.baud) as Baud}
+                    onChange={(b) => setPole((d) => ({ ...d, baud: Number(b) }))}
+                    options={BAUDS.map((b) => ({ value: b, label: b }))}
+                  />
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Se prende para el negocio en Reglas (Visor de cliente). Muestra el ítem, el total, el vuelto y el
+                agradecimiento, sin acentos.
+              </p>
+            </div>
+          )}
+        </section>
+
         {/* ── Esta PC ───────────────────────────────────────────────────── */}
-        {(scale.enabled || drawer.hasDrawer) && (
+        {(scale.enabled || drawer.hasDrawer || pole.transport !== "none") && (
           <section className="space-y-3 border-t border-border pt-5">
             <h3 className="flex items-center gap-2 font-semibold">
               <Link2 size={16} aria-hidden /> En esta PC
@@ -504,8 +578,20 @@ export function RegisterHardwareModal({
                   }}
                 />
               )}
+              {pole.transport === "webserial" && (
+                <PairRow
+                  label="Visor de cliente"
+                  paired={pairs.pole_display}
+                  disabled={!support.webserial}
+                  onPair={() => pair("pole_display", "serial")}
+                  onForget={() => {
+                    saveHardwarePairing(hw.registerId, "pole_display", null);
+                    setPairs((p) => ({ ...p, pole_display: null }));
+                  }}
+                />
+              )}
             </div>
-            {(scale.transport === "bridge" || drawer.transport === "bridge") && (
+            {(scale.transport === "bridge" || drawer.transport === "bridge" || pole.transport === "bridge") && (
               <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
                 <Input label="Puente local" value={bridgeUrl} onChange={(e) => setBridgeUrl(e.target.value)} />
                 <Input

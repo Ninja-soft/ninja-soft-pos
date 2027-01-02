@@ -573,3 +573,71 @@ export function debitBreakdown(full: Breakdown, targetTotal: number): Breakdown 
   );
   return assemble(full, parts, tribBases);
 }
+
+// ---------------------------------------------------------------------------
+// FIS-013 · Factura en moneda extranjera (MonId / MonCotiz / CanMisMonExt)
+// ---------------------------------------------------------------------------
+// Manual WSFEv1 "RG 4291 · Proyecto FE v4.0" (revisión del 15/01/2025):
+// MonId String(3) según FEParamGetTiposMonedas (10037); MonCotiz Double (4+6)
+// (hasta 6 decimales), 1 para PES (10039); CanMisMonExt S/N (10239), no se
+// informa con PES (10241); con CanMisMonExt = S la cotización tiene que ser
+// exactamente la de ARCA del día hábil anterior (10038). Los importes del
+// comprobante van en la moneda del comprobante.
+
+/** Moneda del comprobante: null = pesos (el comportamiento de siempre). */
+export interface MonedaDoc {
+  mon_id?: string | null;
+  mon_fx?: number | string | null;
+  mon_cancela?: boolean | null;
+}
+
+/** true si el comprobante se emite en una moneda distinta de PES. */
+export function isForeignCurrency(d: MonedaDoc | null | undefined): boolean {
+  const m = (d?.mon_id ?? "").trim().toUpperCase();
+  return m !== "" && m !== "PES";
+}
+
+/**
+ * Pasa el desglose en pesos a la moneda del comprobante con la cotización
+ * cargada en la venta (la misma con que se convirtió a pesos, ADR-058): el
+ * total se redondea al centavo y cada componente (alícuotas, exento, no
+ * gravado, tributos) se reparte por resto mayor, así el comprobante cierra
+ * exacto (breakdownCloses) igual que una NC o ND.
+ */
+export function toCurrencyBreakdown(b: Breakdown, fx: number): Breakdown {
+  if (!(fx > 0)) throw new Error("fx_invalid");
+  const target = Math.round((b.ImpTotal / fx) * 100) / 100;
+  return debitBreakdown(b, target);
+}
+
+/** Cotización con hasta 6 decimales (Double 4+6), sin ceros de más. 1 → "1". */
+export function fmtCotiz(n: number): string {
+  return String(Number((Math.round(n * 1e6) / 1e6).toFixed(6)));
+}
+
+/** Día hábil anterior (lunes a viernes; los feriados los resuelve ARCA). AAAAMMDD. */
+export function prevBusinessDay(ymd: string): string {
+  let d = addDaysYmd(ymd, -1);
+  for (;;) {
+    const w = new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8))).getUTCDay();
+    if (w !== 0 && w !== 6) return d;
+    d = addDaysYmd(d, -1);
+  }
+}
+
+/**
+ * Fecha de la cotización a pedir (10038): el día hábil anterior a la fecha
+ * del comprobante si es anterior a hoy; si no, el anterior a hoy.
+ */
+export function cotizDate(cbteFch: string, today: string): string {
+  return prevBusinessDay(cbteFch < today ? cbteFch : today);
+}
+
+/** Tolerancia entre la cotización de ARCA y la cargada en la venta (tarjeta FIS-013). */
+export const FX_TOLERANCE = 0.1;
+
+/** La cotización de ARCA no se aleja más de FX_TOLERANCE de la cargada. */
+export function fxWithinTolerance(loaded: number, arca: number, tol = FX_TOLERANCE): boolean {
+  if (!(loaded > 0) || !(arca > 0)) return false;
+  return Math.abs(arca - loaded) / loaded <= tol + 1e-12;
+}

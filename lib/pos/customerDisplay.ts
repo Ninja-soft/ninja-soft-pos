@@ -186,9 +186,30 @@ export function getDisplayPublisher(): Publisher {
   return sharedPublisher;
 }
 
+// Oyentes en la MISMA pestaña del POS (HW-05 · ADR-318): el visor de 2 líneas
+// se alimenta de los mismos estados que la pantalla del cliente, sin pasar
+// por BroadcastChannel (que no le entrega al que publica).
+type LocalListener = (state: DisplayState) => void;
+const localListeners = new Set<LocalListener>();
+
+/** Escucha lo que publica este POS. Devuelve la función para dejar de oír. */
+export function onLocalDisplayState(cb: LocalListener): () => void {
+  localListeners.add(cb);
+  return () => {
+    localListeners.delete(cb);
+  };
+}
+
 /** Publica un estado de pantalla del cliente (atajo del singleton). */
 export function publishDisplayState(state: DisplayState): void {
   getDisplayPublisher().publish(state);
+  localListeners.forEach((cb) => {
+    try {
+      cb(state);
+    } catch {
+      /* un oyente que falla (el visor) no frena la venta */
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -11527,3 +11527,352 @@ H23 tenía "QR de pago" en `[ ]`. El escáner del POS (`useScanner`) ya intercep
 ### Rollback
 
 Revertir el PR: no hay migración ni Edge.
+
+## ADR-316: N° de despacho del lote impreso en el comprobante de venta (FIS-019 · H102 / H107)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** no · **Base:** ADR-050 (n° de despacho en el lote), ADR-059 (consumo por lote y vista `lot_sales`), ADR-101 (ESC/POS), ADR-112 / ADR-119 (motor de comprobantes), ADR-139 (renglones de detalle de la garantía)
+
+### Contexto
+
+El consumo por lote (ADR-059) ya guarda qué lotes se llevó cada venta y la vista `lot_sales` expone el `dispatch_number` del lote por producto y variante. El comprobante no lo mostraba: H102 decía "falta imprimirlo en el comprobante".
+
+**Norma:** no se encontró en el texto vigente de la RG AFIP 1415/2003 (régimen de emisión de comprobantes, [texto en Infoleg / argentina.gob.ar](https://www.argentina.gob.ar/normativa/nacional/norma-81316/texto), Anexo II "datos de los comprobantes") una exigencia de consignar el n° de despacho de importación en la factura de venta local. Por eso esta ADR **no afirma una obligación legal**: es trazabilidad (ADR-059) y el dato queda disponible para cuando el negocio o su contador lo necesiten (por ejemplo, reclamos de origen o controles de mercadería importada). Validar con un contador si algún régimen particular lo exige; no cambia el comportamiento.
+
+### Decisión
+
+1. **Módulo puro `lib/purchases/lotDispatch.ts`:** `dispatchNumbersFor` / `dispatchOfItem` cruzan cada renglón con las filas de `lot_sales` por `product_id` y `variant_id` (el mismo criterio con que el trigger `trg_stock_movement_lots` atribuye el consumo), normalizan a mayúsculas sin espacios y deduplican. `dispatchLabel` arma "Despacho N° X" o "Despachos N° X, Y".
+2. **Lectura:** `purchasesV2Api.saleLotDispatches(saleId)` lee `lot_sales` (RLS del que consulta + `tenant_id` explícito, ADR-052) sólo con despacho. Es tolerante: si falla, el comprobante sale sin la línea. Hook `useSaleLotDispatches`; la impresión automática al cobrar espera la respuesta para que el ticket la lleve.
+3. **Dónde se imprime:** como renglón de detalle debajo del producto en el motor de comprobantes (`invoiceFromTicket` → `detailLines`, después de la garantía), o sea en el ticket de rollo, el A4, el PDF y el email; y en el ESC/POS (`saleTicketLines`) como texto sangrado debajo del renglón.
+4. **Siempre que el lote tenga despacho** (decisión por defecto de la tarjeta): sin opción para ocultarlo. Si el mismo producto aparece en más de un renglón, el despacho se muestra en todos.
+5. **Sin feature nueva ni migración:** imprime un dato que ya existe; los lotes están detrás del gating de compras (`compras_importacion` / compras v2). No se recrea ninguna función SQL.
+
+### Alternativas descartadas
+
+- **Leer `lot_allocations` por `sale_item_id`:** el trigger siempre atribuye al primer renglón del producto, así que no da más precisión que producto + variante y obliga a otro join.
+- **Snapshot del despacho en `sale_items`:** suma migración y recrear `create_sale`; el lote no cambia de despacho una vez recibido.
+
+### Consecuencias
+
+- El comprobante offline (`OfflineTicketModal`) y la devolución no lo muestran (no hay consumo de lote hasta sincronizar).
+- Un renglón vendido sin lote con saldo no tiene despacho.
+
+### Verificación
+
+`tests/unit/despachoLoteTicket.test.ts` (cruce por producto y variante, normalización, singular/plural, orden con la garantía, snapshot de los renglones ESC/POS), `tests/components/DespachoLoteComprobante.test.tsx` (todos los modelos de ticket y A4 dibujan la línea) y `tests/components/TicketModal.test.tsx` (la ventana lleva el despacho al comprobante).
+
+### Rollback
+
+Revertir el PR: no hay migración ni Edge.
+
+## ADR-317: ZPL directo a una Zebra por el puente local: etiquetas de envío y de Mercado Libre en lote, sin diálogo (HW-04 · H124 / F19 y H22 / F10)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** sí (`20270216110000_hw04_zpl_zebra.sql`, sólo el CHECK de `printers.kind`) · **Edge:** no · **Base:** ADR-049 (impresoras por sucursal), ADR-053 / ADR-101 (puente local y cola de impresión), ADR-103 (Envíos), ADR-104 (etiquetas ML)
+
+### Contexto
+
+`enqueueZplLabel` (`lib/shipping/print.ts`) encolaba `etiqueta_envio` con `printerId="simulator"`: el ZPL sólo lo "imprimía" el Mostrador simulado del Diagnóstico. Mercado Libre encolaba `doc:"label"` a `printerId="label"` (tampoco una impresora) y además descargaba el archivo. El driver del puente (HW-01) ya manda bytes crudos a `IP:9100` o a un COM y no pregunta papel a las etiquetas (`wantsStatusQuery`), pero no había forma de registrar una Zebra ni de usarla.
+
+### Decisión
+
+1. **Tipo de impresora nuevo `zpl`** ("Zebra (ZPL) · etiquetas de envío") en `lib/print/printers.ts` y en el alta de impresoras. No entra en `kindsFor`: nunca se elige para tickets, Z ni etiquetas de producto. Migración que sólo amplía el CHECK de `printers.kind`; la RLS de `printers` no cambia.
+2. **Sin transporte ni comando nuevo en el puente.** El ZPL viaja por el mismo mensaje `data` (base64) del protocolo v1 (`open` tcp/serial → `data` → `close`). Compatibilidad: cualquier puente v1 sirve; no hay versión mínima nueva. Respaldo: si no hay Zebra registrada o el puente no está emparejado en la PC, se **descarga el archivo `.zpl`** (decisión por defecto de la tarjeta); ML sigue pudiendo pedir PDF con el selector de formato.
+3. **Qué Zebra** (`lib/print/zebra.ts`, puro): tipo `zpl`, activa, de la sucursal/caja del equipo y con una dirección que el puente entiende. Se usa la elegida en este equipo (localStorage `ninja-zebra-printer`, la impresora es de la PC), si no la de la caja y después la de la sucursal. Con más de una aparece un selector.
+4. **Un trabajo por etiqueta.** `splitZplLabels` parte el lote en bloques `^XA…^XZ` y `sendZpl` encola cada uno como `etiqueta_envio` a la Zebra (`Lote de envíos (3/50)`). Un corte a mitad del lote reintenta sólo esa etiqueta. El procesador del layout (`PrintQueueHost`, HW-03) los toma porque la ruta es `bridge`: salen solos, sin diálogo.
+5. **"Busy" entre etiquetas.** El puente atiende una conexión por vez y la libera al cerrarse el WebSocket anterior; en un lote la siguiente llegaba antes y recibía `busy` (medido contra el puente real: 4 de 5). `BridgePrintDriver` ahora reintenta `busy` hasta 10 veces cada 150 ms dentro del mismo intento, en lugar de gastar un intento de la cola con 2 s de espera. Un puerto ocupado de verdad sigue fallando con reintento de la cola.
+6. **Pantallas:** Envíos suma **Imprimir lote en Zebra** (o **Descargar ZPL** sin Zebra); el detalle del envío, **Imprimir en Zebra**; Mercado Libre con formato ZPL usa la misma acción. Las etiquetas de producto (`LabelStudio`) no cambian.
+7. **FLAG-OPERATIVO:** registrar una Zebra es una elección del negocio sin costo de plan; Envíos sigue gateado por `envios` y ML por su propia feature. Sin key en `features`.
+
+### Alternativas descartadas
+
+- **Comando `raw` nuevo en el puente:** `data` ya es crudo; sumar un mensaje obligaba a versionar el puente sin ganar nada.
+- **Un solo trabajo con el lote entero:** un corte reimprime las 50 etiquetas.
+- **Reusar el tipo `label`:** las etiquetadoras registradas hoy pueden ser ESC/POS de 58 mm; mandarles ZPL imprime basura.
+
+### Consecuencias
+
+- Una Zebra USB emparejada por Web Serial en la PC también imprime por la cola, pero el plan de salida exige el puente (camino por defecto); sin puente se descarga.
+- El CHECK nuevo tiene que estar aplicado antes de registrar una Zebra (el front viejo no ofrece el tipo, el nuevo sobre una base sin migrar falla al guardar con el error de siempre).
+
+### Verificación
+
+`tests/unit/zebraZpl.test.ts`: filtro y elección de Zebra, nunca para tickets, ruta `bridge` sin pregunta de papel, `splitZplLabels`, descarga sin Zebra / sin puente / sin storage, **criterio H124: 50 etiquetas encoladas → 50 trabajos `impreso`** por cola + router + `BridgePrintDriver` contra el puente fake de HW-01 (sin DLE EOT hacia la Zebra), reintento corto de `busy`, y contra el puente real con una Zebra falsa en TCP (Node 22). `tests/components/ZebraBatchButton.test.tsx`: descargar sin Zebra, lote con una, selector con varias, deshabilitado. `tests/unit/bridgePrintDriver.test.ts` sigue verde.
+
+### Rollback
+
+Revertir el PR. La migración se deja (ampliar un CHECK no rompe nada); si hiciera falta, pasar las impresoras `zpl` a `label` y restaurar el CHECK anterior.
+
+---
+
+## ADR-318: Visor de cliente de 2 líneas por Web Serial o el puente local (HW-05 · H25 / F10)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** sí (`20270216120000_hw05_visor_cliente.sql`) · **Edge:** no · **Base:** ADR-053 (transportes de bytes: Web Serial, WebUSB, puente local), ADR-063 (balanza y cajón por caja, `register_hardware`), ADR-101 (simuladores y `lib/hardware/poleDisplay.ts`), HW-01 (driver de impresión por el puente)
+
+### Contexto
+
+`lib/hardware/poleDisplay.ts` ya armaba las dos líneas de 20 caracteres y los bytes del juego de comandos de visores Epson DM-D, pero el visor sólo existía emulado en Diagnóstico. El POS publica el estado de la venta para la pantalla del cliente (`lib/pos/customerDisplay.ts`) y `register_hardware` guarda los equipos de cada caja.
+
+### Decisión
+
+1. **FLAG-OPERATIVO, apagado por defecto.** No es feature de plan: el dueño lo prende para el negocio en Configuración → Hardware (`pos_settings.pole_display_enabled boolean not null default false`). Es sólo de negocio (no entra en `config_field_type`, sin herencia por sucursal): lo que varía por caja es el equipo.
+2. **Periférico `pole_display` por caja.** Columna `register_hardware.pole_display jsonb` (default `{"transport":"none"}`) con transporte `webserial | bridge | simulator | none`, juego de comandos `dmd | cd5220`, baudios y puerto del puente (sólo serie: el visor no va por red). Lo valida `register_hardware_error('pole_display', …)` (recreada, copia de `20261026100100` + la rama nueva) en un CHECK y en `register_hardware_set`, que gana `p_pole_display` (la firma de 3 argumentos se borra; se actualizan `rpcRoleManifest` y `grants.expected.json`). Sigue siendo sólo dueño o encargado y auditado (`register_hardware_changed` incluye `pole_display`). El front manda `p_pole_display` sólo si cambió el visor, así que funciona contra una base sin la migración.
+3. **Mismo transporte, sin inventar uno nuevo.** `poleDisplayTransport()` (en `lib/hardware/devices.ts`) arma `WebSerialTransport`, `BridgeTransport` (target serie, los mismos mensajes del puente) o el simulador en memoria. El emparejamiento es por PC (`ninja.hw.pair.<caja>.pole_display`). **El puente (`tools/bridge`) no cambia:** ya escribe bytes a un puerto serie.
+4. **Eventos del POS.** `publishDisplayState` ahora también avisa a oyentes de la misma pestaña (`onLocalDisplayState`). `usePoleDisplayMirror` (en `modules/hardware/pole.ts`) traduce con `poleStateFromDisplay`: ítem agregado o con cantidad cambiada, total al borrar una línea o al cobrar por QR o transferencia, vuelto al cerrar con efectivo, gracias al cerrar sin vuelto, espera sin venta. `PoleDisplaySender` junta cambios con throttle de 150 ms (el primero sale enseguida, el último de la ventana gana), no reenvía lo que ya está en pantalla y **nunca tira al POS**: si falla, cierra el puerto, avisa una vez por consola y reintenta a los 5 s.
+5. **Sin Web Serial.** El POS no intenta nada; en Equipos se oculta "USB / serie" y se sugiere el puente.
+6. **Prueba guiada.** `PoleDisplayTest` (en Diagnóstico → pruebas por caja y en Equipos) manda Espera, Ítem, Total, Vuelto y Gracias al visor configurado y el emulador de al lado dibuja `decodePole` de los bytes que recibió el transporte. Queda en el log local de diagnóstico (área `pole_display`).
+7. **Texto.** Sin acentos (NFD sin marcas) y sólo ASCII imprimible: lo que no existe en el visor sale `?`. Precio alineado a la derecha; el nombre se corta antes.
+
+### Juegos de comandos (fuentes públicas)
+
+- **Epson DM-D / ESC/POS de visores** (ya en ADR-101): `ESC @` (1B 40) inicializar, `CLR` (0C) limpiar, `US $ x y` (1F 24 x y) mover el cursor. Referencia: Epson ESC/POS Command Reference para visores de cliente (DM-D).
+- **CD5220:** `ESC @`, `CLR`, `ESC Q A <20> CR` (1B 51 41 … 0D) escribe la línea de arriba y `ESC Q B <20> CR` (1B 51 42 … 0D) la de abajo; mientras está en ese modo sólo acepta CLR o CAN, por eso cada envío empieza con `ESC @` + `CLR`. Fuentes: manual del Epson CD5220 ([manualslib](https://www.manualslib.com/manual/48077/Epson-Cd5220.html?page=19), [manualsdir](https://www.manualsdir.com/manuals/87094/epson-cd5220.html?page=19)) y del Partner Tech CD-5220 ([manualsdir](https://www.manualsdir.com/manuals/169811/partner-tech-customer-pole-display-cd-5220.html)). Son copias de terceros del manual, no el PDF oficial de Epson: **validar con un equipo real** antes de prometerlo.
+
+### Alternativas descartadas
+
+- **RPC aparte para el visor:** suma una firma más a la matriz; el visor es un equipo más de la caja, como balanza y cajón.
+- **Flag por sucursal con herencia:** obliga a recopiar `config_field_type`; con el equipo por caja alcanza el flag de negocio.
+- **Suscribirse por BroadcastChannel desde el POS:** el canal no le entrega al objeto que publica y suma latencia; el oyente local es directo.
+
+### Consecuencias
+
+- Sin visor cargado o con el flag apagado, nada cambia en el POS.
+- El puerto queda abierto mientras el POS está en pantalla: un visor por Web Serial no puede compartirse con otra pestaña (se avisa como "en uso").
+- Juegos de comandos propietarios (no DM-D ni CD5220) no entran: se usa el que el visor emule.
+
+### Verificación
+
+`tests/unit/poleDisplayVisor.test.ts` (20 columnas, acentos a ASCII, alineación de precios, bytes DM-D y CD5220, mapeo desde la pantalla del cliente, throttle de 150 ms, sin repetidos, fallas sin tirar y reintento, transporte fake = emulador, configuración y transportes) y `tests/components/PoleDisplayTest.test.tsx` (prueba guiada: cada paso, transporte fake y emulador con las mismas líneas).
+
+### Rollback
+
+Revertir el PR. La migración es aditiva (columna con default y flag apagado); para sacarla: restaurar `register_hardware_set(uuid, jsonb, jsonb)` y `register_hardware_error` de `20261026100100` y borrar las columnas.
+
+---
+
+## ADR-319: Factura en moneda extranjera (MonId / MonCotiz / CanMisMonExt) detrás del flag `arca_moneda_extranjera` (FIS-013 · H107 / H100)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270216130000_fis013_moneda_extranjera.sql` · **Edge:** sí (`arca_wsfe`, `arca_padron`, `platform_billing`, `platform_invoicing`: comparten `_shared/arca/*`) · **Base:** ADR-072, ADR-058 (listas en moneda), ADR-307 (FIS-015: patrón flag + trigger)
+
+### Contexto
+
+`worker.ts` fijaba `MonId: "PES"` y `MonCotiz: 1`. Las listas en USD convierten a pesos al vender (ADR-058) y `sales` no guardaba moneda ni cotización, así que no había forma de emitir una factura en dólares. Emitir es irreversible y no pasó por homologación (FIS-018).
+
+**Fuente (lectura, sin llamar a ARCA):** ARCA, *Manuales para el desarrollador · Facturación Electrónica · RG 4291 · Proyecto FE v4.0* (revisión del 15/01/2025, PDF público en afip.gob.ar/fe/documentos; historial v4.0: alta de `CanMisMonExt`, cambio de 10038 y `FchCotiz` opcional en `FEParamGetCotizacion`):
+- `MonId` String(3), obligatorio, valores de `FEParamGetTiposMonedas` (10037).
+- `MonCotiz` Double (4+6) obligatorio salvo `CanMisMonExt = S`; mayor a 0; con PES igual a 1 (10038, 10039). Si se cancela en la misma moneda extranjera, **tiene que coincidir exactamente** con la de ARCA del día hábil anterior a la fecha del comprobante (si es anterior a hoy) o del anterior a hoy (10038). No puede estar por debajo del 2 % ni por encima del 400 % de la orientativa (10119), ni "superar en 1" a la oficial (10240, texto literal del manual).
+- `CanMisMonExt` String(1) S/N, opcional (10239); con `MonId = PES` no se informa (10241). En el WSDL va entre `MonCotiz` y `CondicionIVAReceptorId`.
+- `FEParamGetCotizacion`: `MonId` (12000, 12001) y `FchCotiz` AAAAMMDD opcional (12002); responde `ResultGet` con `MonId`, `MonCotiz`, `FchCotiz` (valor "orientativo").
+- 10181: una NC/ND FCE va en la misma moneda que su comprobante asociado (o en pesos para diferencias de cambio).
+
+### Decisión
+
+1. **Flag `arca_moneda_extranjera`** (ADR-003, `per_tenant`, `default_enabled = false`; override → default → `false`, `arca_moneda_flag_on`). No es una feature de plan: es parte de `facturacion_afip` (OPTIONAL), como la ND y la FCE; sin key nueva en `features` ni copy de plan.
+2. **Datos (aditivos, null = pesos):** `sales.invoice_currency` (código ARCA: `DOL`, `060`…; check `^[A-Z0-9]{3}$` y distinto de `PES`), `sales.invoice_fx numeric(18,6)` (la cotización cargada, la de la lista) y `sales.invoice_pay_in_currency` (`CanMisMonExt = S`). Congelado en el comprobante: `fiscal_documents.mon_id / mon_fx / mon_cancela`. La foto (`arca_snapshot`) ya devuelve la fila entera: no se recrea.
+3. **Trigger `fiscal_documents_moneda`** (BEFORE INSERT / UPDATE de las columnas `mon_*`, `SECURITY DEFINER`): la factura copia la moneda de la venta si el flag está prendido; la NC / ND copia la de su comprobante asociado **siempre** (aunque el flag esté apagado hoy, como la FCE). Después del alta sólo cambia por la RPC (GUC de transacción `ninja.fis013_set_currency`); cualquier otro UPDATE la deja igual. Todos los caminos de alta la toman sin recrearlos y la idempotencia no cambia.
+4. **RPC `sale_set_invoice_currency(p_sale_id, p_currency, p_fx, p_pay_in_currency)`** (`SECURITY DEFINER`, `search_path = public, pg_temp`, revoke `public, anon`, grant `authenticated`): negocio → `arca_can_manage()` (dueño o encargado, `forbidden`) → plan `facturacion_afip` → flag (`feature_disabled: arca_moneda_extranjera`, sin escribir) → personal operativo y cuenta activa → validaciones (`invalid_currency`, `invalid_fx`, `sale_not_found`, `sale_voided`). Como `create_sale` encola la factura en la misma transacción, la RPC también cambia la moneda de la factura en cola **mientras no salió** (sin CAE, no `enviando`, sin número guardado de un intento incierto; si no, `fiscal_document_already_sent`). `p_currency` null o `PES` vuelve a pesos. Auditada (`sale_invoice_currency_set`). `sales.invoice_*` sólo por la RPC: por REST lo rechaza `sales_invoice_currency_guard` (`use_sale_set_invoice_currency`). Manifiesto de roles: `manager`.
+5. **Worker (`_shared/arca/worker.ts`):**
+   - `planDocument`: con `mon_id` distinto de PES convierte el desglose en pesos (ya escalado para NC / ND) a la moneda con la cotización cargada (`toCurrencyBreakdown`: total redondeado al centavo y componentes por resto mayor con `debitBreakdown`, así cierra exacto). Sin cotización → `moneda_sin_cotizacion`. El plan lleva `moneda { monId, fx, cancela, pesosTotal }`; en pesos **no** lleva la clave (la foto, el plan y el XML quedan idénticos: test de no regresión).
+   - Después del último autorizado y la fecha: `FEParamGetCotizacion` con `FchCotiz` = día hábil anterior (lunes a viernes; `cotizDate`, regla de 10038). Sin respuesta → reintenta; sin cotización → `cotizacion_no_disponible`; **si se aleja más del 10 % de la cargada → `requiere_accion` `cotizacion_fuera_de_rango`** (no se pide CAE ni se guarda número). Si no, `MonCotiz` = la de ARCA (cumple 10038 con `S`, 10119 y 10240), `CanMisMonExt` S/N, y un evento informativo `cotizacion_arca` (`arca_log_event`).
+   - `fiscal_documents.imp_total` sigue en **pesos** (Libro IVA, reportes): `arca_mark_sending` recibe `pesosTotal`. La recuperación de un intento incierto compara el total en la moneda. El QR lleva `moneda` y `ctz` (de ARCA; al recuperar, la de `FECompConsultar`).
+   - **No sale por CAEA** (la cotización sale de ARCA): si ARCA no responde, reintenta por CAE.
+6. **WSFE / cliente:** `buildFEParamGetCotizacion` / `parseFEParamGetCotizacion` y `client.cotizacion`; `detalleXml` formatea `MonCotiz` con hasta 6 decimales (`fmtCotiz`; PES sigue saliendo `1`) e informa `CanMisMonExt` sólo fuera de PES. `FEParamGetTiposMonedas` ya existía (`PARAM_OPS.monedas`). `parseFECompConsultar` suma `monId` / `monCotiz`.
+7. **`arca_log_event` recreada** (`-- FIS-013`, copia de `20270128100000_fis001_offline_cbte_date.sql`, su última definición; `arca_log_event` no se define en ninguna otra migración) con la acción `cotizacion_arca`. Resto igual (el test compara el cuerpo).
+8. **UI:** sin pantalla todavía (la tarjeta la deja detrás del flag de lista en moneda). Hay wrapper `arcaApi.saleSetInvoiceCurrency` y los textos de error en `lib/arca/labels.ts`.
+
+**Cómo prenderla:** panel interno → Negocios → el negocio → Feature flags → `arca_moneda_extranjera`; después el dueño o encargado llama a `sale_set_invoice_currency` sobre la venta antes de que salga la factura. Primero en un negocio de homologación; en reales recién con FIS-018.
+
+### Alternativas descartadas
+
+- **Recrear `create_sale` / `arca_enqueue_*`** para recibir la moneda: funciones vivas enormes; el trigger y la RPC cubren todos los caminos.
+- **Convertir con la cotización de ARCA:** los importes cambiarían respecto de lo cobrado; con la cargada el importe en la moneda es el de la lista y ARCA sólo fija `MonCotiz` (la diferencia la acota el 10 %).
+- **Omitir `MonCotiz` con `CanMisMonExt = S`** (el manual lo permite): se informa siempre la de ARCA, que es la que exige igual.
+- **`imp_total` en la moneda:** rompería Libro IVA y reportes, que suman pesos.
+
+### Deuda y riesgos
+
+- Sin homologar (FIS-018): tolerancia de ARCA en la alícuota convertida, `CanMisMonExt` y feriados (el día hábil anterior se calcula lunes a viernes; si ARCA no tiene cotización ese día, queda `cotizacion_no_disponible`).
+- Libro IVA y reportes usan el `imp_total` en pesos a la cotización cargada, no a la de ARCA.
+- Sin UI (pedirla desde el POS o el detalle de la venta con la lista en moneda); ticket y PDF siguen mostrando los importes en pesos.
+- FCE en moneda extranjera sin probar (10181).
+
+### Verificación
+
+`tests/unit/fis013MonedaExtranjera.test.ts` (formato de `MonCotiz`, día hábil anterior, tolerancia, conversión y redondeo, pedido y lectura de `FEParamGetCotizacion`, orden de `CanMisMonExt`, **no regresión en pesos**, NC convertida, worker de punta a punta con ARCA falso: cotización del hábil anterior, `MonCotiz` de ARCA, `imp_total` en pesos y QR en DOL; fuera de rango, sin cotización, sin respuesta y sin CAEA), `tests/unit/fis013Migration.test.ts` (flag apagado, columnas nulas, orden guard → plan → flag, trigger, `arca_log_event` idéntica salvo la acción, grants y manifiesto), `tests/integration/rls-fis013-moneda.test.ts` (job `rls`: apagado → `feature_disabled`, REST rechazado y factura en pesos; cajero `forbidden`; DOL auditado y en la foto; congelada; vuelta a pesos; aprobada no cambia; ND en DOL; apagado otra vez). `pnpm lint`, `pnpm typecheck`, `pnpm test`, `deno check` de las cuatro Edges. Nunca se llama a ARCA.
+
+### Rollback
+
+Apagar `arca_moneda_extranjera` alcanza para que las facturas nuevas salgan en pesos (las NC / ND de una factura en moneda la siguen). Rollback completo: redeploy de `arca_wsfe`, `arca_padron`, `platform_billing` y `platform_invoicing` sin el cambio; migración nueva que borre los triggers `fiscal_documents_moneda`, `sales_invoice_currency_guard`, `sales_invoice_currency_guard_upd`, las funciones `sale_set_invoice_currency`, `arca_moneda_flag_on`, `trg_fiscal_documents_moneda`, `trg_sales_invoice_currency_guard` (y sus entradas de `grants.expected.json` y del manifiesto), restaure `arca_log_event` de `20270128100000`, y borre checks y columnas `invoice_*` / `mon_*` (sólo si no hay comprobantes en moneda emitidos) y la fila del flag.
+
+## ADR-320: Envíopack (agregador) por su API REST pública: cotización multi-correo, alta, etiqueta PDF, seguimiento y cancelación, detrás del flag de piloto `shipping_enviopack` (LOG-03 · H122 / F19)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270216140000_log03_enviopack.sql` · **Edge:** `shipping` · **Base:** ADR-103 (envíos y logística), ADR-310 (LOG-01, flag de piloto por logística)
+
+### Contexto
+
+`_shared/shipping/enviopack.ts` era un `skeletonAdapter` con endpoints "A CONFIRMAR" (deducidos de un SDK PHP comunitario). H120 todavía no eligió entre Envíopack y Zipnova; la tarjeta decide implementar primero Envíopack porque ya tenía esqueleto. La fuente pública y oficial es la documentación **"API Docs" de Envíopack Argentina**: https://developers.enviopack.com.ar/ (secciones Consideraciones iniciales, Autenticación, Cotizá un envío, Realizá un envío, Impresión de etiquetas, Tracking, Notificaciones, Pedidos, Envíos, Correos, Sucursales, Provincias y Localidades; consultada el 2027-01-01). **La API no publica número de versión**: la referencia es esa URL y la base `https://api.enviopack.com`. No tenemos credenciales para probar contra la API real.
+
+### Decisión
+
+1. **Adaptador real según la doc, sin endpoints inventados:** `POST /auth` (x-www-form-urlencoded `api-key` y `secret-key` → `access_token` JWT de 4 h; caché en el isolate y renovación ante un 401; el token va en la URL como `?access_token=`, como exige la doc), `GET /correos?filtrar_activos=1` (prueba de conexión), `GET /cotizar/costo` (lo que paga el vendedor, de todos los correos de la cuenta: provincia ISO 3166-2:AR sin "AR-", CP de 4 dígitos, peso total y `paquetes` "alto x ancho x largo" por bulto, `despacho`, `modalidad` y `direccion_envio`), `GET /sucursales?id_correo=` (las del CP más cercano primero), `POST /pedidos/obtener-ids` + `POST /pedidos` + `POST /envios` con `confirmado: true`, `GET /envios/:id`, `GET /envios/:id/etiqueta?formato=pdf`, `GET /envios/:id/tracking?formato=iso` y `DELETE /pedidos/:id`. `refresh_token` no se usa (se pide otro token, que la doc permite).
+2. **Multi-carrier:** cada tarifa de Envíopack es una cotización propia (`provider_key = enviopack`, nombre "OCA Estándar a sucursal") con `service_code = correo:modalidad:servicio:despacho`, que el alta necesita para elegir el correo. La Edge ya junta y ordena las cotizaciones de todas las logísticas; la lista del formulario se extrae a `components/shipping/QuoteComparison.tsx` y vuelve a ordenar en forma estable. `PointsQuery.service_code` (opcional) le dice al agregador de qué correo listar sucursales; la Edge `points` y el formulario lo reenvían.
+3. **Capacidades de la doc:** `quote`, `label` (sólo PDF: la doc ofrece PDF o JPG, **no ZPL**), `points` y `cancel`. `track = false` porque la doc **prohíbe consultar el tracking en forma repetitiva** (pide webhooks): `shipping_track_schedule` no lo encola, pero "Actualizar seguimiento" lo consulta a pedido. `webhooks = false` hasta que LOG-04 cree la Edge `shipping_webhook` (la notificación de Envíopack es un GET con `tipo` e `id`, sin firma documentada). `pickup = false`: no hay endpoint de retiro programado. La migración corrige la fila de `shipping_providers`.
+4. **Alta idempotente:** `id_externo` = id del envío de NinjaSoft sin guiones, recortado a los 30 caracteres que admite la doc. Antes de escribir se consulta `POST /pedidos/obtener-ids`: si el pedido ya tiene un envío se devuelve ese (el reintento manual de un alta en duda no duplica); si el pedido existe sin envío sólo se crea el envío. 5xx, corte o un 2xx sin id en `POST /pedidos` o `POST /envios` quedan **en duda** (`uncertain`), igual que Andreani y Correo. Todas las validaciones (depósito, servicio, sucursal, dirección) corren antes de la primera escritura.
+5. **Etiqueta y cancelación según el estado del envío:** la etiqueta existe sólo con estado `P` (procesado): antes responde `not_ready` y el worker reintenta con backoff. Cancelar borra el pedido (la doc lo permite mientras no tenga envíos procesados); procesado → `not_supported` ("anulalo desde el panel de Envíopack").
+6. **Sin ambiente de prueba:** la doc no documenta sandbox. Con la conexión en modo prueba el adaptador sólo consulta (cotizar, sucursales, etiqueta, seguimiento) y el alta y la cancelación responden `not_supported` sin llamar a la API, así "Prueba" nunca crea un envío que se cobra.
+7. **Rollout apagado, como LOG-01:** `enviopack` **sigue en `skeleton`**, la guía mantiene "Próximamente" hasta LOG-H01 y `ADAPTER_VERIFIED.enviopack = false`. Flag per_tenant **`shipping_enviopack`** (default false, flag de rollout, no feature de plan). `shipping_pilot_flag_on` y `_shipping_feature_check` de LOG-01 ya son genéricas por `'shipping_' || provider`: **no se redefinen**. La key de plan `enviopack` (OPTIONAL, Business y Enterprise, ADR-103) ya existe y se sigue exigiendo.
+8. **Un esqueleto con flag aparece para cotizar:** `shipping_effective_connections` (definición de `20261110300200_envios_rpc`, la única que la define) sólo listaba logísticas `active`, así que ni el piloto de LOG-01 cotizaba desde la pantalla Envíos. Se redefine con un único cambio marcado `-- LOG-03`: también lista una `skeleton` si `shipping_pilot_flag_on(tenant, key)`. Misma firma y grants: no cambia `grants.expected.json` ni el manifiesto de roles.
+9. **Credenciales en `shipping_secrets`** (`api_key`, `secret_key`); `direccion_envio` (id del depósito, obligatorio para crear) y `despacho` (D retiro en depósito, S lo lleva a sucursal) van en la config.
+
+### Alternativas descartadas
+
+- **Rutas del SDK PHP `enviopack/sdk` (2018), la gema Ruby comunitaria o el plugin de WooCommerce:** no son fuente oficial; se usó sólo la doc pública.
+- **`/cotizar/precio/a-domicilio` y `/a-sucursal`:** devuelven lo que paga el comprador (tarifas configuradas en el panel) y la de sucursal exige el id de localidad; para comparar carriers sirve el costo del vendedor.
+- **Cron de tracking cada 2 horas:** la doc lo prohíbe explícitamente.
+- **Pasar `enviopack` a `active`:** habilitaría un adaptador no probado para todos los negocios Business.
+
+### Deuda y riesgos
+
+- **LOG-H01:** validar con una cuenta real (auth, costo, sucursales, pedido, envío, etiqueta, tracking, borrar pedido) y recién ahí pasar a `active`, sacar "Próximamente" y marcar `verified: true`. Elegir agregador (Envíopack o Zipnova).
+- **LOG-04:** Edge `shipping_webhook` para `envio-procesado` y `envio-cambio-condicion` (re-consultar `GET /envios/:id`, no confiar en el cuerpo). Hasta entonces el **número de seguimiento** no se guarda (se asigna al procesar y el contrato del adaptador no tiene cómo actualizarlo desde la etiqueta o el tracking) y la etiqueta depende de los reintentos del worker: si Envíopack tarda más que el backoff, el dueño la pide con **Reintentar**.
+- Los fixtures son los ejemplos de la doc (con su JSON corregido), no respuestas capturadas. La doc no dice cómo responde `obtener-ids` cuando el pedido no existe: 404 o 4xx se toman como "no existe".
+- La respuesta de `GET /sucursales` no está documentada: se leen los campos del objeto `sucursal` del ejemplo de `/cotizar/precio/a-sucursal`.
+- Los estados del tracking se mapean por texto con los mensajes del ejemplo; el árbol real está en `GET /envios/condiciones` (a revisar en LOG-H01).
+- La UI de Configuración > Envíos sigue tratando `skeleton` como "Próximamente" aun con el flag prendido (misma deuda que ADR-310).
+
+### Verificación
+
+`tests/unit/shippingEnviopack.test.ts` (28 casos: payloads, service_code, provincias, peso y paquetes, pedido y envío a domicilio y a sucursal, validaciones antes de escribir, sucursales, tracking ISO, estados, token form-urlencoded en la URL y su caché, renovación ante 401, 429 y 5xx de lectura, alta completa, alta repetida sin duplicar, pedido sin envío, en duda, modo prueba sin llamadas, etiqueta `not_ready`/PDF/ZPL, seguimiento, cancelar y procesado, guía y migración), `tests/components/QuoteComparison.test.tsx` (3 tarifas de Andreani y Envíopack ordenadas, elegir, orden estable) y `tests/unit/shippingCatalog.test.ts` (capacidades de la semilla con el update de LOG-03). Todo con fetch falso: nunca se llama a Envíopack.
+
+### Rollback
+
+Migración nueva que recree `shipping_effective_connections` desde `20261110300200`, borre la fila `shipping_enviopack` de `feature_flags` (cascadea los overrides) y vuelva las capacidades de `enviopack` a las de `20261110300100`; revertir el adaptador al esqueleto y redeployar `shipping`.
+
+## ADR-321: La IA propone un diseño de comprobante sin aplicarlo (`propose_invoice_style`, PLT-02 · H88 / F5)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** sí (`ai_assistant`) · **Base:** ADR-039 (tools del asistente), ADR-112 / ADR-119 (diseño de comprobantes en `tenant_branding.invoice_style`), ADR-171 (H158, tools con permisos)
+
+### Contexto
+
+El Asistente IA (addon `asistente_ia`) sólo podía guiar para cambiar el diseño de comprobantes. El diseño vive en `tenant_branding.invoice_style` (ADR-119 retiró `ticket_templates`) y el trigger `tenant_branding_assert_invoice_style` bloquea las opciones Pro sin plan. H88 pide que la IA arme una propuesta; aplicarla desde el chat es PLT-03, aparte.
+
+### Decisión
+
+1. **Tool nuevo `propose_invoice_style`** en el catálogo de `ai_assistant` (mismo loop para Gemini y Claude, mismos modelos y proveedores). Parámetros `model` (A4), `ticket_model`, `accent`, `font`, `rounded`, `show_logo`, `legend` y `footer` (los dos últimos van a las leyendas propias, una por línea).
+2. **Gating server-side:** `AI_TOOL_RULES.propose_invoice_style = { cap: "config.edit" }`, así que quien no edita la configuración (un cajero) ni ve el tool (`toolsFor`) ni lo puede llamar (`runTool`). El addon ya se exige antes del loop, como con los demás tools. Es ADDON: no suma key en `features` ni cambia `plans.limits.modules`.
+3. **Nunca escribe.** `_shared/invoiceStyle.ts` es una copia pura (sin `Deno.*`) de `normalizeInvoiceStyle`, `invoiceStyleNeedsPro` y `clampInvoiceStyle` de `lib/invoices/style.ts` y de los modelos de `lib/invoices/models.ts`; un test compara que den lo mismo. `runProposeInvoiceStyle` sólo hace `select` de `tenant_branding` (diseño, acento y logo) y `tenant_has_feature_for` de `tickets_pro` y `comprobantes_sin_sello`, con el tenant resuelto server-side. Si el plan no se puede leer, falla cerrado (todo lo Pro queda bloqueado).
+4. **Lo bloqueado se marca, no se omite:** devuelve `{proposal, diff, needs_pro, blocked_fields, patch, adjusted}`. `proposal` es el diseño pedido completo; `patch` sólo trae lo que entra en el plan actual (lo que aplicaría PLT-03); cada renglón del `diff` dice si está bloqueado y qué feature falta.
+5. **Acento:** si no es `#rrggbb` se ajusta al de la marca; si es el de la marca queda en modo marca (no pide Pro); si es demasiado claro para el papel (contraste < 3 contra blanco) se oscurece. Todo ajuste queda en `adjusted`.
+6. **`pending_action`:** la respuesta HTTP suma `{kind: "invoice_style", proposal_id, patch, expires_at, sig, preview}`. `sig` = HMAC-SHA256 del JSON canónico de `{kind, proposal_id, tenant_id, user_id, patch, expires_at}` con una clave HKDF de `SUPABASE_SERVICE_ROLE_KEY` (info `ai-pending-action-v1`; no hace falta un secret nuevo). Vence a los 10 minutos (`_shared/aiPendingAction.ts`, con `verifyPendingAction`).
+7. **Registro:** la propuesta (id, patch, bloqueados, vencimiento, `applied: false`) queda en `ai_messages.tool_summary` del turno. La tarjeta decía `ai_usage.tool_summary`, pero esa columna no existe; `ai_messages.tool_summary` ya es el jsonb del turno y así no hace falta migración. Se borra con la retención de 15 días del historial.
+8. **Prompt:** "esa herramienta NO guarda nada: nunca digas que aplicaste; proponé, contá qué cambia y qué queda bloqueado, y pedí que confirme".
+9. **Cliente:** `lib/invoices/aiProposal.ts` valida `pending_action` con Zod contra el esquema de `invoice_style` (estricto: enums de modelos, `#rrggbb`, sin claves de más) y exige que el `patch` coincida con la propuesta y no traiga nada bloqueado. Si no valida, no se muestra. `components/ai/InvoiceStyleProposalPreview.tsx` muestra la hoja A4 de ejemplo con lo aplicable, el diff con candado en lo bloqueado y si venció. **Sin botones de aplicar** (PLT-03).
+
+### Alternativas descartadas
+
+- **Que la IA escriba `tenant_branding`** (con service_role o con el JWT): rompe "la IA nunca escribe en la base" y deja sin confirmación humana.
+- **Omitir en silencio lo que el plan no incluye:** el dueño no sabría por qué la propuesta no es la que pidió.
+- **Zod en la Edge:** ninguna Edge lo usa y sumaría un import remoto; la Edge normaliza con la copia pura y el cliente valida con Zod.
+- **Migración para `ai_usage.tool_summary`:** `ai_messages.tool_summary` ya cumple la función.
+
+### Deuda y riesgos
+
+- `sig` se verifica del lado del servidor; PLT-03 aplica con el cliente del usuario (RLS + trigger de plan siguen siendo la barrera real), así que la firma sirve para una futura verificación en una Edge o RPC de aplicación.
+- La copia de `_shared/invoiceStyle.ts` tiene que seguir a `lib/invoices/style.ts`; el test de paridad avisa si divergen.
+- La vista previa usa datos de ejemplo (Factura B) con el acento y logo de la marca, no los datos fiscales reales.
+
+### Verificación
+
+`tests/unit/plt02InvoiceStyleProposal.test.ts` (paridad con `lib/invoices/style.ts` y los modelos; acento ilegible ajustado, inválido a la marca, el de la marca sin Pro; modelo Pro sin plan en `blocked_fields` y fuera del patch; handler con el cliente mockeado: sólo lecturas, falla cerrado; un cajero no ve el tool; firma y vencimiento del `pending_action`; Zod acepta la propuesta del servidor y rechaza enums, claves de más y patches inconsistentes), `tests/components/InvoiceStyleProposalPreview.test.tsx` (hoja, diff, candado, sin botones, vencida). `deno check` de `ai_assistant`. Sin llamadas reales a un LLM.
+
+### Rollback
+
+Redeploy de `ai_assistant` sin el cambio (el front ignora la ausencia de `pending_action`). Sin migración que revertir.
+
+## ADR-322: Aplicar desde el chat el diseño de comprobante que propuso la IA (PLT-03 · H88 / F5)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** no · **Edge:** sí (`ai_assistant`) · **Base:** ADR-321 (PLT-02, `pending_action` firmado), ADR-112 / ADR-119 (`tenant_branding.invoice_style`), ADR-204 (auditoría desde Edges)
+
+### Contexto
+
+PLT-02 deja en la respuesta del chat un `pending_action` firmado con HMAC (clave HKDF de la service role key) que vence a los 10 minutos, y registra la propuesta en `ai_messages.tool_summary` con `applied: false`. La firma sólo se puede verificar en el servidor, así que aplicar no puede ser un `update` directo desde el navegador: nada impediría mandar un patch que la IA nunca propuso, reusar la propuesta o aplicarla vencida.
+
+### Decisión
+
+1. **Acción nueva `apply_pending_action` en la Edge `ai_assistant`** (no una Edge nueva: comparte auth, membresía y guard del addon; no toca `supabase/config.toml`). Cuerpo: `{action, pending_action: {kind, proposal_id, patch, expires_at, sig}}`; la vista previa no viaja. Va después del guard del addon y antes del toggle/cuota: no llama al proveedor ni gasta tokens.
+2. **Núcleo en `_shared/aiApplyInvoiceStyle.ts`** (sin `Deno.*`, con dependencias inyectadas para testearlo en Vitest). Orden, todo falla cerrado:
+   1. Forma (kind, `proposal_id` uuid, claves del patch dentro de `invoice_style`) → 400.
+   2. Firma sobre `{kind, proposal_id, tenant_id, user_id, patch, expires_at}` con tenant y usuario **de la sesión** (`pendingActionStatus`, nuevo en `_shared/aiPendingAction.ts`; mira la firma antes que el vencimiento). De otro negocio, de otra persona o con el patch cambiado → 403 `invalid_signature`; vencida → 410 `proposal_expired`.
+   3. `config.edit` con `user_has_capability` → 403.
+   4. La propuesta está en el historial propio: se lee con el **cliente del usuario** (RLS `ai_messages_select_own`) y tiene que coincidir con lo firmado (patch canónico y vencimiento) → 404 / 409.
+   5. **Un solo uso:** compare-and-swap sobre esa fila (`update … where tool_summary->invoice_style_proposal->>applied = 'false'`), que marca `applied: true, applied_at, applied_by`. Dos clicks simultáneos: uno gana, el otro recibe 409 `already_applied`. Se usa service_role sólo acá porque `ai_messages` no tiene grants de escritura para `authenticated` (la escribe sólo la Edge, ADR de historial).
+   6. **Escritura con el cliente del usuario:** `update` (o `insert` si no hay fila, igual que la pantalla de Comprobantes) de `tenant_branding.invoice_style` = `normalizeInvoiceStyle({...guardado, ...patch})`. RLS dueño/encargado y el trigger `tenant_branding_assert_invoice_style` (`tenant_has_feature_for`) siguen siendo la barrera del plan; service_role nunca decide el gating. Si falla (plan → 403 `feature_not_in_plan`; RLS / 0 filas → 403), se devuelve la marca a `applied: false`.
+   7. `audit_logs` con `invoice_style_applied_by_ai` (antes / después / patch / `proposal_id`) antes de responder (`edgeAuditRow` + `writeEdgeAudit`).
+3. **Cliente:** `InvoiceStyleProposalPreview` suma Aplicar / Descartar cuando recibe `onApply`. Descartar sólo oculta los botones (no escribe). Vencida → Aplicar deshabilitado (un timer la marca al vencer); sin patch aplicable, también. `AssistantBubble` llama a la Edge con `applyInvoiceStyleRequest` (`lib/invoices/aiProposal.ts`), muestra el error amigable y, si sale bien, invalida `invoice-settings`, `ticket-branding` y `my-tenant`.
+4. **Sin migración ni feature nueva:** es parte del addon `asistente_ia` (ADDON, ADR-321) y el gating de lo Pro ya está en el trigger.
+
+### Alternativas descartadas
+
+- **`update` directo desde el navegador** (lo que decía la tarjeta): la firma no sirve de nada y cualquiera con `config.edit` podría mandar otro patch; además no hay un solo uso. El resultado para el usuario es el mismo, pero la escritura sigue pasando por su JWT.
+- **RPC SECURITY DEFINER que verifique la firma:** la clave deriva de la service role key, que no vive en la base; habría que guardar otro secreto.
+- **Edge nueva:** duplicaría auth/membresía/addon y sumaría una entrada en `config.toml`.
+- **Marcar aplicado después de escribir:** deja una ventana de doble aplicación; el CAS previo con liberación ante error la cierra.
+
+### Deuda y riesgos
+
+- Si la Edge se corta entre el CAS y la escritura, la propuesta queda `applied: true` sin aplicarse (falla cerrado: se pide otra).
+- Si `persistTurn` falló (es best-effort), la propuesta no está en el historial y no se puede aplicar (404).
+- Al reabrir una conversación del historial la tarjeta no vuelve (el historial sólo guarda texto).
+- La búsqueda por `proposal_id` filtra por jsonb sin índice, acotada al tenant (`ai_messages_tenant_id_fk_idx`) y a 15 días de retención.
+
+### Verificación
+
+`tests/unit/plt03ApplyInvoiceStyle.test.ts` (firma ok / mala / vencida / repetida / carrera del CAS / de otro negocio y de otra persona; sin `config.edit`; no está en el historial; trigger de plan y RLS liberan la marca; auditoría; el adaptador lee con el cliente del usuario, hace el CAS y nunca escribe `tenant_branding` con service_role; el cliente manda sólo lo firmado), `tests/components/InvoiceStyleProposalPreview.test.tsx` (Aplicar llama con el patch; error deja reintentar; Descartar no aplica; vencida deshabilitada), `tests/e2e/ai-invoice-style.spec.ts` (Edge mockeada, capturas antes / después como adjuntos). `deno check` de `ai_assistant`. Sin llamadas reales a un LLM.
+
+### Rollback
+
+Revert del front (sin botones vuelve a ser sólo vista previa) y redeploy de `ai_assistant` sin la acción. Sin migración que revertir.
+
+## ADR-323: OCA e-Pak por su web service SOAP público: tarifa, centros por CP, orden de retiro, etiqueta PDF, tracking y anulación, detrás del flag de piloto `shipping_oca` (LOG-02 · H122 / F19)
+
+**Fecha:** 2027-01-01 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270216170000_log02_oca_epak.sql` · **Edge:** `shipping` · **Base:** ADR-103 (envíos y logística), ADR-310 (LOG-01, flag de piloto por logística), ADR-320 (LOG-03, esqueleto con flag aparece para cotizar)
+
+### Contexto
+
+`_shared/shipping/oca.ts` era un `skeletonAdapter` con métodos "A CONFIRMAR" (`Oep_TrackEPak.asmx`). La fuente pública y oficial es **OCA Developers, sección e-Pak**: https://developers.oca.com.ar/epak.html (versión en inglés https://developers.oca.com.ar/epakenglish.html), consultada el 2027-01-01. **La página no publica número de versión**; el contrato es el WSDL público del servicio (`https://webservice.oca.com.ar/ePak_tracking/Oep_TrackEPak.asmx?wsdl`, namespace `#Oca_e_Pak`). Documenta métodos, parámetros, el XML del alta (`ROWS` > `cabecera ver="2.0"` > `origenes/origen/envios/envio/destinatario/paquetes/paquete`), los códigos de anulación y un ambiente QA (`https://integraciones.ocadev.com.ar/epak_tracking_test/Oep_TrackEPak.asmx`). **No muestra las respuestas** (son DataSet .NET). No tenemos credenciales y no se llamó a OCA en ningún momento.
+
+### Decisión
+
+1. **Cliente SOAP mínimo sin dependencias** (`_shared/shipping/soap.ts`): sobre SOAP 1.1 armado a mano (`SOAPAction: "#Oca_e_Pak/<Método>"`, valores escapados) y un parser XML propio (nombres locales, atributos, CDATA, entidades XML y numéricas). **Rechaza `<!DOCTYPE>`/`<!ENTITY>`** (nada de entidades externas), tope de 16 MB y de profundidad. `dataSetRows` lee las filas del `diffgr:diffgram`. Un **SOAP Fault** (HTTP 500 de ASMX) se convierte en un `CarrierError` con el `faultstring` **legible** (sin "Server was unable to process request. --->", sin el tipo de excepción ni la traza): `soap:Client` → `validation`; `soap:Server` → `carrier_unavailable` reintentable en consultas. Un Fault es una respuesta definitiva, no queda en duda; un corte, un 5xx sin Fault o una respuesta que no es SOAP en el alta **sí** quedan en duda. Como SOAP siempre es POST, un corte en una consulta se marca reintentable.
+2. **Métodos de la doc, sin inventar:** `Tarifar_Envio_Corporativo` (peso total, **volumen en m³**, CP de 4 dígitos, cantidad, valor declarado entero, CUIT con guiones, operativa) una vez por operativa configurada (domicilio y sucursal; `service_code` = operativa); `GetCentrosImposicionConServiciosByCP` (sólo centros con "Entrega de paquetes", que la doc dice que son los únicos destinos válidos; campos con espacios de relleno recortados); `IngresoORMultiplesRetiros_v2` con `ConfirmarRetiro = true` (el alta agenda el retiro del próximo día hábil con la franja elegida, o entrega en una sucursal de origen con `idcentroimposicionorigen`); `GetPdfDeEtiquetasPorOrdenOrNumeroEnvio` (A4) o `…ParaEtiquetadora` (10x15) → PDF en Base64; `Tracking_Pieza` (por número de envío de 19 dígitos); `AnularOrdenGenerada` (100 ok, 110 credenciales, 120 `not_found`, 130 `not_supported`).
+3. **Forma de las respuestas A CONFIRMAR:** la doc no la muestra; se leen las columnas del DataSet tal como las registran los clientes comunitarios (`oca-epak` de ombulabs, VCR cassettes; `ocaclient`, `oca-php-api`): `Total`/`Precio`/`PlazoEntrega`/`Ambito`; `DetalleIngresos.OrdenRetiro`/`NumeroEnvio`, `DetalleRechazos.Motivo`; `Desdcripcion_Estado` (sic)/`Descripcion_Motivo`/`SUC`/`fecha`; `IdResult`/`Mensaje`. La lectura es tolerante (mayúsculas, columnas faltantes) y un alta sin orden de retiro queda en duda.
+4. **Lo no documentado → `not_supported`:** ZPL (`ObtenerEtiquetasZPL` existe pero la doc no describe su respuesta) y webhooks (no existen). La doc no ofrece un método público para validar usuario y contraseña ni para buscar una orden por remito: la **prueba de conexión tarifa** con el CUIT y cada operativa (DataSet vacío = datos inválidos) y avisa que el usuario se valida en el primer alta; un alta en duda no se reintenta sola (se revisa en e-Pak, como Andreani). `nroremito` = id del envío sin guiones, 30 caracteres.
+5. **Seguimiento por polling** con el worker existente: `track = true` (la doc no limita la consulta), así `shipping_track_schedule` lo encola. Sin número de envío → `not_ready`.
+6. **Capacidades:** quote, label (PDF), points, track, cancel y pickup en true, webhooks false: **coinciden con la semilla** de `20261110300100`; la migración las reafirma en forma explícita.
+7. **Ambiente de prueba:** la conexión en modo prueba usa el QA de OCA (la doc publica usuario y cuenta de prueba, que el dueño carga; no se hardcodean). Producción y QA por HTTPS (la doc lista HTTPS para todos los métodos; `http://` sólo en el ejemplo del WSDL).
+8. **Texto del XML saneado:** la doc pide evitar `| & < >`; se reemplazan por espacio y se recortan los largos máximos de la doc. Provincia por nombre (CABA "Capital Federal", PBA "Buenos Aires" para no pasar de 30).
+9. **Rollout apagado, como LOG-01/LOG-03:** `oca` **sigue en `skeleton`**, la guía mantiene "Próximamente" hasta LOG-H01 y `ADAPTER_VERIFIED.oca = false`. Flag per_tenant **`shipping_oca`** (default false; `'shipping_' || key` de `shipping_providers`). `shipping_pilot_flag_on` / `_shipping_feature_check` (20270214120000) y `shipping_effective_connections` (20270216140000) ya son genéricas: **ninguna función SQL se redefine**, no cambian `grants.expected.json` ni el manifiesto de roles. La key de plan `oca` (OPTIONAL, Pro+, ADR-103) se sigue exigiendo.
+10. **Credenciales en `shipping_secrets`** (`username`, `password`); en la config: `cuit`, `account_number`, `operativa_door`, `operativa_branch`, `cost_center`, `pickup_slot`, `origin_branch_id`, `label_size` y los campos de origen/remitente comunes.
+
+### Alternativas descartadas
+
+- **Binding HTTP GET/POST de ASMX** (form-urlencoded): la doc lo admite, pero la tarjeta pide SOAP y el Fault da un error estructurado.
+- **Librería XML (xml2js, fast-xml-parser, deno_dom):** dependencia nueva para leer DataSets planos; el parser propio es chico, sin DTD y corre igual en Deno y Vitest.
+- **`IngresoOR` (v1) o `IngresoORMultiplesRetiros` sin v2:** la doc actual los deja para e-Pak Salud; el alta general es `_v2` con el XML `ver="2.0"`.
+- **`GetEpackUser` para validar el login:** está en el WSDL pero no en la doc pública.
+- **Pasar `oca` a `active`:** habilitaría un adaptador no probado para todos los negocios Pro.
+
+### Deuda y riesgos
+
+- **LOG-H01:** validar con el QA de OCA y una cuenta real (tarifa, centros, alta `_v2` y su respuesta, etiqueta, tracking, anulación y su DataSet) y recién ahí pasar a `active`, sacar "Próximamente" y marcar `verified: true`.
+- Los nombres de parámetros siguen el WSDL (`xml_Datos`, `IdOrdenRetiro`, `CUIT` en `Tracking_Pieza`, `Cuit` en la tarifa); la doc los escribe con otra capitalización (`XML_Datos`, `idOrdenRetiro`). ASMX distingue mayúsculas: a confirmar en LOG-H01.
+- `Tracking_Pieza` no figura en la versión en español de la doc (sí en la inglesa y en el WSDL). Los estados se mapean por texto; `Tracking_Pieza_ConIdEstado` daría un id estable pero no está documentado.
+- `valor` del paquete va en 0 (la doc lo pide sólo con seguro de OCA); el valor declarado sí va en la tarifa.
+- ZPL llega cuando OCA documente la respuesta de `ObtenerEtiquetasZPL` (HW-04 ya imprime ZPL).
+- La UI de Configuración > Envíos sigue tratando `skeleton` como "Próximamente" aun con el flag prendido (misma deuda que ADR-310 y ADR-320).
+
+### Verificación
+
+`tests/unit/shippingOca.test.ts` (20 casos: fuente, hosts QA/producción por HTTPS, guía, migración; sobre SOAP y SOAPAction; parser con DataSet, entidades, DTD rechazado y XML roto; **SOAP Fault legible** de servidor y de cliente; cortes en consulta y alta; config y CUIT; tarifa en m³; XML del alta; validaciones antes de escribir; estados; prueba de conexión; cotización ordenada; centros; alta, rechazo y en duda; etiqueta A4/10x15, "no pages" y ZPL; tracking; anulación 100/130/110) y `tests/unit/shippingCatalog.test.ts` (capacidades de la semilla con el update de LOG-02; la base de esqueletos se prueba con uno sintético). Fixtures XML en `tests/fixtures/shipping/oca.ts`. Todo con fetch falso: nunca se llama a OCA.
+
+### Rollback
+
+Migración nueva que borre la fila `shipping_oca` de `feature_flags` (cascadea los overrides); revertir el adaptador al esqueleto y redeployar `shipping`.

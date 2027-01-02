@@ -1286,6 +1286,8 @@ export const AI_TOOL_RULES: Record<string, { cap: string; allStores?: boolean }>
   cash_status: { cap: "cash.view", allStores: true },
   stock_report: { cap: "stock.view" },
   business_overview: { cap: "reports.view" },
+  // PLT-02 (ADR-321): propone un diseño de comprobante; sólo quien edita la config.
+  propose_invoice_style: { cap: "config.edit" },
 };
 
 /** Motivo por el que el usuario no puede usar la tool, o null. */

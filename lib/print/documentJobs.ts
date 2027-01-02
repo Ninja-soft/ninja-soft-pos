@@ -13,6 +13,7 @@ import { paperOf, type PrintTarget } from "./printers";
 import type { PrintProfile } from "./profiles";
 import { toBase64, type PrintDocKind, type PrintJob } from "./queue";
 import { PAYMENT_METHOD_LABELS } from "@/lib/utils/paymentMethods";
+import { dispatchLabel } from "@/lib/purchases/lotDispatch";
 
 /** Importe en pesos con el formato del ticket ("$ 1.250,50"). */
 export function money(n: number | null | undefined): string {
@@ -52,7 +53,14 @@ export interface SaleTicketInput {
   numberLabel: string;
   createdAt: string;
   location?: { branch: string | null; register: string | null } | null;
-  items: { product_name: string; quantity: number; unit_price: number; subtotal: number }[];
+  items: {
+    product_name: string;
+    quantity: number;
+    unit_price: number;
+    subtotal: number;
+    /** FIS-019 · ADR-316: n° de despacho de los lotes del renglón. */
+    dispatch_numbers?: string[] | null;
+  }[];
   subtotal: number;
   discountTotal: number;
   total: number;
@@ -95,6 +103,8 @@ export function saleTicketLines(s: SaleTicketInput): TicketLine[] {
     const q = Number(it.quantity) || 0;
     lines.push({ kind: "pair", left: `${qty(q)} x ${it.product_name}`, right: money(it.subtotal) });
     if (q !== 1) lines.push({ kind: "text", text: `  ${money(it.unit_price)} c/u` });
+    const dispatch = dispatchLabel(it.dispatch_numbers);
+    if (dispatch) lines.push({ kind: "text", text: `  ${dispatch}` });
   }
   lines.push({ kind: "rule" });
   if (s.discountTotal > 0 || (s.promotions?.length ?? 0) > 0 || (s.perceptions?.length ?? 0) > 0) {

@@ -5056,6 +5056,13 @@
     },
     {
       "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "arca_moneda_flag_on(p_tenant uuid)"
+    },
+    {
+      "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
@@ -11814,7 +11821,7 @@
       "authenticated": true,
       "config": "search_path=public, pg_temp",
       "secdef": true,
-      "sig": "register_hardware_set(p_register_id uuid, p_scale jsonb, p_drawer jsonb)"
+      "sig": "register_hardware_set(p_register_id uuid, p_scale jsonb, p_drawer jsonb, p_pole_display jsonb)"
     },
     {
       "anon": false,
@@ -12361,6 +12368,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "sale_return_tax_lines_trg()"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "sale_set_invoice_currency(p_sale_id uuid, p_currency text, p_fx numeric, p_pay_in_currency boolean)"
     },
     {
       "anon": false,
@@ -14522,6 +14536,13 @@
       "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "trg_fiscal_documents_moneda()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "trg_goods_receipts_voided_guard()"
     },
@@ -15091,6 +15112,13 @@
       "config": "search_path=public, pg_temp",
       "secdef": true,
       "sig": "trg_sales_h160_void()"
+    },
+    {
+      "anon": false,
+      "authenticated": false,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "trg_sales_invoice_currency_guard()"
     },
     {
       "anon": false,

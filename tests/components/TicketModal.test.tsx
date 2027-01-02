@@ -11,6 +11,8 @@ let profilePaper = "80";
 let printTarget: unknown = null;
 let pollingStopped = false;
 const refresh = vi.fn();
+// FIS-019: despachos de los lotes de la venta (lot_sales).
+let lotRows: { product_id: string; variant_id: string | null; dispatch_number: string }[] = [];
 
 const sale = {
   sale: {
@@ -26,7 +28,9 @@ const sale = {
     receipt_emailed_at: null,
     receipt_email_to: null,
   },
-  items: [{ id: "i1", product_name: "Alfajor", quantity: 1, unit_price: 1000, subtotal: 1000 }],
+  items: [
+    { id: "i1", product_id: "pp000000-0000-0000-0000-000000000001", variant_id: null, product_name: "Alfajor", quantity: 1, unit_price: 1000, subtotal: 1000 },
+  ],
   payments: [{ id: "p1", method: "cash", amount: 1000 }],
 };
 
@@ -60,6 +64,9 @@ vi.mock("@/modules/tickets/hooks", () => ({
 }));
 vi.mock("@/modules/branches/hooks", () => ({ useBranches: () => ({ data: [] }) }));
 vi.mock("@/modules/tax/hooks", () => ({ useSaleTaxLines: () => ({ data: [] }) }));
+vi.mock("@/modules/purchases/hooks", () => ({
+  useSaleLotDispatches: () => ({ data: lotRows, isFetched: true }),
+}));
 vi.mock("@/modules/promotions/hooks", () => ({ useSalePromotions: () => ({ data: [] }) }));
 vi.mock("@/modules/tenants/hooks", () => ({ useMyTenant: () => ({ data: { role: "cashier" } }) }));
 vi.mock("@/modules/arca/hooks", () => ({
@@ -86,7 +93,11 @@ vi.mock("@/components/invoices/InvoiceDocument", () => ({
   }: {
     format: string;
     style: { ticketModel: string; a4Model: string };
-    doc: { authorization: { code: string; due: string } | null; qrUrl: string | null };
+    doc: {
+      authorization: { code: string; due: string } | null;
+      qrUrl: string | null;
+      lines: { detailLines?: { text: string }[] }[];
+    };
   }) => (
     <div
       data-testid="ticket"
@@ -95,6 +106,7 @@ vi.mock("@/components/invoices/InvoiceDocument", () => ({
       data-cae={doc.authorization?.code ?? ""}
       data-cae-due={doc.authorization?.due ?? ""}
       data-qr={doc.qrUrl ?? ""}
+      data-details={doc.lines.flatMap((l) => (l.detailLines ?? []).map((d) => d.text)).join("|")}
     >
       TICKET
     </div>
@@ -144,6 +156,7 @@ beforeEach(() => {
   printTarget = null;
   pollingStopped = false;
   refresh.mockReset();
+  lotRows = [];
   // Storage en memoria: igual en jsdom y en Node con localStorage propio.
   const mem = new Map<string, string>();
   Object.defineProperty(window, "localStorage", {
@@ -228,6 +241,20 @@ describe("TicketModal · auto-imprimir sin ventana (silent)", () => {
     expect(screen.getByRole("button", { name: /Reintentar ahora/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Imprimir provisorio/ })).toBeInTheDocument();
     expect(print).not.toHaveBeenCalled();
+  });
+});
+
+describe("TicketModal · despacho del lote (FIS-019)", () => {
+  it("el renglón con lote despachado lleva Despacho N° en el comprobante", async () => {
+    lotRows = [{ product_id: "pp000000-0000-0000-0000-000000000001", variant_id: null, dispatch_number: "24001IC04000123X" }];
+    setup({ onNewSale: vi.fn() });
+    const [node] = await screen.findAllByTestId("ticket");
+    expect(node).toHaveAttribute("data-details", "Despacho N° 24001IC04000123X");
+  });
+  it("sin despacho no agrega nada", async () => {
+    setup({ onNewSale: vi.fn() });
+    const [node] = await screen.findAllByTestId("ticket");
+    expect(node).toHaveAttribute("data-details", "");
   });
 });
 

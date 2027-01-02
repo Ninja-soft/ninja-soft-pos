@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils/cn";
 import { configErrorMessage, inheritState, parentTarget, resolveEffective } from "@/lib/config/inheritance";
 import { parseScaleFormat, serializeScaleFormat, type ScaleLabelFormat } from "@/lib/barcode/scaleLabel";
 import {
+  POLE_TRANSPORT_LABEL,
   STORE_HARDWARE_FIELDS,
   drawerDeviceProblem,
   emptyRegisterHardware,
@@ -134,6 +135,7 @@ function StoreRulesCard() {
             scale_label: serializeScaleFormat(draft.scaleFormat),
             drawer_open_on_cash: draft.drawer.openOnCash,
             drawer_no_sale: draft.drawer.noSale,
+            pole_display_enabled: draft.poleDisplayEnabled,
           } as never,
           { onConflict: "tenant_id" },
         );
@@ -234,6 +236,26 @@ function StoreRulesFields({
             options={(["allow", "pin", "deny"] as DrawerNoSalePolicy[]).map((p) => ({ value: p, label: NO_SALE_LABEL[p] }))}
           />
           <p className="mt-1.5 text-xs text-muted-foreground">{NO_SALE_HINT[value.drawer.noSale]}</p>
+        </div>
+      </div>
+
+      <div className="space-y-3 border-t border-border pt-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="flex items-center gap-2 font-medium">
+              <MonitorSmartphone size={15} aria-hidden /> Visor de cliente de 2 líneas
+            </p>
+            <p className="text-sm text-muted-foreground">
+              El POS muestra el ítem, el total, el vuelto y el agradecimiento en el visor de las cajas que lo tengan
+              cargado en Equipos. Si el visor falla, la venta sigue igual.
+            </p>
+          </div>
+          <Switch
+            checked={value.poleDisplayEnabled}
+            onCheckedChange={(c) => onChange({ ...value, poleDisplayEnabled: c })}
+            disabled={disabled}
+            label="Usar el visor de cliente de 2 líneas"
+          />
         </div>
       </div>
     </>
@@ -401,6 +423,12 @@ function RegistersTable() {
                             <p className="text-xs text-warning">{drawerIssue}</p>
                           )}
                         </>
+                      )}
+                      {hw.poleDisplay.transport !== "none" && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Visor: {POLE_TRANSPORT_LABEL[hw.poleDisplay.transport]}
+                          {!rules.poleDisplayEnabled && " (apagado en el negocio)"}
+                        </p>
                       )}
                     </td>
                     <td className="px-3 py-3">

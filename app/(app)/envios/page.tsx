@@ -18,7 +18,10 @@ import { ShipmentFormModal } from "@/components/shipping/ShipmentFormModal";
 import { ShipmentDetailModal } from "@/components/shipping/ShipmentDetailModal";
 import { formatCurrency } from "@/lib/utils/format";
 import { shippingErrorMessage } from "@/lib/shipping/form";
-import { enqueueZplLabel, openPdfForPrint } from "@/lib/shipping/print";
+import { openPdfForPrint, sendZpl } from "@/lib/shipping/print";
+import { ZPL_DOWNLOAD_REASON } from "@/lib/print/zebra";
+import { ZebraBatchButton } from "@/components/shipping/ZebraBatchButton";
+import { useZebraTarget } from "@/modules/shipping/zebra";
 import { STATUS_GROUPS, statusLabel, statusTone } from "@/lib/shipping/status";
 import { useBranchContext } from "@/modules/branches/hooks";
 import { useFeature } from "@/modules/saas/gating";
@@ -29,6 +32,8 @@ import { useShipments, useShippingProviders } from "@/modules/shipping/hooks";
 // Envíos (ADR-103): lista con filtros por estado, logística y sucursal,
 // impresión de etiquetas por lote (PDF combinado o ZPL a la cola del equipo),
 // alta desde una venta o a mano y detalle con seguimiento.
+// HW-04: el lote ZPL sale por la Zebra registrada (un trabajo por etiqueta,
+// por el puente local, sin diálogo) o se descarga el .zpl si no hay Zebra.
 
 type Group = "all" | (typeof STATUS_GROUPS)[number]["key"];
 
@@ -53,6 +58,7 @@ export default function EnviosPage() {
   const [detail, setDetail] = useState<string | null>(null);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  const zebra = useZebraTarget();
 
   const statuses = group === "all" ? undefined : STATUS_GROUPS.find((g) => g.key === group)?.statuses;
   const filters = useMemo(
@@ -84,8 +90,9 @@ export default function EnviosPage() {
     try {
       const r = await shippingApi.labelsBatch(ids, format);
       if (format === "zpl" && r.zpl) {
-        enqueueZplLabel(r.zpl, `Lote de ${r.included.length} etiquetas`);
-        toast({ title: `${r.included.length} etiquetas a la cola de impresión de este equipo`, variant: "success" });
+        const sent = sendZpl(r.zpl, "Lote de envíos", zebra.plan(), "etiquetas-envios.zpl");
+        if (sent.mode === "zebra") toast({ title: `${sent.jobs} etiquetas a ${sent.printerName}`, variant: "success" });
+        else toast({ title: sent.reason === "no_storage" ? "Se descargó el archivo .zpl" : ZPL_DOWNLOAD_REASON[sent.reason], variant: "warning" });
       } else if (r.url) {
         if (!openPdfForPrint(r.url)) toast({ title: "El navegador bloqueó la pestaña del PDF", variant: "error" });
       }
@@ -184,9 +191,13 @@ export default function EnviosPage() {
             <Printer size={15} /> Imprimir etiquetas PDF
           </Button>
           {chosen.some((s) => zplCapable(s.provider_key)) && (
-            <Button size="sm" variant="secondary" onClick={() => printBatch("zpl")} loading={batchBusy}>
-              <Printer size={15} /> Mandar a térmica (ZPL)
-            </Button>
+            <ZebraBatchButton
+              zebras={zebra.zebras}
+              printer={zebra.printer}
+              onChoose={zebra.choose}
+              onPrint={() => printBatch("zpl")}
+              loading={batchBusy}
+            />
           )}
           <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
             Limpiar

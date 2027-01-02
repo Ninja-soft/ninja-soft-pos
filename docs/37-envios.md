@@ -5,7 +5,7 @@
 ## 1. Qué hace
 
 - **Configuración > Envíos**: conectar cada logística con las credenciales del contrato del negocio, para todo el negocio o para una sucursal (la sucursal pisa al negocio, como los medios de pago). Botón **Probar** antes de guardar. Ambiente de prueba o producción.
-- **Envíos** (menú Operación): crear un envío desde una venta del POS (por número de venta), un pedido o a mano; cotizar entre las logísticas conectadas de la sucursal; elegir servicio (a domicilio o a sucursal o punto de retiro); imprimir la etiqueta (PDF por el navegador o ZPL a la cola de impresión del equipo); seguimiento con línea de tiempo; cancelar; filtros por estado, logística y sucursal; impresión por lote.
+- **Envíos** (menú Operación): crear un envío desde una venta del POS (por número de venta), un pedido o a mano; cotizar entre las logísticas conectadas de la sucursal; elegir servicio (a domicilio o a sucursal o punto de retiro); imprimir la etiqueta (PDF por el navegador, o ZPL directo a una Zebra registrada por el puente local: **Imprimir lote en Zebra**, un trabajo por etiqueta y sin diálogo; sin Zebra o sin puente se descarga el `.zpl`, HW-04 · ADR-317); seguimiento con línea de tiempo; cancelar; filtros por estado, logística y sucursal; impresión por lote.
 - **Simulador de envíos**: disponible en cualquier negocio con Envíos, sin contrato. Sirve para probar todo el circuito y capacitar al personal. Las etiquetas dicen "Etiqueta de prueba". Escenarios por el nombre del destinatario: `[rechazo]`, `[caido]`, `[timeout]`, `[ausente]`.
 
 Plan: Envíos está desde **Pro** (feature `envios`). Andreani, Correo Argentino y OCA desde Pro; Envíopack (agregador) desde Business.
@@ -38,9 +38,23 @@ El adaptador ya sigue el manual público de la API MiCorreo (ADR-310), pero no s
 
 Pedí a OCA (0800-999-7700 o tu ejecutivo) una **cuenta e-Pak** con tu CUIT. Te dan usuario y contraseña de e-Pak y te habilitan una **operativa por servicio** (puerta a puerta, puerta a sucursal, etc.): anotá el número de cada una.
 
+- Cargá también el **número de cuenta** OCA (por ejemplo `111757/001`), el CUIT y la franja horaria del retiro. Si llevás los paquetes a una sucursal en vez de pedir el retiro, cargá el número de la **sucursal OCA de origen**.
+- Al crear un envío, NinjaSoft ingresa la orden de retiro en e-Pak (confirmada para el próximo día hábil) y guarda la **orden de retiro** y el **número de envío** de 19 dígitos.
+- La etiqueta es **PDF**, en hoja A4 o para etiquetadora 10x15 (ZPL todavía no: OCA no documenta su respuesta). Se anula desde NinjaSoft mientras OCA no empezó a procesar la orden; después, desde e-Pak.
+- El seguimiento se consulta solo (OCA no tiene webhooks). OCA tiene **ambiente de prueba (QA)** con datos de prueba públicos en su documentación.
+
+El adaptador sigue la [documentación pública de e-Pak de OCA Developers](https://developers.oca.com.ar/epak.html) (ADR-323), pero no se validó con una cuenta real: se habilita por negocio con el flag `shipping_oca` (LOG-H01). Podés dejar las credenciales cargadas desde ya.
+
 ### Envíopack (agregador, próximamente)
 
-Útil si no tenés contrato con cada logística: con una sola cuenta accedés a varios carriers con sus tarifas. Creá la cuenta con tu CUIT y generá la **API key** y la **secret key** en su panel.
+Útil si no tenés contrato con cada logística: con una sola cuenta accedés a varios correos (OCA, Andreani, Urbano y otros) con sus tarifas. Creá la cuenta con tu CUIT, copiá la **API key** y la **secret key** desde **Credenciales de API** y el **ID del depósito** desde **Configuración > Mis depósitos** (sin el depósito no se crean envíos). Elegí si el correo retira en tu depósito o si llevás los paquetes a una sucursal.
+
+- Al cotizar, cada correo de tu cuenta Envíopack aparece como una tarifa más, junto a Andreani o Correo, de la más barata a la más cara. Para envíos a sucursal, las sucursales que se listan son las del correo elegido.
+- Envíopack **no tiene ambiente de prueba**: en modo prueba sólo se cotiza; para crear envíos pasá la conexión a producción.
+- La etiqueta es **PDF** (no hay ZPL) y está lista cuando Envíopack procesa el envío con el correo. Cancelar desde NinjaSoft borra el pedido en Envíopack mientras no esté procesado; después se anula desde su panel.
+- Envíopack no permite consultar el seguimiento en forma periódica: NinjaSoft lo consulta cuando tocás **Actualizar seguimiento** (el aviso automático por webhook llega con LOG-04).
+
+El adaptador sigue la [documentación pública de la API de Envíopack](https://developers.enviopack.com.ar/) (ADR-320), pero no se validó con una cuenta real: se habilita por negocio con el flag `shipping_enviopack` (LOG-H01). Podés dejar las credenciales cargadas desde ya.
 
 ### Pickit, HOP, Andesmar, Urbano, Bluemail, Cabify Logistics, Moova, Zipnova
 
@@ -50,7 +64,8 @@ No publican su API: la documentación la entrega un comercial después del alta.
 
 - Crear un envío lo deja **Generando** y encola el alta en la logística; la pantalla lo procesa en el momento y, si la logística tarda, sigue un proceso cada 2 minutos.
 - **Nunca se crea dos veces**: la misma operación repetida (doble clic, reintento, corte de red) devuelve el mismo envío. Si la logística no respondió a tiempo al crear, el envío queda **Con error** con el aviso "No sabemos si la logística creó el envío": hay que revisar el panel del carrier antes de **Reintentar** (pide confirmación).
-- El seguimiento se consulta solo cada 2 horas (cada 30 minutos cuando está en reparto) durante 30 días; **Actualizar seguimiento** lo pide ya.
+- El seguimiento se consulta solo cada 2 horas (cada 30 minutos cuando está en reparto) durante 30 días; **Actualizar seguimiento** lo pide ya. Las logísticas sin `track` en sus capacidades (Correo Argentino, Envíopack) no entran en esa consulta automática.
+- Una logística en `skeleton` (Correo Argentino, OCA, Envíopack) sólo aparece para cotizar y crear en un negocio con su flag de piloto `shipping_<logística>` prendido (ADR-310, ADR-320, ADR-323).
 - La etiqueta se guarda en un almacenamiento privado y se entrega con un link que vence a los 2 minutos.
 - Roles: dueño y encargado conectan logísticas, reintentan y cancelan envíos ya creados; el cajero crea envíos, imprime y cancela los que todavía no están en la logística; solo lectura mira.
 
@@ -62,7 +77,8 @@ No publican su API: la documentación la entrega un comercial después del alta.
 | Andreani | Tarifa (`/v1/tarifas`) | **No verificada**: el contrato de prueba responde "No se pudo obtener la tarifa". Hay que probar con un contrato real |
 | Andreani | Estados intermedios del seguimiento | Verificados "Ingreso al circuito operativo" y "Entregado"; el resto se mapea por texto, a confirmar con envíos reales |
 | Correo Argentino (MiCorreo) | Nada contra la API real | Adaptador según el [manual público de la API MiCorreo](https://www.correoargentino.com.ar/MiCorreo/public/img/pag/apiMiCorreo.pdf) (ADR-310); fixtures con sus ejemplos en `tests/fixtures/shipping/correoArgentino.ts`. Se valida con una cuenta real en LOG-H01 |
-| OCA, Envíopack | Nada | Esqueletos documentados, endpoints A CONFIRMAR con la documentación de cada carrier |
+| Envíopack | Nada contra la API real | Adaptador según la [documentación pública de Envíopack](https://developers.enviopack.com.ar/) (ADR-320): auth, cotización multi-correo, sucursales, pedido + envío, etiqueta PDF, tracking y cancelación; fixtures con sus ejemplos en `tests/fixtures/shipping/enviopack.ts`. Se valida con una cuenta real en LOG-H01 |
+| OCA e-Pak | Nada contra la API real | Adaptador SOAP según la [doc pública de OCA Developers](https://developers.oca.com.ar/epak.html) (ADR-323): tarifa corporativa, centros por CP, orden de retiro, etiqueta PDF, tracking por pieza y anulación. La doc no muestra las respuestas: se leen con la forma del DataSet que registran los clientes comunitarios (`oca-epak`); fixtures en `tests/fixtures/shipping/oca.ts`. Se valida con una cuenta real (o el QA de OCA) en LOG-H01 |
 
 ## 5. Próximas fases
 

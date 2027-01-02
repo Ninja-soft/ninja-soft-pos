@@ -11,7 +11,10 @@ import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils/cn";
 import { formatCurrency } from "@/lib/utils/format";
 import { shippingErrorMessage, type QuoteChoice } from "@/lib/shipping/form";
-import { enqueueZplLabel, openPdfForPrint } from "@/lib/shipping/print";
+import { openPdfForPrint, sendZpl } from "@/lib/shipping/print";
+import { ZPL_DOWNLOAD_REASON } from "@/lib/print/zebra";
+import { ZebraBatchButton } from "@/components/shipping/ZebraBatchButton";
+import { useZebraTarget } from "@/modules/shipping/zebra";
 import { canCancel, isFinal, needsLocalCancel, statusLabel, statusTone, type ShipmentStatus } from "@/lib/shipping/status";
 import { shippingApi, type ShippingProvider } from "@/modules/shipping/api";
 import { useShipment, useShipmentEvents, useShippingMutations } from "@/modules/shipping/hooks";
@@ -46,6 +49,7 @@ export function ShipmentDetailModal({
   const [forceOpen, setForceOpen] = useState(false);
   const [quotes, setQuotes] = useState<QuoteChoice[] | null>(null);
   const [printing, setPrinting] = useState<"pdf" | "zpl" | null>(null);
+  const zebra = useZebraTarget();
 
   const provider = providers.find((p) => p.key === s?.provider_key) ?? null;
   const formats = provider?.label_formats ?? [];
@@ -56,8 +60,10 @@ export function ShipmentDetailModal({
     try {
       const r = await shippingApi.label(s.id, format);
       if (r.format === "zpl" && r.zpl) {
-        enqueueZplLabel(r.zpl, `Envío ${r.tracking_number ?? s.id.slice(0, 8)}`);
-        toast({ title: "Etiqueta enviada a la cola de impresión de este equipo", variant: "success" });
+        const ref = r.tracking_number ?? s.id.slice(0, 8);
+        const sent = sendZpl(r.zpl, `Envío ${ref}`, zebra.plan(), `etiqueta-${ref}.zpl`);
+        if (sent.mode === "zebra") toast({ title: `Etiqueta a ${sent.printerName}`, variant: "success" });
+        else toast({ title: sent.reason === "no_storage" ? "Se descargó el archivo .zpl" : ZPL_DOWNLOAD_REASON[sent.reason], variant: "warning" });
       } else if (r.url) {
         if (!openPdfForPrint(r.url)) toast({ title: "El navegador bloqueó la pestaña de la etiqueta", variant: "error" });
       }
@@ -164,9 +170,14 @@ export function ShipmentDetailModal({
                   </Button>
                 )}
                 {formats.includes("zpl") && (
-                  <Button size="sm" variant="secondary" onClick={() => print("zpl")} loading={printing === "zpl"}>
-                    <Printer size={15} /> Mandar a térmica (ZPL)
-                  </Button>
+                  <ZebraBatchButton
+                    zebras={zebra.zebras}
+                    printer={zebra.printer}
+                    onChoose={zebra.choose}
+                    onPrint={() => print("zpl")}
+                    loading={printing === "zpl"}
+                    batch={false}
+                  />
                 )}
               </>
             ) : null}

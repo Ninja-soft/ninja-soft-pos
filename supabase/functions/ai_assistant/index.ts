@@ -56,6 +56,17 @@
 // { conversation_id } continúa una conversación propia; la respuesta devuelve
 // { conversation_id, title }. body { action:'delete_conversation',
 // conversation_id } la da de baja lógica (sólo si es del usuario).
+//
+// PROPUESTA DE DISEÑO (PLT-02 · ADR-321): `propose_invoice_style` (sólo con
+// config.edit; el addon ya se exige arriba) arma una propuesta de
+// tenant_branding.invoice_style SIN escribir. La respuesta suma
+// pending_action {kind:'invoice_style', proposal_id, patch, expires_at, sig}
+// firmado con HMAC (10 min); aplicarlo es del usuario (PLT-03).
+//
+// APLICAR (PLT-03 · ADR-322): body { action:'apply_pending_action',
+// pending_action:{kind, proposal_id, patch, expires_at, sig} } verifica firma,
+// tenant, usuario, vencimiento y un solo uso, y escribe tenant_branding con el
+// cliente DEL USUARIO (RLS + trigger de plan). Ver _shared/aiApplyInvoiceStyle.ts.
 // =============================================================================
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { checkTenantMember } from "../_shared/tenantAuth.ts";
@@ -75,6 +86,19 @@ import {
   validateQuery,
 } from "../_shared/aiQuery.ts";
 import { openRowSecrets } from "../_shared/secretBox.ts";
+import {
+  PROPOSE_INVOICE_STYLE_TOOL,
+  runProposeInvoiceStyle,
+  type InvoiceStyleToolOutput,
+  type InvoiceStyleToolClient,
+} from "../_shared/invoiceStyle.ts";
+import {
+  newPendingAction,
+  resolvePendingActionSecret,
+  signPendingAction,
+} from "../_shared/aiPendingAction.ts";
+import { applyPendingInvoiceStyle, supabaseApplyDeps } from "../_shared/aiApplyInvoiceStyle.ts";
+import { userHasCapability } from "../_shared/capabilities.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -493,6 +517,8 @@ const TOOL_DECLARATIONS = [
       required: ["entity"],
     },
   },
+  // PLT-02 (ADR-321): PROPONE un diseño de comprobante; nunca escribe.
+  PROPOSE_INVOICE_STYLE_TOOL,
 ];
 
 // Mismo catálogo en el formato de tools de Anthropic (input_schema).
@@ -579,6 +605,10 @@ function clampLimit(raw: unknown, def: number): number {
 //
 // `ai_schema` es pura (catálogo local). `ai_query` corre con `userClient` (JWT
 // del usuario, RLS) y NUNCA con service_role.
+// Lo que un tool de propuesta deja para la respuesta (PLT-02): la última
+// propuesta de diseño de comprobante. Nunca se aplica acá.
+type ToolSink = { invoiceStyle?: InvoiceStyleToolOutput };
+
 async function runTool(
   // deno-lint-ignore no-explicit-any
   admin: any,
@@ -589,11 +619,35 @@ async function runTool(
   name: string,
   // deno-lint-ignore no-explicit-any
   args: Record<string, any>,
+  sink?: ToolSink,
 ): Promise<unknown> {
   // H158: permisos del usuario. Las tools curadas corren con service_role, así
   // que el control va acá: capacidad, sucursales y recorte de costos.
   const denied = aiToolDenied(name, scope);
   if (denied) return { error: denied };
+  if (name === "propose_invoice_style") {
+    // PLT-02: sólo lecturas (diseño guardado, marca y plan). Al modelo le va la
+    // propuesta sin el patch; la respuesta HTTP suma pending_action firmado.
+    try {
+      const out = await runProposeInvoiceStyle(admin as InvoiceStyleToolClient, tenantId, args ?? {});
+      if (sink) sink.invoiceStyle = out;
+      return {
+        proposal: out.proposal,
+        diff: out.diff,
+        needs_pro: out.needs_pro,
+        blocked_fields: out.blocked_fields,
+        adjusted: out.adjusted,
+        applied: false,
+        note:
+          "NO se aplicó. El usuario ve la vista previa y confirma desde el chat. " +
+          "Si hay blocked_fields, decile qué plan hace falta para esas opciones.",
+      };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e);
+      console.error("runTool propose_invoice_style failed:", msg);
+      return { error: "No se pudo armar la propuesta.", detail: msg.slice(0, 200) };
+    }
+  }
   return scopeResult(await runToolRaw(admin, userClient, tenantId, scope, name, args), scope);
 }
 
@@ -745,6 +799,7 @@ async function callGeminiWithTools(
   apiKey: string,
   systemPrompt: string,
   messages: { role: string; content: string }[],
+  sink?: ToolSink,
 ): Promise<ToolLoopResult> {
   const contents: GeminiContent[] = messages.map((m) => ({
     role: m.role === "assistant" ? "model" : "user",
@@ -825,7 +880,7 @@ async function callGeminiWithTools(
     for (const p of calls) {
       const fc = p.functionCall!;
       toolsUsed.push(fc.name);
-      const result = await runTool(admin, userClient, tenantId, scope, fc.name, fc.args ?? {});
+      const result = await runTool(admin, userClient, tenantId, scope, fc.name, fc.args ?? {}, sink);
       responseParts.push({
         functionResponse: {
           name: fc.name,
@@ -870,6 +925,7 @@ async function callClaudeWithTools(
   apiKey: string,
   systemPrompt: string,
   messages: { role: string; content: string }[],
+  sink?: ToolSink,
 ): Promise<ToolLoopResult> {
   const convo: ClaudeMessage[] = messages.map((m) => ({
     role: m.role === "assistant" ? "assistant" : "user",
@@ -942,7 +998,7 @@ async function callClaudeWithTools(
     const results: ClaudeBlock[] = [];
     for (const call of calls) {
       toolsUsed.push(call.name);
-      const result = await runTool(admin, userClient, tenantId, scope, call.name, call.input ?? {});
+      const result = await runTool(admin, userClient, tenantId, scope, call.name, call.input ?? {}, sink);
       results.push({
         type: "tool_result",
         tool_use_id: call.id,
@@ -984,6 +1040,7 @@ async function persistTurn(
   userAt: Date,
   reply: string,
   toolsUsed: string[],
+  extraSummary: Record<string, unknown> | null = null,
 ): Promise<{ id: string; title: string } | null> {
   try {
     let conv: { id: string; title: string } | null = null;
@@ -1020,7 +1077,7 @@ async function persistTurn(
         conversation_id: conv.id,
         role: "assistant",
         content: reply.slice(0, 20_000),
-        tool_summary: toolsUsed.length ? { tools: toolsUsed } : null,
+        tool_summary: toolsUsed.length || extraSummary ? { tools: toolsUsed, ...(extraSummary ?? {}) } : null,
         created_at: new Date(Math.max(Date.now(), userAt.getTime() + 1)).toISOString(),
       },
     ]);
@@ -1364,6 +1421,22 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // ── PLT-03 (ADR-322): aplicar una propuesta de diseño confirmada ─────────
+    // Requiere el addon (arriba) pero no gasta cuota ni llama al proveedor.
+    if (body.action === "apply_pending_action") {
+      const out = await applyPendingInvoiceStyle(
+        body.pending_action,
+        supabaseApplyDeps(admin, userClient, {
+          tenantId,
+          userId: user.id,
+          secret: await resolvePendingActionSecret(serviceKey),
+          canEdit: () =>
+            userHasCapability(admin, tenantId, user.id, "config.edit", ["owner", "manager"], member.role),
+        }),
+      );
+      return json(out.body, out.status);
+    }
+
     // ── Toggle activo/inactivo del addon ────────────────────────────────────
     // Con acceso pero el asistente desactivado globalmente (ai_config.active
     // === "false"): no respondemos mensajes reales. El explicador {intro:true}
@@ -1474,7 +1547,11 @@ Deno.serve(async (req: Request) => {
       "• Nunca muestres identificadores internos (uuid) salvo que te los pidan.\n" +
       "• Respondé sólo con lo que este usuario puede ver. Si una herramienta dice " +
       "que no tiene permiso, decíselo tal cual y no lo estimes ni lo deduzcas de " +
-      "otros datos." +
+      "otros datos.\n" +
+      "• Diseño de comprobantes: si el usuario tiene permiso, propose_invoice_style " +
+      "arma una propuesta. Esa herramienta NO guarda nada: nunca digas que " +
+      "aplicaste o cambiaste el diseño; proponé, contá qué cambia y qué opciones " +
+      "quedan bloqueadas por el plan, y pedí que confirme desde la vista previa." +
       (scope.caps.has("reports.costs")
         ? ""
         : " Este usuario no puede ver costos, márgenes ni ganancias.") +
@@ -1494,6 +1571,7 @@ Deno.serve(async (req: Request) => {
     // solo lectura. Las RPCs curadas ai_* corren con el tenantId server-side;
     // ai_query con el JWT del usuario (RLS). La robustez (non-2xx, cuerpo
     // inesperado, timeout) se traduce a ai_provider_error (502).
+    const sink: ToolSink = {};
     const out = provider === "claude"
       ? await callClaudeWithTools(
           admin,
@@ -1504,6 +1582,7 @@ Deno.serve(async (req: Request) => {
           apiKey,
           systemPrompt,
           messages,
+          sink,
         )
       : await callGeminiWithTools(
           admin,
@@ -1514,6 +1593,7 @@ Deno.serve(async (req: Request) => {
           apiKey,
           systemPrompt,
           messages,
+          sink,
         );
     if (!out.ok) {
       return json({ error: out.error, detail: out.detail }, out.status);
@@ -1559,6 +1639,52 @@ Deno.serve(async (req: Request) => {
       console.error("ai_usage insert threw:", e instanceof Error ? e.message : e);
     }
 
+    // PLT-02 (ADR-321): propuesta de diseño de comprobante. NO se aplica: va
+    // como pending_action firmado (HMAC, vence en 10 min) para que el usuario
+    // la confirme (PLT-03). Sin patch aplicable igual se muestra la vista previa.
+    let pendingAction: Record<string, unknown> | null = null;
+    let proposalSummary: Record<string, unknown> | null = null;
+    if (sink.invoiceStyle) {
+      const p = sink.invoiceStyle;
+      try {
+        const payload = newPendingAction({
+          kind: "invoice_style",
+          proposal_id: crypto.randomUUID(),
+          tenant_id: tenantId,
+          user_id: user.id,
+          patch: p.patch as Record<string, unknown>,
+        });
+        const sig = await signPendingAction(payload, await resolvePendingActionSecret(serviceKey));
+        pendingAction = {
+          kind: payload.kind,
+          proposal_id: payload.proposal_id,
+          patch: payload.patch,
+          expires_at: payload.expires_at,
+          sig,
+          preview: {
+            proposal: p.proposal,
+            diff: p.diff,
+            needs_pro: p.needs_pro,
+            blocked_fields: p.blocked_fields,
+            adjusted: p.adjusted,
+            brand: p.brand,
+          },
+        };
+        proposalSummary = {
+          invoice_style_proposal: {
+            proposal_id: payload.proposal_id,
+            patch: payload.patch,
+            blocked_fields: p.blocked_fields,
+            needs_pro: p.needs_pro,
+            expires_at: payload.expires_at,
+            applied: false,
+          },
+        };
+      } catch (e) {
+        console.error("pending_action sign failed:", e instanceof Error ? e.message : e);
+      }
+    }
+
     // Historial del usuario (best-effort): pregunta + respuesta.
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     const conv = lastUser
@@ -1571,6 +1697,7 @@ Deno.serve(async (req: Request) => {
           userAt,
           reply.trim(),
           toolsUsed,
+          proposalSummary,
         )
       : null;
 
@@ -1582,6 +1709,7 @@ Deno.serve(async (req: Request) => {
       tools_used: toolsUsed,
       conversation_id: conv?.id ?? null,
       title: conv?.title ?? null,
+      ...(pendingAction ? { pending_action: pendingAction } : {}),
     });
   } catch (e) {
     return json({ error: "internal", detail: String(e) }, 500);

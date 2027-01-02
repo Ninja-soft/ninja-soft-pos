@@ -119,6 +119,8 @@ export interface PointsQuery {
   postal_code: string;
   /** Provincia del destino (nombre o código); Correo Argentino busca por provincia. */
   province?: string;
+  /** Servicio cotizado elegido; un agregador (Envíopack) lista las sucursales de ese correo (LOG-03). */
+  service_code?: string;
 }
 
 export interface CreateShipmentRequest {

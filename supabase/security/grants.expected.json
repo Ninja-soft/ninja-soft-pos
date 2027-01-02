@@ -6213,6 +6213,27 @@
       "anon": false,
       "authenticated": true,
       "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "customer_qr_issue(p_customer_id uuid, p_rotate boolean)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "customer_qr_resolve(p_token uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": true,
+      "sig": "customer_qr_revoke(p_customer_id uuid)"
+    },
+    {
+      "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
       "secdef": false,
       "sig": "customer_search(p_q text, p_limit integer)"
     },
@@ -16547,6 +16568,15 @@
       "kind": "r",
       "name": "customer_points_ledger",
       "policies": 1,
+      "rls": true
+    },
+    {
+      "anon": "",
+      "authenticated": "",
+      "columns": {},
+      "kind": "r",
+      "name": "customer_qr_credentials",
+      "policies": 0,
       "rls": true
     },
     {

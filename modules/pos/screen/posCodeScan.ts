@@ -3,6 +3,11 @@
 // espera y si es `NSP1:ps:<uuid>` retoma esa venta pausada. La búsqueda va
 // siempre con la RLS del negocio activo y el `tenant_id` explícito (las
 // funciones `get*` que recibe): un QR de otro negocio no se encuentra.
+//
+// HW-07 (ADR-327): `NSP1:cu:<token>` es la credencial QR de un cliente. Se
+// resuelve con la RPC customer_qr_resolve (negocio activo, miembro) y asocia
+// el cliente al carrito, igual que elegirlo en el buscador. Token inexistente,
+// revocado o de otro negocio: el mismo "Cliente no encontrado", sin datos.
 
 import { looksLikePosCode, parsePosCode } from "@/lib/barcode/posCodes";
 import type { PendingCharge } from "@/modules/pending-charges/logic";
@@ -19,6 +24,10 @@ export interface PosCodeScanDeps {
   openPendingCharge: (id: string) => void;
   resumePaused: (sale: PausedSale) => void;
   notify: (title: string, variant: "error" | "info") => void;
+  /** HW-07: token de la credencial → cliente del negocio activo (o null). */
+  resolveCustomerQr?: (token: string) => Promise<{ id: string; name: string } | null>;
+  /** HW-07: asocia el cliente al carrito (misma acción que elegirlo). */
+  attachCustomer?: (customer: { id: string; name: string }) => void;
 }
 
 export const POS_CODE_COPY = {
@@ -29,6 +38,10 @@ export const POS_CODE_COPY = {
   pausedMissing: "Esa venta pausada ya se cobró, se descartó o no es de este negocio",
   pausedOtherStore: "Esa venta está pausada en otra sucursal",
   failed: "No se pudo abrir el comprobante escaneado",
+  customerMissing: "Cliente no encontrado",
+  customerOffline: "Sin conexión no se puede leer la credencial del cliente",
+  customerAttached: "Cliente asociado a la venta",
+  customerFailed: "No se pudo leer la credencial del cliente",
 } as const;
 
 /**
@@ -46,6 +59,20 @@ export async function handlePosCodeScan(code: string, deps: PosCodeScanDeps): Pr
     return false;
   }
   try {
+    if (parsed.kind === "customer") {
+      if (deps.offline) {
+        deps.notify(POS_CODE_COPY.customerOffline, "error");
+        return true;
+      }
+      const found = deps.resolveCustomerQr ? await deps.resolveCustomerQr(parsed.id) : null;
+      if (!found || !deps.attachCustomer) {
+        deps.notify(POS_CODE_COPY.customerMissing, "error");
+        return true;
+      }
+      deps.attachCustomer(found);
+      deps.notify(`${POS_CODE_COPY.customerAttached}: ${found.name}`, "info");
+      return true;
+    }
     if (parsed.kind === "paused_sale") {
       // Primero lo que ya está en el POS (también las pausadas sin conexión).
       const local = deps.pausedList.find((s) => s.id === parsed.id) ?? null;
@@ -81,7 +108,7 @@ export async function handlePosCodeScan(code: string, deps: PosCodeScanDeps): Pr
     deps.openPendingCharge(charge.id);
     return true;
   } catch {
-    deps.notify(POS_CODE_COPY.failed, "error");
+    deps.notify(parsed.kind === "customer" ? POS_CODE_COPY.customerFailed : POS_CODE_COPY.failed, "error");
     return true;
   }
 }

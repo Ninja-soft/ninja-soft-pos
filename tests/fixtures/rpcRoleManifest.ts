@@ -157,6 +157,8 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "customer_attachment_delete(p_id uuid)": { min: "manager", viewer: "datos", cashier: "datos", note: "Con IDs de relleno contesta attachment_not_found antes del guard de rol; falta probarla con una entidad real. Cajero: con IDs de relleno contesta attachment_not_found antes del guard de rol (OPS-27b)." },
   "customer_note_add(p_customer uuid, p_body text, p_pinned boolean)": { min: "cashier" },
   "customer_note_delete(p_id uuid)": { min: "manager", viewer: "datos", cashier: "datos", note: "Con IDs de relleno contesta note_not_found antes del guard de rol; falta probarla con una entidad real. Cajero: con IDs de relleno contesta note_not_found antes del guard de rol (OPS-27b)." },
+  "customer_qr_issue(p_customer_id uuid, p_rotate boolean)": { min: "cashier" },
+  "customer_qr_revoke(p_customer_id uuid)": { min: "cashier" },
   "customer_set_fce_obligado(p_customer_id uuid, p_obligado boolean)": { min: "manager" },
   "cycle_count_policy_save(p jsonb)": { min: "cashier" },
   "cycle_count_submit(p_store_id uuid, p_lines jsonb, p_notes text)": { min: "cashier" },

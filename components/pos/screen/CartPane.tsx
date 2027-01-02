@@ -28,6 +28,7 @@ import type { ResolvedTender } from "@/lib/pos/tenders";
 import { formatQty } from "@/lib/utils/format";
 import { cn } from "@/lib/utils/cn";
 import { HINT_READ_ONLY } from "@/lib/permissions/roles";
+import { creditSessionsText } from "@/modules/packs/membership";
 import { BrandIcon } from "../ui/BrandIcon";
 import { POS_CTA, POS_QUIET, money } from "../ui/posStyles";
 import { PromoVipChip } from "@/components/pos/PromoVipChip";
@@ -49,6 +50,8 @@ const smallField =
 export interface PackCredit {
   id: string;
   sessions_left: number;
+  /** PRD-30: membresía ilimitada (sessions_left vale 1 por diseño, ADR-339). */
+  unlimited?: boolean;
 }
 
 export interface CartLinesProps {
@@ -262,7 +265,7 @@ export function CartLines({
                       onClick={() => onCover(l.lineId, credit.id)}
                       className={cn(lineAction, "bg-success/15 text-success")}
                     >
-                      <Package size={14} aria-hidden /> Usar sesión ({credit.sessions_left})
+                      <Package size={14} aria-hidden /> Usar sesión ({credit.unlimited ? "ilimitada" : credit.sessions_left})
                     </button>
                   )
                 )}
@@ -305,7 +308,7 @@ export function CartLines({
                 onClick={() => onCover(l.lineId, credit.id)}
                 className="mx-2.5 mb-2 flex items-center gap-1.5 rounded-md bg-success/15 px-2 py-1 text-xs font-semibold text-success"
               >
-                <Package size={14} aria-hidden /> Usar sesión del pack ({credit.sessions_left} restantes)
+                <Package size={14} aria-hidden /> Usar sesión del pack ({creditSessionsText(credit)})
               </button>
             )}
           </li>
@@ -329,6 +332,8 @@ export interface CartSummaryProps {
    */
   points?: { available: number; tier: string | null; canRedeem: boolean } | null;
   onRedeemPoints?: () => void;
+  /** PRD-30 (ADR-340): membresía vigente del cliente (chip + Usar sesión + Renovar). */
+  membershipSlot?: React.ReactNode;
   packsEnabled: boolean;
   onSellPack: () => void;
   subtotal: number;
@@ -453,6 +458,8 @@ export function CartSummary(p: CartSummaryProps) {
           </button>
         )}
       </div>
+
+      {p.customer && p.membershipSlot}
 
       {/* Puntos de fidelización del cliente (PRD-07) */}
       {p.customer && p.points && (

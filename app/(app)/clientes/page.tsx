@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Cake, Clock, Download, Gift, Pencil, Plus, QrCode, Search, Trash2, Upload, UserRound, Wallet } from "lucide-react";
+import { BadgeCheck, Cake, Clock, Download, Gift, Pencil, Plus, QrCode, Search, Trash2, Upload, UserRound, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Eyebrow, Display } from "@/components/ui/Typography";
 import { headerActionsRow } from "@/components/ui/PageHeader";
@@ -16,6 +16,7 @@ import { CustomerFormModal } from "@/components/customers/CustomerFormModal";
 import { CustomerHistoryModal } from "@/components/customers/CustomerHistoryModal";
 import { CustomerQrModal } from "@/components/customers/CustomerQrModal";
 import { BirthdaysModal } from "@/components/customers/BirthdaysModal";
+import { MembershipsDueModal } from "@/components/customers/MembershipsDueModal";
 import { ImportCustomersModal } from "@/components/customers/ImportCustomersModal";
 import { useCustomersPaged, useCustomerMutations } from "@/modules/customers/hooks";
 import {
@@ -48,6 +49,7 @@ export default function ClientesPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [bdayOpen, setBdayOpen] = useState(false);
+  const [membershipsOpen, setMembershipsOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Customer | null>(null);
   const [historyCustomer, setHistoryCustomer] = useState<Customer | null>(null);
@@ -166,6 +168,16 @@ export default function ClientesPage() {
               onClick={() => router.push("/clientes/gift-cards")}
             >
               <Gift size={16} /> Gift cards
+            </GatedButton>
+            {/* PRD-30: membresías por vencer (candado + upsell sin la feature). */}
+            <GatedButton
+              feature="membresias"
+              featureLabel="Membresías"
+              variant="secondary"
+              className="shrink-0"
+              onClick={() => setMembershipsOpen(true)}
+            >
+              <BadgeCheck size={16} /> Membresías
             </GatedButton>
             <Button variant="secondary" className="shrink-0" onClick={() => setBdayOpen(true)}>
               <Cake size={16} /> Cumpleaños
@@ -318,6 +330,7 @@ export default function ClientesPage() {
       />
       <ImportCustomersModal open={importOpen} onOpenChange={setImportOpen} />
       <BirthdaysModal open={bdayOpen} onOpenChange={setBdayOpen} />
+      <MembershipsDueModal open={membershipsOpen} onOpenChange={setMembershipsOpen} />
       <CustomerHistoryModal
         open={historyCustomer !== null}
         onOpenChange={(o) => !o && setHistoryCustomer(null)}

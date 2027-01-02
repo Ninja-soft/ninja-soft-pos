@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Package, Pencil, Plus, Trash2 } from "lucide-react";
+import { BadgeCheck, Lock, Package, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
@@ -13,7 +13,10 @@ import {
   useServicePacks,
   useServicePackMutations,
 } from "@/modules/packs/hooks";
-import type { ServicePack } from "@/modules/packs/api";
+import type { MembershipPeriod, ServicePack } from "@/modules/packs/api";
+import { describePack, isMembershipPack, membershipErrorMessage, packShapeFromForm } from "@/modules/packs/membership";
+import { useFeatureGate } from "@/components/saas/GatedAction";
+import { cn } from "@/lib/utils/cn";
 import { SpinnerBlock } from "@/components/ui/Spinner";
 import { EmptyState } from "@/components/ui/EmptyState";
 
@@ -37,6 +40,15 @@ function PackModal({
   const [validityDays, setValidityDays] = useState("");
   const [isActive, setIsActive] = useState(true);
   const [notes, setNotes] = useState("");
+  // PRD-30: tipo de paquete. Membresía = pack con período (ADR-339); gateada
+  // por la feature membresias (el trigger service_packs_membership_gate es la
+  // barrera real; acá se ve con candado y abre el upsell).
+  const [kind, setKind] = useState<"pack" | "membership">("pack");
+  const [period, setPeriod] = useState<MembershipPeriod>("month");
+  const [sessionsPerPeriod, setSessionsPerPeriod] = useState("");
+  const [renewable, setRenewable] = useState(true);
+  const membershipGate = useFeatureGate("membresias", "Membresías");
+  const isMembership = kind === "membership";
 
   function sync() {
     setName(pack?.name ?? "");
@@ -46,6 +58,16 @@ function PackModal({
     setValidityDays(pack?.validity_days != null ? String(pack.validity_days) : "");
     setIsActive(pack?.is_active ?? true);
     setNotes(pack?.notes ?? "");
+    const mem = pack ? isMembershipPack(pack) : false;
+    setKind(mem ? "membership" : "pack");
+    setPeriod(pack?.period ?? "month");
+    setSessionsPerPeriod(pack?.sessions_per_period != null ? String(pack.sessions_per_period) : "");
+    setRenewable(pack?.renewable ?? true);
+  }
+
+  function pickKind(k: "pack" | "membership") {
+    if (k === "membership") membershipGate.run(() => setKind("membership"));
+    else setKind("pack");
   }
 
   async function save() {
@@ -53,9 +75,9 @@ function PackModal({
       toast({ title: "Poné un nombre", variant: "error" });
       return;
     }
-    const n = Number(sessions);
-    if (!Number.isInteger(n) || n <= 0) {
-      toast({ title: "Las sesiones deben ser un entero mayor a 0", variant: "error" });
+    const shape = packShapeFromForm({ kind, sessions, validityDays, period, sessionsPerPeriod, renewable });
+    if (!shape.ok) {
+      toast({ title: shape.error, variant: "error" });
       return;
     }
     const p = Number(price);
@@ -63,17 +85,11 @@ function PackModal({
       toast({ title: "Precio inválido", variant: "error" });
       return;
     }
-    const v = validityDays.trim() === "" ? null : Number(validityDays);
-    if (v != null && (!Number.isInteger(v) || v <= 0)) {
-      toast({ title: "La validez debe ser un entero de días mayor a 0 (o vacío)", variant: "error" });
-      return;
-    }
     const payload = {
       name: name.trim(),
       product_id: productId || null,
-      sessions: n,
+      ...shape.value,
       price: p,
-      validity_days: v,
       is_active: isActive,
       notes: notes.trim() || null,
     };
@@ -87,9 +103,10 @@ function PackModal({
       }
       onOpenChange(false);
     } catch (e) {
+      const msg = e instanceof Error ? e.message : String((e as { message?: string } | null)?.message ?? "");
       toast({
         title: "No se pudo guardar",
-        description: e instanceof Error ? e.message : undefined,
+        description: membershipErrorMessage(msg) ?? (msg || undefined),
         variant: "error",
       });
     }
@@ -103,9 +120,51 @@ function PackModal({
         onOpenChange(o);
       }}
       title={pack ? "Editar paquete" : "Nuevo paquete"}
-      description="Un pack acredita sesiones al cliente al comprarlo; cada visita consume una."
+      description={
+        isMembership
+          ? "Una membresía se paga por período (mes o semana); cada venta suma un período y cada visita consume una sesión."
+          : "Un pack acredita sesiones al cliente al comprarlo; cada visita consume una."
+      }
     >
       <div className="space-y-4">
+        {/* Tipo (PRD-30). Al editar no se cambia: los clientes ya tienen saldo de ese tipo. */}
+        <div role="radiogroup" aria-label="Tipo de paquete" className="grid grid-cols-2 gap-2">
+          {(
+            [
+              { k: "pack", label: "Pack de sesiones", Icon: Package },
+              { k: "membership", label: "Membresía", Icon: BadgeCheck },
+            ] as const
+          ).map(({ k, label, Icon }) => {
+            const selected = kind === k;
+            const locked = k === "membership" && membershipGate.locked && !selected;
+            return (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={Boolean(pack) && !selected}
+                onClick={() => pickKind(k)}
+                title={locked ? "Membresías: función no incluida en tu plan" : undefined}
+                className={cn(
+                  "flex h-11 items-center justify-center gap-2 rounded-lg border text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                  selected
+                    ? "border-ninja-flameSoft bg-ninja-flameSoft/10 text-foreground"
+                    : "border-border text-muted-foreground hover:bg-muted",
+                  locked && "opacity-60",
+                )}
+              >
+                {locked ? <Lock size={14} aria-hidden /> : <Icon size={15} aria-hidden />}
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        {pack && (
+          <p className="-mt-2 text-xs text-muted-foreground">
+            El tipo no se cambia al editar: creá otro paquete.
+          </p>
+        )}
         <Input
           label="Nombre"
           value={name}
@@ -134,6 +193,57 @@ function PackModal({
             cobra ese servicio. Genérico = sirve para cualquier línea.
           </p>
         </div>
+        {isMembership ? (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="pack-period" className="mb-2 block text-sm font-medium text-muted-foreground">
+                  Período
+                </label>
+                <select
+                  id="pack-period"
+                  value={period}
+                  onChange={(e) => setPeriod(e.target.value as MembershipPeriod)}
+                  className="h-11 w-full rounded-lg border border-input bg-background px-4 text-sm text-foreground outline-none focus:border-ninja-flameSoft focus:ring-4 focus:ring-ninja-flameSoft/15"
+                >
+                  <option value="month">Mensual</option>
+                  <option value="week">Semanal</option>
+                </select>
+              </div>
+              <Input
+                label="Sesiones por período"
+                type="number"
+                step="1"
+                min="1"
+                value={sessionsPerPeriod}
+                onChange={(e) => setSessionsPerPeriod(e.target.value)}
+                placeholder="Vacío = ilimitadas"
+              />
+            </div>
+            <Input
+              label="Precio por período"
+              type="number"
+              step="0.01"
+              min="0"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="Ej. 25000"
+            />
+            <label className="flex items-center justify-between gap-2 text-sm">
+              <span>
+                Se puede renovar antes de que venza
+                <span className="block text-xs text-muted-foreground">
+                  Apagado: no se vuelve a vender mientras esté vigente.
+                </span>
+              </span>
+              <Switch checked={renewable} onCheckedChange={setRenewable} label="Renovable" />
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Las sesiones no usadas no pasan al período siguiente. Se renueva vendiéndola de nuevo en el POS.
+            </p>
+          </>
+        ) : (
+        <>
         <div className="grid grid-cols-2 gap-3">
           <Input
             label="Sesiones"
@@ -163,6 +273,8 @@ function PackModal({
           onChange={(e) => setValidityDays(e.target.value)}
           placeholder="Vacío = sin vencimiento"
         />
+        </>
+        )}
         <Input
           label="Notas (opcional)"
           value={notes}
@@ -182,6 +294,7 @@ function PackModal({
           </Button>
         </div>
       </div>
+      {membershipGate.modal}
     </Modal>
   );
 }
@@ -241,6 +354,9 @@ export function ServicePacksManager() {
             >
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium text-foreground">
+                  {isMembershipPack(p) && (
+                    <BadgeCheck size={14} className="mr-1 inline text-ninja-flameSoft" aria-label="Membresía" />
+                  )}
                   {p.name}
                   {!p.is_active && (
                     <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase text-muted-foreground">
@@ -249,11 +365,7 @@ export function ServicePacksManager() {
                   )}
                 </span>
                 <span className="block text-xs text-muted-foreground">
-                  {p.sessions} {p.sessions === 1 ? "sesión" : "sesiones"} ·{" "}
-                  {formatCurrency(p.price)}
-                  {p.validity_days != null
-                    ? ` · vence a los ${p.validity_days} días`
-                    : " · sin vencimiento"}
+                  {describePack(p)} · {formatCurrency(p.price)}
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-1">

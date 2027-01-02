@@ -781,10 +781,10 @@ Objetivo: que negocios con pocos productos o servicios puedan vender en minutos 
   - [x] Recompra rápida: "repetir último servicio" o "repetir pedido frecuente". — *Botón "Repetir última venta" en `CustomerHistoryModal` → `/pos?repeat=<customerId>`: el POS carga los ítems de la última venta `completed` al carrito (precio ACTUAL del producto vía lista mostrador; omite los dados de baja con aviso; ítems libres a su precio histórico) y deja al cliente seleccionado. Mismo patrón que el cobro desde turno (`?appointment=`).*
   - [x] *Criterio:* un cliente frecuente se cobra desde su historial en menos de 3 taps. — *Verificado por flujo: en /clientes, abrir Historial (1) → "Repetir última venta" (2) → "Cobrar" (3). Migración validada por SQL (columna `preferences` write/read; query de próximos turnos sin errores).*
 
-- [~] **H41 — Paquetes, membresías y sesiones.** — *Núcleo (packs de sesiones) entregado (migración `20260608560000_service_packs.sql` aplicada en remoto vía MCP y validada por SQL). **Follow-up (NO en este hito):** membresía recurrente (cruza con suscripciones). Gift cards hechas (ADR-296, ADR-301).*
+- [x] **H41 — Paquetes, membresías y sesiones.** — *Núcleo (packs de sesiones) entregado (migración `20260608560000_service_packs.sql` aplicada en remoto vía MCP y validada por SQL). **Follow-up (NO en este hito):** membresía recurrente (cruza con suscripciones). Gift cards hechas (ADR-296, ADR-301).*
   - [x] Packs de sesiones: 4 cortes, 8 clases, 10 sesiones de estética, mantenimiento mensual. — *`service_packs` (nombre, servicio cubierto opcional, nº de sesiones, precio, validez en días, baja lógica). Gestión en Configuración → Paquetes (`ServicePacksManager`), RLS por tenant + auditoría.*
   - [x] Saldo de sesiones consumibles con vencimiento opcional. — *`customer_pack_credits` (sessions_total/used, expires_at del `validity_days`, snapshot del pack). Vender el pack acredita el saldo y consumir descuenta una sesión, vía `create_sale` (`p_extras` kind `pack`/`pack_session`, sin tocar su firma — patrón H28/H39). Validación de saldo, vencimiento y cliente obligatorio; consumo auditado (`pack_session_used`).*
-  - [ ] Membresía simple recurrente o prepaga, conectable a suscripciones/pagos después. — *Follow-up: cruza con suscripciones; no en este hito.*
+  - [x] Membresía simple recurrente o prepaga, conectable a suscripciones/pagos después. — *Prepaga hecha: schema en PRD-29 (ADR-339, `20270220110000_prd29_membresias`: pack con período, un crédito por período, pausa y vencimiento diario) y pantalla en PRD-30 (ADR-340): tipo "Membresía" en el editor de paquetes, chip "Membresía activa hasta DD/MM" con "Usar sesión" y "Renovar" en el POS, membresías en la ficha del cliente (pausar / reanudar / cancelar) y "Membresías por vencer" en Clientes; feature `membresias` (Pro). Sin débito automático: renovar es venderla de nuevo (cruzar con suscripciones queda para después).*
   - [x] Gift cards para servicios y consumos. — *Hecho (ADR-296, `20270212120000_prd08_gift_cards`): un producto `is_gift_card` emite un vale `store_credit_vouchers` con código al venderse, canjeable en cualquier venta. En el POS: vender, imprimir la tarjeta con Code 128 y consultar el saldo por código (ADR-301, `20270212170000_prd09_gift_card_lookup`, `components/giftCards/GiftCardTicketModal.tsx`).*
   - [x] *Criterio:* se vende un pack de 5 sesiones, se consume una al cobrar y queda saldo visible. — *Cumplido: en el POS se vende el pack (entra como ítem + acredita el saldo al cliente) y, al cobrar el servicio cubierto, "Usar sesión del pack (N restantes)" deja la línea en 0 y descuenta una sesión; el saldo (restantes + vencimiento) se ve en la ficha del cliente (`CustomerHistoryModal`). Validado por SQL: vender→acredita, consumir→sessions_used++, respeta saldo/vencimiento/cliente.*
 
@@ -1913,7 +1913,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F9** | 20/20 | 0 | 0 | 100% | 100% |
 | **F10** | 34/48 | 14 | 0 | 71% | 85% |
 | **F11** | 85/93 | 7 | 1 | 91% | 95% |
-| **F12** | 49/58 | 5 | 4 | 84% | 89% |
+| **F12** | 51/58 | 4 | 3 | 88% | 91% |
 | **F13** | 41/74 | 25 | 8 | 55% | 72% |
 | **F14** | 8/68 | 41 | 19 | 12% | 42% |
 | **F15** | 8/35 | 19 | 8 | 23% | 50% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 767/1351 | 305 | 279 | 57% | 68% |
+| **Total** | 769/1351 | 304 | 278 | 57% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

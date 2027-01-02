@@ -86,8 +86,10 @@ import { defaultServicePeriod } from "@/lib/catalog/mode";
 import { ServicePeriodBar } from "@/components/pos/ServicePeriodBar";
 import { ServiceLineModal } from "@/components/pos/ServiceLineModal";
 import { useMenus, useActiveMenuIds, useMenuProductIds } from "@/modules/menus/hooks";
-import { useCustomerPackCredits } from "@/modules/packs/hooks";
+import { useCustomerMemberships, useCustomerPackCredits, useServicePacks } from "@/modules/packs/hooks";
 import type { CustomerPackCredit } from "@/modules/packs/api";
+import { creditCapacity, openMemberships } from "@/modules/packs/membership";
+import { MembershipChip } from "@/components/pos/MembershipChip";
 import { MountWhenOpened } from "@/components/ui/MountWhenOpened";
 import { useTicketBranding } from "@/modules/tickets/hooks";
 import { brandDisplayName } from "@/lib/branding/businessName";
@@ -605,6 +607,16 @@ function PosPageInner() {
   const packsFeature = useFeature("packs");
   const packsEnabled = packsFeature !== false;
   const { data: packCredits } = useCustomerPackCredits(packsEnabled ? customer?.id : null, true);
+  // PRD-30 (ADR-340): membresía vigente del cliente. Se lee aunque el plan ya
+  // no tenga la feature (lo pagado se usa); "Renovar" queda con candado.
+  const membershipGate = useFeatureGate("membresias", "Membresías");
+  const { data: customerMemberships } = useCustomerMemberships(packsEnabled ? customer?.id : null);
+  const openMems = useMemo(() => openMemberships(customerMemberships), [customerMemberships]);
+  const openMembershipPackIds = useMemo(
+    () => new Set(openMems.map((m) => m.pack_id).filter((id): id is string => Boolean(id))),
+    [openMems],
+  );
+  const { data: activePacks } = useServicePacks(true, openMems.length > 0);
   const showFrequent = quickSale && !search.trim();
   const { data: topProducts } = useTopProducts(showFrequent);
   // Favoritos (H36) o teclas rápidas del diseño.
@@ -1709,7 +1721,8 @@ function PosPageInner() {
   // Packs (H41): saldo restante por crédito descontando las líneas que ya lo cubren.
   const packRemaining = useMemo(() => {
     const m = new Map<string, number>();
-    for (const c of packCredits ?? []) m.set(c.id, c.sessions_left);
+    // Ilimitada (PRD-30): sessions_left vale 1 por diseño; cubre cualquier cantidad.
+    for (const c of packCredits ?? []) m.set(c.id, creditCapacity(c));
     for (const l of lines) {
       if (l.packCreditId && m.has(l.packCreditId)) m.set(l.packCreditId, (m.get(l.packCreditId) ?? 0) - 1);
     }
@@ -1723,6 +1736,31 @@ function PosPageInner() {
       if (matches && (packRemaining.get(c.id) ?? 0) > 0) return c;
     }
     return null;
+  }
+  // PRD-30: "Usar sesión" del chip de membresía → cubre la primera línea que
+  // el crédito admite (mismo flujo que el botón de la línea).
+  function coverWithMembership(creditId: string) {
+    const c = (packCredits ?? []).find((x) => x.id === creditId);
+    if (!c) return;
+    const line = lines.find(
+      (l) =>
+        !l.packId &&
+        !l.packCreditId &&
+        !l.giftPromoId &&
+        l.unitPrice > 0 &&
+        (c.product_id == null || c.product_id === l.productId),
+    );
+    if (!line) {
+      toast({
+        title: c.product_id
+          ? "Agregá al carrito el servicio de la membresía"
+          : "Agregá un servicio al carrito para usar la sesión",
+        variant: "info",
+      });
+      return;
+    }
+    coverLineWithPack(line.lineId, c.id);
+    toast({ title: `Sesión de "${c.pack_name}" aplicada`, variant: "success" });
   }
 
   // Si el negocio exige cliente, bloquea el cobro hasta elegir uno.
@@ -2106,6 +2144,23 @@ function PosPageInner() {
       onGiftCard={giftCardsOn ? () => setGiftCardOpen(true) : undefined}
       points={pointsChip}
       onRedeemPoints={() => setPointsOpen(true)}
+      membershipSlot={
+        packsEnabled && openMems.length > 0 ? (
+          <MembershipChip
+            memberships={openMems}
+            credits={packCredits}
+            packs={activePacks}
+            remaining={packRemaining}
+            locked={membershipGate.locked}
+            onLocked={() => membershipGate.run(() => {})}
+            onUseSession={coverWithMembership}
+            onRenew={(p) => {
+              addPack(p);
+              toast({ title: `Renovación de "${p.name}" agregada`, variant: "success" });
+            }}
+          />
+        ) : null
+      }
       packsEnabled={packsEnabled}
       onSellPack={() => {
         if (!customer) {
@@ -2534,6 +2589,7 @@ function PosPageInner() {
       {quoteGate.modal}
       {orderGate.modal}
       {senasGate.modal}
+      {membershipGate.modal}
       {reserveOpen && (
         <ReserveWithDepositModal
           open={reserveOpen}
@@ -2978,6 +3034,7 @@ function PosPageInner() {
         <SellPackModal
           open={sellPackOpen}
           onOpenChange={setSellPackOpen}
+          openMembershipPackIds={openMembershipPackIds}
           onPick={(p) => {
             addPack(p);
             toast({ title: `Pack "${p.name}" agregado`, variant: "success" });

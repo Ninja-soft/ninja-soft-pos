@@ -146,11 +146,12 @@ describe.skipIf(!enabled)("PRD-25 · reparto de propinas entre profesionales", (
     ctx.saleNoTip = randomUUID();
     const base = { tenant_id: ctx.tenantA, store_id: storeA, subtotal: 5000, total: 5000, status: "completed", created_by: ctx.ownerA.id };
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const now = new Date().toISOString();
     const sales = await admin.from("sales").insert([
-      { ...base, id: ctx.saleToday, number: 925001, tip_amount: 1000, tip_method: "cash", professional_id: ctx.profs[0] },
-      { ...base, id: ctx.saleOther, number: 925002, tip_amount: 200, tip_method: "cash", professional_id: ctx.profs[1] },
+      { ...base, id: ctx.saleToday, number: 925001, tip_amount: 1000, tip_method: "cash", professional_id: ctx.profs[0], created_at: now },
+      { ...base, id: ctx.saleOther, number: 925002, tip_amount: 200, tip_method: "cash", professional_id: ctx.profs[1], created_at: now },
       { ...base, id: ctx.saleOld, number: 925003, tip_amount: 90, tip_method: "cash", professional_id: ctx.profs[2], created_at: old },
-      { ...base, id: ctx.saleNoTip, number: 925004, tip_amount: 0, professional_id: ctx.profs[0] },
+      { ...base, id: ctx.saleNoTip, number: 925004, tip_amount: 0, tip_method: null, professional_id: ctx.profs[0], created_at: now },
     ] as never);
     if (sales.error) throw sales.error;
     await setFlag(true);

@@ -17,6 +17,7 @@ import {
   escapeHtml,
   fillTemplate,
   renderBodyHtml,
+  previewModel,
   renderPreviewDocument,
   renderSubject,
   sampleVars,
@@ -216,16 +217,26 @@ describe("Configuración → Recordatorios", () => {
     expect(reminderBlockers({ flag: true, emailConfigured: false }, true)).toMatchObject({ noEmail: true, willSend: false });
   });
 
-  it("la vista previa escapa lo que se escribe (sin inyección de HTML) y va en iframe con sandbox", () => {
+  it("la vista previa muestra lo que se escribe como texto (sin inyección de HTML)", () => {
     render(<RemindersSettings />);
     const body = screen.getByLabelText("Mensaje") as HTMLTextAreaElement;
-    fireEvent.change(body, { target: { value: `<img src=x onerror="alert(1)"> Hola {{cliente}}` } });
-    const frame = screen.getByTitle(/Vista previa del email/) as HTMLIFrameElement;
-    expect(frame.getAttribute("sandbox")).toBe("");
-    const src = frame.getAttribute("srcdoc") ?? "";
-    expect(src).not.toContain("<img src=x");
-    expect(src).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt; Hola Ana Pérez");
+    fireEvent.change(body, { target: { value: `<img src=x onerror="alert(1)"> Hola {{cliente}}\n<script>x()</script>` } });
+    const preview = screen.getByTestId("reminder-preview");
+    expect(preview.querySelector("img")).toBeNull();
+    expect(preview.querySelector("script")).toBeNull();
+    expect(preview.querySelector("iframe")).toBeNull();
+    const text = screen.getByTestId("reminder-preview-body").textContent;
+    expect(text).toBe(`<img src=x onerror="alert(1)"> Hola Ana Pérez\n<script>x()</script>`);
+    // Mismo texto visible que el HTML del servidor una vez escapado.
+    expect(renderBodyHtml(`<b>{{cliente}}</b>`, { cliente: "Ana" })).toBe("&lt;b&gt;Ana&lt;/b&gt;");
+    expect(preview.textContent).toContain("No quiero recibir más recordatorios");
     expect(screen.getByTestId("reminder-preview-subject").textContent).toBe("Recordatorio de tu turno en Peluquería Sol");
+  });
+
+  it("previewModel: color y logo validados como en el servidor", () => {
+    const bad = previewModel("s", "{{cliente}}", { cliente: "<b>" }, { name: " ", accent: "red", logo_url: "javascript:x" });
+    expect(bad).toMatchObject({ bodyText: "<b>", name: "Tu negocio", accent: "#111827", logoUrl: null });
+    expect(previewModel("s", "b", {}, { name: "Sol", accent: "#00ff00", logo_url: "https://x/l.png" }).logoUrl).toBe("https://x/l.png");
   });
 
   it("insertar una variable la agrega al mensaje", () => {

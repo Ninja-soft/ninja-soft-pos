@@ -9,7 +9,7 @@ import {
   KIND_LABEL,
   KIND_VARS,
   SUBJECT_MAX,
-  renderPreviewDocument,
+  previewModel,
   sampleVars,
   templateErrors,
   unknownVars,
@@ -20,9 +20,10 @@ import {
 
 // Editor de una plantilla de recordatorio (PRD-27 · ADR-338): asunto, mensaje,
 // variables para insertar y vista previa con datos de ejemplo. La vista previa
-// se arma con el mismo escape que el servidor (_reminder_render) y se muestra
-// en un iframe con sandbox vacío (sin scripts, sin formularios, sin navegar):
-// aunque alguien escriba HTML en la plantilla, se ve como texto.
+// replica el armado de _reminder_render (marca, cuerpo, pie de baja) con nodos
+// de texto de React: nada se inyecta como HTML, así que lo que se escriba en la
+// plantilla (también etiquetas) se ve como texto, igual que en el email real,
+// donde el servidor lo escapa. Sin iframe ni dangerouslySetInnerHTML.
 export function ReminderTemplateEditor({
   kind,
   value,
@@ -47,7 +48,7 @@ export function ReminderTemplateEditor({
   const isDefault = value.subject.trim() === defaults.subject.trim() && value.body.trim() === defaults.body.trim();
 
   const preview = useMemo(
-    () => renderPreviewDocument(value.subject, value.body, sampleVars(kind, brand.name, winbackDays), brand),
+    () => previewModel(value.subject, value.body, sampleVars(kind, brand.name, winbackDays), brand),
     [value.subject, value.body, kind, brand, winbackDays],
   );
 
@@ -155,12 +156,28 @@ export function ReminderTemplateEditor({
               {preview.subject}
             </span>
           </p>
-          <iframe
-            title={`Vista previa del email: ${KIND_LABEL[kind]}`}
-            sandbox=""
-            srcDoc={`<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:12px;background:#f3f4f6">${preview.html}</body></html>`}
-            className="mt-2 h-[380px] w-full rounded-md border-0 bg-white"
-          />
+          <div
+            data-testid="reminder-preview"
+            aria-label={`Vista previa del email: ${KIND_LABEL[kind]}`}
+            role="region"
+            className="mt-2 overflow-hidden rounded-xl border border-[#e5e7eb] bg-white font-sans text-[#111827]"
+          >
+            <div className="px-5 py-4 text-center" style={{ background: preview.accent }}>
+              {preview.logoUrl && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={preview.logoUrl} alt={preview.name} className="mx-auto max-h-12" />
+              )}
+              <div className="mt-2 text-base font-bold text-white">{preview.name}</div>
+            </div>
+            <div className="whitespace-pre-wrap break-words px-5 py-5 text-[15px] leading-relaxed" data-testid="reminder-preview-body">
+              {preview.bodyText}
+            </div>
+            <div className="border-t border-[#f1f5f9] px-5 py-3 text-xs text-[#6b7280]">
+              Recibís este email porque sos cliente de {preview.name}.{" "}
+              <span className="underline">No quiero recibir más recordatorios</span>
+            </div>
+            <div className="bg-[#09051C] px-3 py-3 text-center text-[11px] text-[#9ca3af]">Enviado con NinjaPos</div>
+          </div>
         </div>
       </div>
     </div>

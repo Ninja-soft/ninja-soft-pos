@@ -152,6 +152,28 @@ export function renderPreviewDocument(
   return { subject: renderSubject(subject, vars), html };
 }
 
+/**
+ * Modelo de la vista previa para React: los mismos datos que usa
+ * renderPreviewDocument, pero el cuerpo va como TEXTO (valores sin escapar):
+ * React lo escapa al pintarlo, que es lo mismo que hace el servidor con
+ * _reminder_escape. La pantalla nunca inyecta HTML.
+ */
+export function previewModel(
+  subject: string,
+  body: string,
+  vars: Record<string, string>,
+  brand: ReminderBrand,
+): { subject: string; bodyText: string; name: string; accent: string; logoUrl: string | null } {
+  const logo = brand.logo_url?.trim() || null;
+  return {
+    subject: renderSubject(subject, vars),
+    bodyText: fillTemplate(body, vars, false),
+    name: brand.name?.trim() || "Tu negocio",
+    accent: /^#[0-9a-fA-F]{6}$/.test(brand.accent ?? "") ? (brand.accent as string) : "#111827",
+    logoUrl: logo && /^https:\/\//.test(logo) ? logo : null,
+  };
+}
+
 /** Errores de una plantilla (mismos límites que reminder_settings_save). */
 export function templateErrors(t: ReminderTemplate): { subject?: string; body?: string } {
   const e: { subject?: string; body?: string } = {};

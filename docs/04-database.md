@@ -982,6 +982,15 @@ Migración `20270213120000_prd17_importaciones_reversibles`. Recrea `import_prod
 - [x] RPC `import_revert(p_batch_id, p_apply default false)`: dry-run NJDRY; creado → baja lógica, actualizado → `before`, cambiado después (hash distinto) → omitido; idempotente; 30 días; auditoría `import_reverted`.
 - [ ] Reversión de listas, stock, sucursales, garantías y motivos, y UI "Deshacer" (PRD-18).
 
+## 8.27 Extensión H40: recordatorios automáticos por email (PRD-26, ADR-337)
+
+Migración `20270219120000_prd26_recordatorios`. No redefine funciones; reemplaza `system_emails_kind_check` (suma `reminder_appointment`, `reminder_birthday`, `reminder_winback`).
+
+- [x] `customers.reminders_opt_out` (default false) y `reminders_opt_out_at`: baja de los recordatorios (link del email o el negocio).
+- [x] `reminder_settings(tenant_id PK, enabled, appointments_enabled, appointment_hours_before 1..168, birthdays_enabled, send_hour 0..23, winback_enabled, winback_days 7..365, daily_cap 1..2000, templates jsonb, updated_by)`: apagada por defecto. Lectura del negocio (`internal_scope()` para el staff); escritura sólo por `reminder_settings_save` (dueño o encargado, feature `recordatorios_auto`, auditada).
+- [x] `reminder_log(tenant_id, customer_id, kind appointment|birthday|winback, ref_key, ref_id, recipient, status queued|sending|sent|failed|skipped, skip_reason, error, attempts, claimed_at, system_email_id, unsub_hash, sent_at)`: único `(tenant_id, customer_id, kind, ref_key)` (no se encola dos veces). Lectura del negocio + `customers.view`.
+- [x] Sólo service_role: `reminders_tick(límite)` (encola en hora de Argentina con tope diario), `reminders_claim(límite)` y `reminders_mark(id, estado, error)`; los usa la Edge `reminders_email` (pg_cron `reminders-email`, cada 15 minutos). Anon: `reminders_unsubscribe(token)`. Flag `reminders_engine` (apagado).
+
 ## 9. Migraciones iniciales sugeridas
 
 Orden recomendado de migraciones para el Hito 0:

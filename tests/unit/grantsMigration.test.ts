@@ -77,6 +77,15 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // PRD-26 (ADR-337): configuración y bitácora de recordatorios; el negocio sólo lee (escriben RPC y la Edge).
+  reminder_settings: {
+    migration: "20270219120000_prd26_recordatorios.sql",
+    sql: "revoke all on reminder_settings from anon, authenticated;\ngrant select on reminder_settings to authenticated;",
+  },
+  reminder_log: {
+    migration: "20270219120000_prd26_recordatorios.sql",
+    sql: "revoke all on reminder_log from anon, authenticated;\ngrant select on reminder_log to authenticated;",
+  },
   // PRD-20 (ADR-333): segundos y toques por venta; el cajero inserta la de su venta (RLS), nadie edita.
   pos_sale_timings: {
     migration: "20270218110000_prd20_metricas_venta.sql",

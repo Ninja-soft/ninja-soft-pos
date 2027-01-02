@@ -72,6 +72,8 @@ export async function updateSession(request: NextRequest) {
     pathname.startsWith("/pagar/") ||
     // Link de aceptación de un presupuesto (ADR-122): lo abre el cliente.
     pathname.startsWith("/presupuesto/") ||
+    // Link de baja de los recordatorios por email (PRD-26 · ADR-337).
+    pathname.startsWith("/baja/") ||
     // Portal público de desarrolladores de la API (ADR-163): docs y sandbox.
     isDevelopersPath(pathname);
 

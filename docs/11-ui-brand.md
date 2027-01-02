@@ -88,6 +88,9 @@ Para landing pública, impresos, emails. Fondo `soft-white`, surfaces blanco pur
 ### 4.3 Switch
 El cliente puede elegir tema en su admin si el flag `dark_mode_only` está `false` (default).
 
+### 4.4 Acento del negocio en el panel (PLT-04 · ADR-324)
+Con `personalizacion_marca` y un acento cargado en Configuración > Marca, el panel del negocio (no el interno ni las páginas públicas) toma ese color. `lib/theme/businessAccent.ts` calcula, **por tema**, sólo variables que ya existen: `--accent`/`--primary`/`--pos-solid` (relleno, texto encima ≥ 4.5:1 y relleno ≥ 3:1 contra fondo y tarjetas), `--pos-solid-hover`, y `--ninja-flame-soft`/`--ring` (texto, íconos y foco ≥ 4.5:1 sobre el fondo). Si el acento no llega a AA se oscurece (claros) o se aclara (oscuros) con `mix()`. **Nunca** toca `--destructive` ni `--status-*`. El usuario lo apaga en Apariencia ("Usar el color de mi negocio en el panel", default encendido). El POS sigue pisando `--pos-*` con su `pos_layout.accent`. Sin cambios en `tailwind.config.ts`.
+
 ## 5. Componentes — inventario crítico
 
 Lista de primitives obligatorios en `components/ui/`:

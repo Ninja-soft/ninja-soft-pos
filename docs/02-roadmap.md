@@ -296,7 +296,7 @@ Una sesión de venta completa: apertura de caja → 20 ventas con productos real
     - [~] *Criterio:* un tenant con el addon activo abre el chat, pide "armame un ticket con mi logo y mis colores", la IA genera la plantilla y el dueño la confirma; sin el addon, la burbuja no existe. — *El chat con contexto y el gateo de la burbuja están; la generación/aplicación de la plantilla por la IA queda pendiente.*
   - [ ] WhatsApp Business para notificaciones.
 - [~] **API pública** con OAuth para clientes Enterprise. *v1 hecha (ADR-094): credenciales OAuth2 client_credentials por negocio con alcances, secreto mostrado una vez, rotación, revocación y último uso (Configuración > Integraciones > API, sólo el dueño); `/api/v1` con productos (cursor y upsert por SKU hasta 500 con Idempotency-Key), precios, sucursales y stock por sucursal con motivo, ventas por rango (lectura) y clientes; límite por credencial; OpenAPI 3.1 en `/api/openapi.json` y `docs/api-publica.md`. Feature `api_publica` OPTIONAL sólo Enterprise con gating en el token y en cada RPC. Falta: webhooks salientes, variantes, listas de precios y aplicar las migraciones `20261109400000` a `20261109400300`.*
-- [~] **Tema visual personalizado** por tenant (logo, color de acento dentro de los límites de marca). *Logo y color de acento por negocio en `tenant_branding` (H8, gateado por `personalizacion_marca`) aplicados a tickets, emails y catálogo; falta aplicarlos al tema del panel.*
+- [x] **Tema visual personalizado** por tenant (logo, color de acento dentro de los límites de marca). *Logo y color de acento por negocio en `tenant_branding` (H8, gateado por `personalizacion_marca`) aplicados a tickets, emails y catálogo, y el acento también al tema del panel con contraste AA por tema y preferencia del usuario para apagarlo (PLT-04 · ADR-324).*
 
 ### Criterios de cierre
 - [ ] Un cliente textil puede gestionar 500 SKUs con variantes sin pasar por NinjaSoft.
@@ -1906,7 +1906,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F2** | 16/16 | 0 | 0 | 100% | 100% |
 | **F3** | 24/29 | 4 | 1 | 83% | 90% |
 | **F4** | 14/29 | 13 | 2 | 48% | 71% |
-| **F5** | 41/70 | 9 | 20 | 59% | 65% |
+| **F5** | 42/70 | 8 | 20 | 60% | 66% |
 | **F6** | 58/63 | 3 | 2 | 92% | 94% |
 | **F7** | 44/61 | 12 | 5 | 72% | 82% |
 | **F8** | 19/61 | 26 | 16 | 31% | 52% |
@@ -1927,7 +1927,7 @@ Calculado con `node scripts/roadmap-progress.mjs --write` (cuenta los checkboxes
 | **F23** | 13/15 | 2 | 0 | 87% | 93% |
 | **F24** | 44/135 | 10 | 81 | 33% | 36% |
 | **TX** | 22/27 | 5 | 0 | 81% | 91% |
-| **Total** | 764/1351 | 306 | 281 | 57% | 68% |
+| **Total** | 765/1351 | 305 | 281 | 57% | 68% |
 <!-- roadmap-progress:end -->
 
 ---

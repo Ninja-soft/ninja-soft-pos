@@ -74,7 +74,7 @@ export function SupportSettings() {
                 href={waHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className={`${linkBtn} w-full bg-[var(--pos-solid)] text-white hover:bg-[var(--pos-solid-hover)] sm:w-auto`}
+                className={`${linkBtn} w-full bg-[var(--pos-solid)] text-[color:var(--pos-on)] hover:bg-[var(--pos-solid-hover)] sm:w-auto`}
               >
                 <MessageCircle size={16} aria-hidden />
                 Escribir por WhatsApp

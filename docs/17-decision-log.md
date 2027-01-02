@@ -11877,6 +11877,49 @@ Revert del front (sin botones vuelve a ser sólo vista previa) y redeploy de `ai
 
 Migración nueva que borre la fila `shipping_oca` de `feature_flags` (cascadea los overrides); revertir el adaptador al esqueleto y redeployar `shipping`.
 
+## ADR-324: El acento del negocio pinta el tema del panel con contraste AA por tema y preferencia del usuario (PLT-04 · F5 / H8)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** H8 (`tenant_branding.accent`, `personalizacion_marca`), ADR-112 (`accentPalette`/`contrast`/`mix` de comprobantes)
+
+### Contexto
+
+El acento de la marca (`tenant_branding.accent`, gateado por `personalizacion_marca` con `trg_assert_branding_feature`) ya se usaba en tickets, emails y catálogo, pero el panel seguía con el fuego de NinjaSoft: `AppearanceProvider` no lo leía (roadmap F5, "falta aplicarlos al tema del panel"). Cualquier color que elija el dueño (un amarillo, un azul marino) tiene que leerse en los cuatro temas (Void, Noir, Lavanda, Arena).
+
+### Decisión
+
+1. **Paleta pura por tema** (`lib/theme/businessAccent.ts`, reusa `accentPalette`, `contrast` y `mix` de `lib/invoices/style.ts`). Para cada tema mide contra sus superficies opacas (fondo y popover en oscuros; fondo y tarjeta blanca en claros):
+   - **Relleno** (`--accent`, `--primary`, `--pos-solid`): ≥ 3:1 contra las superficies (WCAG 1.4.11) y una tinta con ≥ 4.5:1 encima (`--accent-foreground`, `--primary-foreground`, `--pos-on`): blanco si llega, si no `#141414` (un amarillo queda amarillo con texto oscuro). Si ninguna llega, el relleno se aleja del fondo (aclara en oscuros, oscurece en claros) con `mix()` hasta que pase; converge porque alejarse del fondo sólo mejora la tinta del lado opuesto.
+   - **Hover** (`--pos-solid-hover`): un paso alejándose de la tinta (el contraste del texto sube).
+   - **Texto/ícono/foco** (`--ninja-flame-soft` en tripleta RGB, `--ring`): ≥ 4.5:1 sobre el fondo, con el mismo ajuste.
+2. **Sólo variables existentes**, inyectadas en una `<style id="ns-business-accent">` con reglas `html[data-theme="…"]` (especificidad 0,1,1: gana a `:root` y `[data-theme]` de `globals.css`) — cambiar de tema no recalcula nada. **`tailwind.config.ts` no se toca.** **Nunca** se pisan `--destructive` ni `--status-*`: el acento no reemplaza los colores de error/éxito.
+3. **Dónde:** `BusinessAccentSync` vive en `AppShell` (panel del negocio). No corre en `/internal` ni en páginas públicas; al desmontarse vuelve el tema base. El POS sigue pisando `--pos-*` en su contenedor con `pos_layout.accent` (elección explícita por POS, gana).
+4. **Gating:** sin feature nueva. El acento es parte de `personalizacion_marca` (OPTIONAL, ya en `features`, en `plans.limits.modules`, con copy en `featureInfo.ts` y en la comparación de planes). Server-side la **escritura** ya está gateada (`trg_assert_branding_feature`); la lectura para pintar usa `useFeature("personalizacion_marca")`: un negocio que bajó de plan conserva la fila pero el panel usa el tema base. Es sólo presentación: no expone datos nuevos (la RLS de `tenant_branding` ya deja leer el acento del propio negocio).
+5. **Preferencia del usuario** "Usar el color de mi negocio en el panel" (Apariencia, default encendido): `localStorage["ninja-business-accent"]` = `on`/`off` y `users.settings.businessAccent` (cross-device, por `persistPrefs`/`PrefsLoader`). Es FLAG-OPERATIVO del usuario, no una feature de plan. Sin la feature el switch se ve deshabilitado con el motivo.
+6. Guardar la marca invalida `["business-accent"]`: el panel cambia de color al instante.
+7. **El texto sobre el relleno sale de `--pos-on`**, no de `text-white` fijo: `Button` primario, `ChoiceCard` y los CTA/píldoras sólidos del panel y del POS que usaban `bg-[var(--pos-solid)] text-white` pasan a `text-[color:var(--pos-on)]` (default `#ffffff` en `:root` y en `accentVars` del POS: sin cambio visual sin acento). Sin esto un acento amarillo dejaba texto blanco a ~1.5:1. Los de `components/internal/` no se tocan (el interno no usa el acento).
+
+### Alternativas descartadas
+
+- **`style.setProperty` en `:root`** (lo que sugería la tarjeta literal): un solo juego de valores para todos los temas; al cambiar de tema habría que recalcular. La hoja por tema resuelve eso con las mismas variables.
+- **Leer el acento en el layout del servidor** (sin parpadeo): tres consultas más por navegación (marca, gating, settings del usuario). Se deja como mejora si el parpadeo molesta.
+- **Tokens Tailwind nuevos** (`brand-*`): tocaría `tailwind.config.ts` (archivo sensible) sin necesidad.
+
+### Deuda y riesgos
+
+- **Parpadeo en la primera carga:** el primer cuadro sale con el fuego de NinjaSoft hasta que llegan gating y marca (queries con `staleTime`). No se cachea en el script anti-FOUC para no mostrar el acento de otro negocio en el mismo navegador ni en páginas públicas.
+- `--ninja-flame-soft` se usa en muchos íconos y textos de acento; con un acento verde o rojo, un ícono de acento puede parecerse a un estado. Los estados reales siguen con `--status-*`/`--destructive`.
+- Los degradados de marca fijos (`ninja-gradient`, `price-hl` "Marca") no cambian.
+- El check de `.choice-check` (SVG blanco en data-URI sobre `--pos-solid`) no puede tomar `--pos-on`: con un acento claro el tilde blanco pierde contraste (la selección igual se marca con `choice-on`). Pendiente pasarlo a una máscara.
+- El botoncito del `Switch` sigue blanco sobre el acento (el estado lo da la posición).
+
+### Verificación
+
+Capturas con Chrome headless sobre el dev server (página de muestra temporal, sin sesión ni base) de Void y Lavanda con el tema base, amarillo `#FFD21F` y marino `#111827`: en el PR. `tests/unit/plt04BusinessAccent.test.ts` (19 casos): el amarillo `#FFD21F` queda AA sobre `ninja-dark` con tinta oscura y se oscurece hasta AA en el tema claro; un acento casi negro se aclara en `ninja-dark`; 13 acentos (los 12 presets de Marca más blanco, negro y gris) cumplen texto ≥ 4.5, relleno ≥ 3, tinta y hover ≥ 4.5 en los cuatro temas; acento inválido → tema base; la hoja sólo define variables existentes y nunca `--destructive`/`--status-*`.
+
+### Rollback
+
+Revertir el PR (sin migración). Para apagarlo sin deploy: cada usuario con el switch; a nivel negocio, sacar `personalizacion_marca` del plan.
+
 ---
 
 ## ADR-325: Manifiesto diario de retiro por logística y sucursal, PDF del cliente con el motor de remitos y sólo datos de `shipments` (LOG-05 · H124 / F19)

@@ -16,7 +16,7 @@ export default function NotFound() {
       </div>
       <Link
         href="/"
-        className="inline-flex h-11 items-center justify-center rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-white transition-colors hover:bg-[var(--pos-solid-hover)]"
+        className="inline-flex h-11 items-center justify-center rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-[color:var(--pos-on)] transition-colors hover:bg-[var(--pos-solid-hover)]"
       >
         Ir al inicio
       </Link>

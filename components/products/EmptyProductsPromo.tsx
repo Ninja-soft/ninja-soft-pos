@@ -46,7 +46,7 @@ export function EmptyProductsPromo() {
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Link
               href="/tiendita"
-              className="inline-flex items-center gap-2 rounded-lg bg-[var(--pos-solid)] px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[var(--pos-solid-hover)]"
+              className="inline-flex items-center gap-2 rounded-lg bg-[var(--pos-solid)] px-5 py-3 text-sm font-bold text-[color:var(--pos-on)] transition-colors hover:bg-[var(--pos-solid-hover)]"
             >
               <Store size={17} />
               Ir a la Tiendita

@@ -36,7 +36,7 @@ export function ChoiceDot({
         "grid h-[18px] w-[18px] shrink-0 place-items-center transition",
         multiple ? "rounded-md" : "rounded-full",
         selected
-          ? "bg-[var(--pos-solid)] text-white"
+          ? "bg-[var(--pos-solid)] text-[color:var(--pos-on)]"
           : "border border-muted-foreground/40 bg-background",
         className,
       )}

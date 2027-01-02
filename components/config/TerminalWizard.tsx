@@ -358,7 +358,7 @@ export function TerminalWizard({
                 <span
                   className={cn(
                     "grid h-4 w-4 place-items-center rounded-full text-[10px] font-bold",
-                    done ? "bg-[var(--pos-solid)] text-white" : current ? "bg-foreground text-background" : "bg-muted",
+                    done ? "bg-[var(--pos-solid)] text-[color:var(--pos-on)]" : current ? "bg-foreground text-background" : "bg-muted",
                   )}
                   aria-hidden
                 >
@@ -389,7 +389,7 @@ export function TerminalWizard({
         <Link
           href={"/configuracion?seccion=posnet" as never}
           onClick={onClose}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-white transition-colors hover:bg-[var(--pos-solid-hover)]"
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pos-solid)] px-5 text-sm font-semibold text-[color:var(--pos-on)] transition-colors hover:bg-[var(--pos-solid-hover)]"
         >
           Ir a Tarjeta en posnet <ArrowRight size={15} />
         </Link>

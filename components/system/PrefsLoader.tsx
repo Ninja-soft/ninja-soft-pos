@@ -23,7 +23,7 @@ import { loadRemotePrefs, readLocalPrefs } from "@/lib/theme/preferences";
 // podían pisar el valor remoto con el viejo (tema o fuente que "vuelve").
 export function PrefsLoader() {
   const { setTheme } = useTheme();
-  const { setDisplay, setPrice, setBg, setPriceAccent } = useAppearance();
+  const { setDisplay, setPrice, setBg, setPriceAccent, setBusinessAccent } = useAppearance();
 
   useEffect(() => {
     let cancelled = false;
@@ -47,11 +47,14 @@ export function PrefsLoader() {
       if (p.priceAccent && p.priceAccent !== local.priceAccent && p.priceAccent in PRICE_ACCENTS) {
         setPriceAccent(p.priceAccent as PriceAccent, quiet);
       }
+      if ((p.businessAccent === "on" || p.businessAccent === "off") && p.businessAccent !== local.businessAccent) {
+        setBusinessAccent(p.businessAccent === "on", quiet);
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [setTheme, setDisplay, setPrice, setBg, setPriceAccent]);
+  }, [setTheme, setDisplay, setPrice, setBg, setPriceAccent, setBusinessAccent]);
 
   return null;
 }

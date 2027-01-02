@@ -12763,6 +12763,13 @@
     },
     {
       "anon": false,
+      "authenticated": true,
+      "config": "search_path=public, pg_temp",
+      "secdef": false,
+      "sig": "shipping_cost_report(p_from timestamp with time zone, p_to timestamp with time zone, p_store uuid)"
+    },
+    {
+      "anon": false,
       "authenticated": false,
       "config": "search_path=public, pg_temp",
       "secdef": true,

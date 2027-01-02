@@ -12,6 +12,7 @@ Versionado: [Semver](https://semver.org/lang/es/).
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
 ### Added
+- **Reportes · Costo de envío por logística y sucursal (LOG-06 · ADR-326).** En Reportes, sección **Costo de envío**: para el período y la sucursal elegidos, lo que se le cobró al cliente (renglón Envío de la venta, una vez por venta) contra lo que cobra cada logística (costo de la cotización guardada en el envío), la diferencia y los envíos sin cobro o sin costo, con **Exportar XLSX**. Sólo dueño o encargado; el encargado ve sus sucursales. Lee sólo datos guardados, no llama a la logística. Parte de Envíos (Pro+). Migración `20270217120000_log06_costo_envio` (RPC `shipping_cost_report`, SECURITY INVOKER); sin Edges.
 - **Envíos · Manifiesto del día por logística y sucursal (LOG-05 · ADR-325).** En Envíos, **Manifiesto del día**: se elige logística, sucursal y fecha y se descarga un PDF A4 con los envíos creados ese día (hora de Argentina) para esa logística y sucursal, su seguimiento, destinatario, destino, bultos, peso y valor declarado, los totales y la firma de quien retira. Quedan afuera borradores, cotizados, cancelados y con error. Sale por el mismo motor de PDF que los remitos y lee sólo los envíos guardados (RLS del negocio y la sucursal); no llama a la logística ni agenda el retiro. Parte de Envíos (Pro+). Sin migración ni Edges.
 
 ---

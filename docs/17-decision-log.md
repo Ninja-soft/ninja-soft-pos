@@ -11914,3 +11914,43 @@ Al entregar los paquetes al chofer de la logística el negocio necesita una hoja
 ### Rollback
 
 Revertir el PR (sólo frontend).
+
+## ADR-326: Reporte de costo de envío en Reportes: cobrado al cliente contra costo de la logística por logística y sucursal, RPC `shipping_cost_report` SECURITY INVOKER y export XLSX (LOG-06 · H124 / F19)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217120000_log06_costo_envio` (sin aplicar) · **Edge:** ninguna · **Base:** ADR-103 (envíos y logística), ADR-146 (renglón "Envío" de la venta), ADR-149 L0 (un solo costo de envío), ADR-325 (manifiesto: mismos estados excluidos y lectura con la RLS del usuario), ADR-099 (reporte de comisiones estimadas: rol y patrón de sección)
+
+### Contexto
+
+El dueño no sabía si lo que le cobra al cliente por el envío cubre lo que le cobra la logística. Los dos datos ya están guardados: el renglón "Envío" que arma `pos_sale_create_fulfilled` en la venta (ADR-146) y el costo de la cotización elegida en `shipments.quoted_cost` (y en `quote.cost`). Faltaba cruzarlos.
+
+### Decisión
+
+1. **RPC `shipping_cost_report(p_from timestamptz, p_to timestamptz, p_store uuid default null)`**, STABLE, **SECURITY INVOKER** (la RLS del usuario: `shipments_select` acota negocio y sucursales permitidas; `sales` y `sale_items`, lo suyo), `search_path` fijo. Además filtra `tenant_id = current_tenant_id()` y, con `p_store`, `report_store_filter` exige que la sucursal sea del negocio y del usuario (si no, `forbidden`). Devuelve una fila por logística y sucursal: envíos, cobrado, costo de la logística, diferencia, envíos sin cobro y sin costo guardado.
+2. **Qué entra:** envíos del negocio, sin baja lógica, creados en `[p_from, p_to)` (los límites de día de Argentina que ya usa Reportes, PRD-72) y fuera de `draft`, `quoted`, `cancelled` y `error` (nunca se entregaron a la logística; mismo criterio que el manifiesto, ADR-325). Período de hasta 367 días (`range_too_long`); fin antes del inicio, `invalid_range`.
+3. **Cobrado:** suma del renglón "Envío" (`sale_items` sin producto, `product_name = 'Envío'`) de la venta enganchada, sólo si la venta está completada. Si una venta tiene varios envíos (entregas partidas), el cobro va **una sola vez**, al primer envío activo por alta; los demás cuentan 0 (no "sin cobro"). Envío sin venta, o con la venta anulada, cuenta como "sin cobro".
+4. **Costo de la logística:** `quoted_cost`, o `quote ->> 'cost'` si falta. Sin ninguno cuenta como "sin costo" y suma 0. **No se llama a ninguna API de carrier.**
+5. **Quién:** dueño o encargado (`member_role_in`), como el reporte de comisiones (son montos del negocio); cajero y viewer reciben `forbidden` y la sección no se muestra. El encargado con sucursales asignadas ve sólo las suyas (RLS + `report_store_filter`).
+6. **Gating:** es un reporte de la feature `envios` (OPTIONAL, Pro+, ADR-103), no una feature nueva: la RPC exige `tenant_has_feature_for(tenant, 'envios')` antes de leer (`feature_not_in_plan: envios`) y la sección muestra el candado sin la feature. No se agrega key a `features` ni a `plans.limits.modules`.
+7. **UI:** sección **Costo de envío** en Reportes (`components/reports/ShippingCostSection.tsx`, al pie de la grilla), con el período y la sucursal del chip del panel; tabla por logística y sucursal, resumen, avisos de envíos sin cobro o sin costo y **Exportar XLSX** (`exportXlsx`, hoja "Costo de envío" con totales). Cálculo y hoja en `lib/shipping/costReport.ts` (puro).
+8. **Permisos:** `revoke all ... from public, anon` y `grant execute ... to authenticated`; entrada en `supabase/security/grants.expected.json` (`secdef: false`). Es STABLE: no entra al manifiesto de RPC de escritura. Sólo lectura: sin auditoría.
+
+### Alternativas descartadas
+
+- **SECURITY DEFINER como `payment_fees_report`:** la tarjeta pide INVOKER y la RLS de `shipments` ya da negocio y sucursal (el mismo camino que el manifiesto).
+- **Agregar en el cliente leyendo `shipments` y `sale_items`:** dos lecturas grandes y la regla de "una vez por venta" repartida en el front.
+- **Costo real del carrier por API o por factura:** fuera de la tarjeta (sólo datos guardados). La cotización es lo que se eligió al dar de alta.
+
+### Deuda y riesgos
+
+- El costo es el de la **cotización guardada**, no el facturado por la logística (recargos, reajustes por peso real). Cuando haya conciliación de facturas del carrier, sumar esa columna.
+- Envíos de Mercado Libre: lo que pagó el comprador vive en `ml_orders` y no se cruza todavía; cuentan como "sin cobro" si no tienen venta con renglón Envío.
+- El cobrado depende del nombre del renglón (`'Envío'`, que arma el servidor desde ADR-146). Si ese renglón cambia de nombre o pasa a una columna propia, actualizar la RPC.
+- Sin migración aplicada la sección muestra "Falta aplicar la migración de Envíos en la base".
+
+### Verificación
+
+`tests/unit/shippingCostReport.test.ts` (normalización de numeric, basura, totales, redondeo a centavos, hoja XLSX, mensajes y contrato de la migración: INVOKER, rol y feature antes de leer, grants). `tests/integration/rls-costo-envio.test.ts` contra la base local: una vez por venta, venta anulada, costo de la cotización, estados excluidos, baja lógica y fuera del período, filtro por sucursal, encargado de una sucursal, cajero y viewer `forbidden`, sucursal ajena `forbidden`, negocio sin `envios` `feature_not_in_plan`, rangos inválidos y anónimo.
+
+### Rollback
+
+Revertir el PR y `drop function if exists shipping_cost_report(timestamptz, timestamptz, uuid);` (no escribe datos).

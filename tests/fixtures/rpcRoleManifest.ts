@@ -476,6 +476,8 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "register_heartbeat(p_register_id uuid, p_info jsonb, p_app_version text)": { min: "member", note: "Telemetría de la caja (quién la está usando): cualquier miembro con acceso a la sucursal; no mueve dinero ni stock (OPS-27b)." },
   "register_production(p_product_id uuid, p_qty numeric, p_notes text, p_store_id uuid)": { min: "cashier" },
   "register_stock_waste(p_product_id uuid, p_qty numeric, p_loss_reason text, p_notes text, p_store_id uuid)": { min: "cashier" },
+  "reminder_settings_save(p jsonb)": { min: "manager", note: "PRD-26: dueño o encargado (is_tenant_manager); además exige la feature recordatorios_auto." },
+  "reminders_unsubscribe(p_token text)": { min: "token", note: "PRD-26: link de baja del email; token de 64 hex (sha256 en reminder_log), rate limit por IP y por token." },
   "remito_config_save(p_config jsonb)": { min: "manager" },
   "remito_issue(p_id uuid, p_data jsonb)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta invalid_remito antes del guard de rol; falta probarla con una entidad real." },
   "remito_update(p_id uuid, p_data jsonb)": { min: "cashier", viewer: "datos", note: "Con IDs de relleno contesta remito_not_found antes del guard de rol; falta probarla con una entidad real." },

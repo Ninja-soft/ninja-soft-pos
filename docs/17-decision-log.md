@@ -12222,3 +12222,46 @@ Revertir el PR (vuelve el listener en burbuja y el doble agregado en Caja rápid
 ### Rollback
 
 Revertir el PR y una migración nueva que restaure `config_field_type` de `20261121200000_nombre_fantasia.sql` y `config_field_error` de `20261026100100_balanza_cajon.sql` y borre el trigger y la función `config_overrides_invoice_style_guard`. Los overrides guardados quedan inertes (el cliente viejo los ignora).
+
+## ADR-337: Recordatorios automáticos por email (turnos, cumpleaños, te extrañamos): `reminder_log` con índice único, `reminders_tick` en hora de Argentina y Edge `reminders_email` con el email del negocio, detrás del flag `reminders_engine` (PRD-26 · H40 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270219120000_prd26_recordatorios` · **Edge:** `reminders_email` (nueva) · **Base:** ADR-156 (email del negocio y complemento NinjaSoft), ADR-176 (alertas por email, mismo patrón de cron + Edge), ADR-205 (rate limit de RPC públicas), ADR-242 (URL del cron desde `internal_cron`), ADR-268 (`ops_job_runs`)
+
+### Contexto
+
+Los recordatorios de H40 eran links manuales (`wa.me` y `mailto`, `BirthdaysModal`). La cola `system_emails` existe, pero `process_pending_emails` sólo despacha `kind = 'system'` con los proveedores de la plataforma; los emails a clientes del negocio salen con `tenant_email_smtp` (`sendTenantEmail`, como `alerts_email` y `account_reminders`). La tarjeta pide el motor (tablas, tick, baja, gating y tests); la pantalla es PRD-27 y WhatsApp PRD-28.
+
+### Decisión
+
+1. **Tres llaves, todas server-side:** flag `reminders_engine` (`feature_flags`, per_tenant, **default false**), feature de plan `recordatorios_auto` (OPTIONAL, grupo clientes, desde Pro; start no; otros planes globales copian `promociones`) y `reminder_settings.enabled` (default false). El flag tiene otra key que la feature porque `tenant_has_feature_for` toma como override de una feature el flag con su misma key. `reminders_tick` no encola sin las tres; `reminders_claim` pasa a `skipped` (`disabled`) lo encolado si alguna se apaga; `reminder_settings_save` exige la feature.
+2. **Idempotencia:** `reminder_log` con índice único `(tenant_id, customer_id, kind, ref_key)` e `insert … on conflict do nothing`. `ref_key`: turno `appt:<id>:<inicio epoch>` (si se reprograma, avisa de nuevo), cumpleaños `birthday:<año>`, te extrañamos `winback:<id de la última venta>` (uno por "ausencia"). Además `pg_try_advisory_xact_lock` en el tick (una segunda corrida simultánea sale sin hacer nada). `system_emails` no sirve de llave: se purga a los 60 días.
+3. **A lo sumo un envío por recordatorio:** la Edge toma lotes con `reminders_claim` (`queued → sending`, `FOR UPDATE SKIP LOCKED`) y marca con `reminders_mark` (sólo desde `sending`). Un envío fallado (`failed`) o interrumpido (`sending` más de 15 minutos → `failed`, `interrupted`) **no se reintenta**: con SMTP un timeout puede haber entregado el email, y un recordatorio repetido es peor que uno perdido. Lo encolado hace más de 12 horas se descarta (`expired`).
+4. **Cuándo:** todo en `America/Argentina/Buenos_Aires` (la zona fija del resto del sistema, PRD-72). Turnos `reservado` o `confirmado` que empiezan entre 30 minutos y `appointment_hours_before` (1 a 168, default 24) desde ahora. Cumpleaños: el día local, desde `send_hour` (default 10); el 29/2 sale el 28/2 en años no bisiestos. Te extrañamos (apagado por defecto): última venta completada entre `winback_days` y `winback_days + 30` días atrás, para no barrer toda la base histórica al prenderlo.
+5. **Consentimiento y destinatario:** `customers.reminders_opt_out` (default false; el negocio también puede marcarlo). Se excluyen clientes de baja, borrados, inactivos, sin email o con email inválido. La baja se vuelve a mirar al despachar. Cada email lleva un link `/baja/<token>` (dos UUID v4, 244 bits; en la base sólo el `sha256`, uno por email en `reminder_log.unsub_hash`). `reminders_unsubscribe` (anon, en `anon-allowlist.json`): rate limit 20 por IP y 5 por token cada 10 minutos sin `raise` (SEC-34), marca la baja y audita (`reminders_opt_out`). Es la función 21 de la allowlist: el umbral del advisor `anon_security_definer_function_executable` en `scripts/security-baseline.json` pasa de 20 a 21. La página pide tocar un botón: no da de baja al abrirse, porque los antivirus de correo abren los links solos.
+6. **Remitente: sólo el email del negocio** (SMTP, Resend o el complemento NinjaSoft, que descuenta su cupo con `email_addon_consume`, ADR-156). La tarjeta decía "el email del negocio si existe"; **no hay fallback al email de la plataforma**: mandaría emails de marketing de terceros con el dominio de NinjaSoft sin pasar por el cobro del complemento. Sin email configurado el tick no encola, y si se borra después la Edge marca `skipped` (`tenant_email_not_configured`). Un rechazo del complemento (cupo, addon vencido) queda `skipped` con el motivo.
+7. **Tope por negocio:** `reminder_settings.daily_cap` (1 a 2000, default 200) por día de Argentina, contando lo no omitido, más 100 por negocio y 500 en total por tick, y 60 envíos por corrida de la Edge (el resto sale en la próxima).
+8. **Plantillas:** `reminder_settings.templates` (`{appointment|birthday|winback: {subject, body}}`, asunto hasta 150 y cuerpo hasta 2000 caracteres); lo que falta usa `_reminder_default_templates()`. Variables `{{cliente}}`, `{{negocio}}`, `{{fecha}}`, `{{hora}}`, `{{servicio}}`, `{{profesional}}`, `{{con_profesional}}`, `{{dias}}`. El cuerpo se escapa entero y después se insertan los valores escapados; el asunto va sin caracteres de control. El pie con el link de baja no se puede sacar. El render es SQL (`_reminder_render`), con la marca del negocio (nombre de fantasía, color, logo `https://`).
+9. **Cron:** `reminders-email` (`4-59/15 * * * *`) → Edge `reminders_email` con la URL y los headers de `platform_secrets.internal_cron` (OPS-61); sólo dispara si hay algún negocio con `reminder_settings.enabled` o algo encolado. La Edge corre `reminders_tick`, despacha y registra la corrida en `ops_job_runs` (`withJobLog`). No hace falta ningún secreto nuevo.
+10. **RLS y grants:** `reminder_settings` y `reminder_log` sólo SELECT para `authenticated` (`tenant_id = (select current_tenant_id())` o `internal_scope()`, nunca `is_internal()`; el log además exige `customers.view`). Escribe sólo `reminder_settings_save` (dueño o encargado, `is_tenant_manager`, auditada) y las funciones del motor (`service_role`).
+
+### Alternativas descartadas
+
+- **Reintentar los fallidos con backoff** (como `process_pending_emails`): riesgo de duplicar ante un timeout después de la entrega. Se prefirió a lo sumo una vez.
+- **Despachar con `process_pending_emails`:** usa los proveedores de la plataforma; cambiarlo a email del negocio mezclaba dos circuitos.
+- **Token de baja fijo por cliente en `customers`:** una columna con default volátil reescribe la tabla y el token quedaría en claro; uno por email, hasheado, sale gratis en `reminder_log`.
+- **Un tick SQL puro por pg_cron y otra Edge de envío** (como alertas): dos jobs para una sola corrida; con uno, `ops_job_runs` registra las dos partes.
+
+### Deuda y riesgos
+
+- No hay UI (PRD-27): hoy se configura con `reminder_settings_save` y el flag desde internal.
+- Sin reintentos, una caída del SMTP del negocio pierde los recordatorios de esa corrida (quedan `failed` con el error en `reminder_log` y `system_emails`).
+- El tick recorre los clientes de cada negocio habilitado cada 15 minutos (cumpleaños y te extrañamos). Con bases grandes puede hacer falta un índice por día de cumpleaños.
+- La hora es la de Argentina para todos los negocios (igual que el resto del sistema).
+
+### Verificación
+
+`tests/unit/prd26Recordatorios.test.ts` (corrida de la Edge con puerto y transporte falsos: manda una vez, dos corridas no repiten, sin email del negocio `skipped`, cupo del complemento `skipped`, otro error `failed` sin reintento, tope por corrida; link de baja; featureInfo y comparación de planes; controles estáticos de la migración: gating, índice único, consentimiento, zona horaria, grants, escape). `tests/integration/rls-prd26-recordatorios.test.ts` (un turno a 24 h encola 1 email y correr el tick dos veces o dos a la vez no duplica; sin la feature no encola; con el flag apagado no encola; sin email, con baja, lejos o email inválido no encola; cumpleaños de hoy uno por año; claim y mark; baja por link con auditoría; configuración con permisos, feature y auditoría; RLS). `tests/unit/cronAuth.test.ts` suma `reminders_email`.
+
+### Rollback
+
+Apagar el flag `reminders_engine` corta todo sin deploy. Para sacarlo: `cron.unschedule('reminders-email')`, borrar la Edge y una migración nueva que borre las funciones del motor, `reminder_log`, `reminder_settings` y las columnas `customers.reminders_opt_out(_at)`, y restaure `system_emails_kind_check` de `20270114100000_h162_alertas`.

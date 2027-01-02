@@ -26,6 +26,7 @@
     "account_override_tokens": { "group": "tokens", "reason": "Tokens de autorización de excepciones de cuenta corriente." },
     "account_supervisor_pins": { "group": "tokens", "reason": "PIN de supervisor (hash)." },
     "api_access_tokens": { "group": "tokens", "reason": "Tokens de la API pública (hash)." },
+    "customer_qr_credentials": { "group": "tokens", "reason": "Token de la credencial QR del cliente (HW-07): sólo por customer_qr_issue / customer_qr_revoke / customer_qr_resolve." },
     "arca_platform_tickets": { "group": "tokens", "reason": "Tickets WSAA de la plataforma." },
     "arca_tickets": { "group": "tokens", "reason": "Tickets WSAA de cada negocio." },
     "channel_tokens": { "group": "tokens", "reason": "Tokens de canales de venta." },

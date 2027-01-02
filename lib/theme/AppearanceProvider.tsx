@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { persistPrefs } from "./preferences";
+import { businessAccentCss } from "./businessAccent";
 
 export type DisplayFont = "sora" | "bricolage" | "syne" | "outfit";
 export type PriceFont = "inter" | "spacemono" | "plexmono" | "jetbrains";
@@ -54,6 +55,8 @@ const KEYS = {
   price: "ninja-price",
   bg: "ninja-bg",
   priceAccent: "ninja-price-accent",
+  // PLT-04: "on" | "off" (default on) — usar el acento del negocio en el panel.
+  businessAccent: "ninja-business-accent",
 };
 const DEFAULTS = {
   display: "sora",
@@ -74,6 +77,14 @@ interface AppearanceValue {
   setPrice: (v: PriceFont, opts?: SetOpts) => void;
   setBg: (v: BgStyle, opts?: SetOpts) => void;
   setPriceAccent: (v: PriceAccent, opts?: SetOpts) => void;
+  /** PLT-04: preferencia del usuario "Usar el color de mi negocio en el panel". */
+  businessAccent: boolean;
+  setBusinessAccent: (v: boolean, opts?: SetOpts) => void;
+  /**
+   * PLT-04: acento del negocio habilitado (hex) o null (tema base). Lo llama
+   * BusinessAccentSync sólo con la feature `personalizacion_marca` activa.
+   */
+  setTenantAccent: (hex: string | null) => void;
 }
 
 const Ctx = createContext<AppearanceValue | null>(null);
@@ -99,6 +110,23 @@ function applyPriceAccent(v: PriceAccent) {
   r.style.setProperty("--price-gradient", PRICE_ACCENTS[v].gradient);
 }
 
+const BUSINESS_ACCENT_STYLE_ID = "ns-business-accent";
+
+// PLT-04: inyecta (o quita) la hoja con las variables del acento por tema.
+function applyBusinessAccent(css: string | null) {
+  let el = document.getElementById(BUSINESS_ACCENT_STYLE_ID) as HTMLStyleElement | null;
+  if (!css) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("style");
+    el.id = BUSINESS_ACCENT_STYLE_ID;
+    document.head.appendChild(el);
+  }
+  if (el.textContent !== css) el.textContent = css;
+}
+
 export function AppearanceProvider({ children }: { children: React.ReactNode }) {
   const [display, setDisplayS] = useState<DisplayFont>(DEFAULTS.display);
   const [price, setPriceS] = useState<PriceFont>(DEFAULTS.price);
@@ -106,6 +134,8 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
   const [priceAccent, setPriceAccentS] = useState<PriceAccent>(
     DEFAULTS.priceAccent,
   );
+  const [businessAccent, setBusinessAccentS] = useState(true);
+  const [tenantAccent, setTenantAccentS] = useState<string | null>(null);
 
   useEffect(() => {
     const d = localStorage.getItem(KEYS.display) as DisplayFont | null;
@@ -116,7 +146,14 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     if (p && p in PRICE_FONTS) setPriceS(p);
     if (b && b in BG_STYLES) setBgS(b);
     if (a && a in PRICE_ACCENTS) setPriceAccentS(a);
+    if (localStorage.getItem(KEYS.businessAccent) === "off") setBusinessAccentS(false);
   }, []);
+
+  // El acento sólo se aplica con la preferencia encendida y un acento válido;
+  // si no, queda el tema base.
+  useEffect(() => {
+    applyBusinessAccent(businessAccent ? businessAccentCss(tenantAccent) : null);
+  }, [businessAccent, tenantAccent]);
 
   const setDisplay = useCallback((v: DisplayFont, opts?: SetOpts) => {
     setDisplayS(v);
@@ -143,6 +180,15 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     if (opts?.persist !== false) void persistPrefs();
   }, []);
 
+  const setBusinessAccent = useCallback((v: boolean, opts?: SetOpts) => {
+    setBusinessAccentS(v);
+    try { localStorage.setItem(KEYS.businessAccent, v ? "on" : "off"); } catch {}
+    if (opts?.persist !== false) void persistPrefs();
+  }, []);
+  const setTenantAccent = useCallback((hex: string | null) => {
+    setTenantAccentS(hex);
+  }, []);
+
   return (
     <Ctx.Provider
       value={{
@@ -154,6 +200,9 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
         setPrice,
         setBg,
         setPriceAccent,
+        businessAccent,
+        setBusinessAccent,
+        setTenantAccent,
       }}
     >
       {children}

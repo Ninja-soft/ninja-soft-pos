@@ -97,3 +97,40 @@ describe("handlePosCodeScan (HW-06)", () => {
     expect(d.notify).toHaveBeenCalledWith(POS_CODE_COPY.failed, "error");
   });
 });
+
+describe("handlePosCodeScan · credencial del cliente (HW-07)", () => {
+  const TOKEN = "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
+
+  it("asocia al cliente del negocio al carrito", async () => {
+    const resolveCustomerQr = vi.fn(async () => ({ id: "c-1", name: "Ana" }));
+    const attachCustomer = vi.fn();
+    const d = deps({ resolveCustomerQr, attachCustomer });
+    expect(await handlePosCodeScan(`NSP1:cu:${TOKEN}`, d)).toBe(true);
+    expect(resolveCustomerQr).toHaveBeenCalledWith(TOKEN);
+    expect(attachCustomer).toHaveBeenCalledWith({ id: "c-1", name: "Ana" });
+    expect(d.notify).toHaveBeenCalledWith(`${POS_CODE_COPY.customerAttached}: Ana`, "info");
+  });
+
+  it("un token inexistente, revocado o de otro negocio da el mismo error genérico", async () => {
+    const attachCustomer = vi.fn();
+    const d = deps({ resolveCustomerQr: vi.fn(async () => null), attachCustomer });
+    expect(await handlePosCodeScan(`NSP1:cu:${TOKEN}`, d)).toBe(true);
+    expect(attachCustomer).not.toHaveBeenCalled();
+    expect(d.notify).toHaveBeenCalledWith("Cliente no encontrado", "error");
+    expect(d.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("sin conexión no intenta resolver", async () => {
+    const resolveCustomerQr = vi.fn(async () => ({ id: "c-1", name: "Ana" }));
+    const d = deps({ offline: true, resolveCustomerQr, attachCustomer: vi.fn() });
+    expect(await handlePosCodeScan(`NSP1:cu:${TOKEN}`, d)).toBe(true);
+    expect(resolveCustomerQr).not.toHaveBeenCalled();
+    expect(d.notify).toHaveBeenCalledWith(POS_CODE_COPY.customerOffline, "error");
+  });
+
+  it("si la RPC falla no se busca como producto", async () => {
+    const d = deps({ resolveCustomerQr: vi.fn(async () => Promise.reject(new Error("boom"))), attachCustomer: vi.fn() });
+    expect(await handlePosCodeScan(`NSP1:cu:${TOKEN}`, d)).toBe(true);
+    expect(d.notify).toHaveBeenCalledWith(POS_CODE_COPY.customerFailed, "error");
+  });
+});

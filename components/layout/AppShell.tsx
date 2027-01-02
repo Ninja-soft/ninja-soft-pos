@@ -131,6 +131,7 @@ import { useBranchTabTitle, useCrossContextNotice } from "@/modules/branches/cro
 import { SupervisorPinHost } from "@/components/security/SupervisorPinHost";
 import { StaffAccessGate, TenantClaimHealer } from "@/components/staff/StaffAccessGate";
 import { HelpButton } from "@/components/help/HelpPanel";
+import { BusinessAccentSync } from "@/components/system/BusinessAccentSync";
 
 // Burbuja del asistente IA en su propio chunk: no pesa en la primera carga.
 const AssistantBubble = dynamic(
@@ -1008,6 +1009,7 @@ export function AppShell({
       <RememberBusiness />
       <StaffAccessGate email={email} />
       <SupervisorPinHost />
+      <BusinessAccentSync />
       {onPos ? (
         <aside className="sticky top-0 hidden h-dvh w-14 shrink-0 flex-col items-center gap-2 border-r border-border bg-background/60 py-3 glass-blur lg:flex">
           <button

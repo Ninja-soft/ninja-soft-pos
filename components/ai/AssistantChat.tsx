@@ -596,7 +596,7 @@ function ChatBody({
             {messages.map((m, i) =>
               m.role === "user" ? (
                 <div key={i} className="ai-msg-in flex justify-end pl-10">
-                  <div className="whitespace-pre-wrap break-words rounded-lg rounded-br-sm bg-[var(--pos-solid)] px-4 py-2.5 text-[15px] leading-relaxed text-white sm:text-[14.5px]">
+                  <div className="whitespace-pre-wrap break-words rounded-lg rounded-br-sm bg-[var(--pos-solid)] px-4 py-2.5 text-[15px] leading-relaxed text-[color:var(--pos-on)] sm:text-[14.5px]">
                     {m.content}
                   </div>
                 </div>
@@ -686,7 +686,7 @@ function ChatBody({
             className={cn(
               "grid h-9 w-9 shrink-0 place-items-center rounded-md outline-none transition focus-visible:ring-2 focus-visible:ring-ninja-flame focus-visible:ring-offset-2 focus-visible:ring-offset-popover active:scale-90",
               canSend
-                ? "bg-[var(--pos-solid)] text-white"
+                ? "bg-[var(--pos-solid)] text-[color:var(--pos-on)]"
                 : "bg-ninja-slate/20 text-muted-foreground",
             )}
           >
@@ -816,7 +816,7 @@ const CtaLink = forwardRef<HTMLAnchorElement, { onClick: () => void }>(
         ref={ref}
         href={"/dashboard-team" as never}
         onClick={onClick}
-        className="flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[var(--pos-solid)] text-[15px] font-semibold text-white outline-none transition-colors hover:bg-[var(--pos-solid-hover)] focus-visible:ring-2 focus-visible:ring-ninja-flame focus-visible:ring-offset-2 focus-visible:ring-offset-popover active:scale-[0.98]"
+        className="flex h-12 w-full items-center justify-center gap-2 rounded-lg bg-[var(--pos-solid)] text-[15px] font-semibold text-[color:var(--pos-on)] outline-none transition-colors hover:bg-[var(--pos-solid-hover)] focus-visible:ring-2 focus-visible:ring-ninja-flame focus-visible:ring-offset-2 focus-visible:ring-offset-popover active:scale-[0.98]"
       >
         <Sparkles size={17} /> Contratar Asistente IA
       </Link>

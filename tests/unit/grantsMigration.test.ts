@@ -77,6 +77,11 @@ const sec67Revoked = (): Set<string> =>
  * grants: no existían en el objetivo de SEC-07, así que se sacan al comparar.
  */
 const POST_SEC07_NEW_TABLES: Record<string, { migration: string; sql: string }> = {
+  // HW-07 (ADR-327): credenciales QR de clientes; sólo por RPC SECURITY DEFINER.
+  customer_qr_credentials: {
+    migration: "20270217130000_hw07_qr_cliente.sql",
+    sql: "revoke all on customer_qr_credentials from anon, authenticated;",
+  },
   // PRD-17 (ADR-306): lotes de importación reversibles; dueño / encargado leen (escriben las RPC).
   import_batches: {
     migration: "20270213120000_prd17_importaciones_reversibles.sql",

@@ -344,7 +344,7 @@ function ManualRow({
             {on && (
               <span
                 aria-hidden
-                className="absolute right-1.5 top-1.5 grid h-4 w-4 place-items-center rounded-full bg-[var(--pos-solid)] text-white"
+                className="absolute right-1.5 top-1.5 grid h-4 w-4 place-items-center rounded-full bg-[var(--pos-solid)] text-[color:var(--pos-on)]"
               >
                 <Check size={10} strokeWidth={3.5} />
               </span>
@@ -453,7 +453,7 @@ function Tile({
         <span
           aria-hidden
           className={cn(
-            "grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[var(--pos-solid)] text-white",
+            "grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[var(--pos-solid)] text-[color:var(--pos-on)]",
             !list && "absolute right-2 top-2",
           )}
         >
@@ -536,7 +536,7 @@ function BrandRow({
               )}
             >
               {on ? (
-                <span className="grid h-4 w-4 place-items-center rounded-full bg-[var(--pos-solid)] text-white">
+                <span className="grid h-4 w-4 place-items-center rounded-full bg-[var(--pos-solid)] text-[color:var(--pos-on)]">
                   <Check size={10} strokeWidth={3.5} />
                 </span>
               ) : (

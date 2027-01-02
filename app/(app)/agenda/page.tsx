@@ -108,10 +108,13 @@ export default function AgendaPage() {
       ? formatDayLong(anchor)
       : `${formatDayShort(startOfWeek(anchor))} – ${formatDayShort(addDays(startOfWeek(anchor), 6))}`;
 
-  // Detalle: nombre del profesional del turno (para el modal).
+  // Detalle: la versión fresca del turno (tras confirmar o iniciar, el modal
+  // muestra el estado nuevo y el botón Cobrar sin cerrar y reabrir, PRD-24).
+  const liveDetail = detail ? (appointments ?? []).find((a) => a.id === detail.id) ?? detail : null;
+  // Nombre del profesional del turno (para el modal).
   const detailProfName =
-    detail?.professional_id
-      ? (professionals ?? []).find((p) => p.id === detail.professional_id)?.name ?? null
+    liveDetail?.professional_id
+      ? (professionals ?? []).find((p) => p.id === liveDetail.professional_id)?.name ?? null
       : null;
 
   function openNewAt(startsAt: Date, professionalId: string | null, resourceId?: string | null) {
@@ -360,7 +363,7 @@ export default function AgendaPage() {
         resourcesEnabled={resourcesOn}
       />
       <AppointmentDetailModal
-        appointment={detail}
+        appointment={liveDetail}
         professionalName={detailProfName}
         onClose={() => setDetail(null)}
         onEdit={openEdit}

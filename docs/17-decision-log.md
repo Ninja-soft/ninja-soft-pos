@@ -11876,3 +11876,239 @@ Revert del front (sin botones vuelve a ser sólo vista previa) y redeploy de `ai
 ### Rollback
 
 Migración nueva que borre la fila `shipping_oca` de `feature_flags` (cascadea los overrides); revertir el adaptador al esqueleto y redeployar `shipping`.
+
+## ADR-324: El acento del negocio pinta el tema del panel con contraste AA por tema y preferencia del usuario (PLT-04 · F5 / H8)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** H8 (`tenant_branding.accent`, `personalizacion_marca`), ADR-112 (`accentPalette`/`contrast`/`mix` de comprobantes)
+
+### Contexto
+
+El acento de la marca (`tenant_branding.accent`, gateado por `personalizacion_marca` con `trg_assert_branding_feature`) ya se usaba en tickets, emails y catálogo, pero el panel seguía con el fuego de NinjaSoft: `AppearanceProvider` no lo leía (roadmap F5, "falta aplicarlos al tema del panel"). Cualquier color que elija el dueño (un amarillo, un azul marino) tiene que leerse en los cuatro temas (Void, Noir, Lavanda, Arena).
+
+### Decisión
+
+1. **Paleta pura por tema** (`lib/theme/businessAccent.ts`, reusa `accentPalette`, `contrast` y `mix` de `lib/invoices/style.ts`). Para cada tema mide contra sus superficies opacas (fondo y popover en oscuros; fondo y tarjeta blanca en claros):
+   - **Relleno** (`--accent`, `--primary`, `--pos-solid`): ≥ 3:1 contra las superficies (WCAG 1.4.11) y una tinta con ≥ 4.5:1 encima (`--accent-foreground`, `--primary-foreground`, `--pos-on`): blanco si llega, si no `#141414` (un amarillo queda amarillo con texto oscuro). Si ninguna llega, el relleno se aleja del fondo (aclara en oscuros, oscurece en claros) con `mix()` hasta que pase; converge porque alejarse del fondo sólo mejora la tinta del lado opuesto.
+   - **Hover** (`--pos-solid-hover`): un paso alejándose de la tinta (el contraste del texto sube).
+   - **Texto/ícono/foco** (`--ninja-flame-soft` en tripleta RGB, `--ring`): ≥ 4.5:1 sobre el fondo, con el mismo ajuste.
+2. **Sólo variables existentes**, inyectadas en una `<style id="ns-business-accent">` con reglas `html[data-theme="…"]` (especificidad 0,1,1: gana a `:root` y `[data-theme]` de `globals.css`) — cambiar de tema no recalcula nada. **`tailwind.config.ts` no se toca.** **Nunca** se pisan `--destructive` ni `--status-*`: el acento no reemplaza los colores de error/éxito.
+3. **Dónde:** `BusinessAccentSync` vive en `AppShell` (panel del negocio). No corre en `/internal` ni en páginas públicas; al desmontarse vuelve el tema base. El POS sigue pisando `--pos-*` en su contenedor con `pos_layout.accent` (elección explícita por POS, gana).
+4. **Gating:** sin feature nueva. El acento es parte de `personalizacion_marca` (OPTIONAL, ya en `features`, en `plans.limits.modules`, con copy en `featureInfo.ts` y en la comparación de planes). Server-side la **escritura** ya está gateada (`trg_assert_branding_feature`); la lectura para pintar usa `useFeature("personalizacion_marca")`: un negocio que bajó de plan conserva la fila pero el panel usa el tema base. Es sólo presentación: no expone datos nuevos (la RLS de `tenant_branding` ya deja leer el acento del propio negocio).
+5. **Preferencia del usuario** "Usar el color de mi negocio en el panel" (Apariencia, default encendido): `localStorage["ninja-business-accent"]` = `on`/`off` y `users.settings.businessAccent` (cross-device, por `persistPrefs`/`PrefsLoader`). Es FLAG-OPERATIVO del usuario, no una feature de plan. Sin la feature el switch se ve deshabilitado con el motivo.
+6. Guardar la marca invalida `["business-accent"]`: el panel cambia de color al instante.
+7. **El texto sobre el relleno sale de `--pos-on`**, no de `text-white` fijo: `Button` primario, `ChoiceCard` y los CTA/píldoras sólidos del panel y del POS que usaban `bg-[var(--pos-solid)] text-white` pasan a `text-[color:var(--pos-on)]` (default `#ffffff` en `:root` y en `accentVars` del POS: sin cambio visual sin acento). Sin esto un acento amarillo dejaba texto blanco a ~1.5:1. Los de `components/internal/` no se tocan (el interno no usa el acento).
+
+### Alternativas descartadas
+
+- **`style.setProperty` en `:root`** (lo que sugería la tarjeta literal): un solo juego de valores para todos los temas; al cambiar de tema habría que recalcular. La hoja por tema resuelve eso con las mismas variables.
+- **Leer el acento en el layout del servidor** (sin parpadeo): tres consultas más por navegación (marca, gating, settings del usuario). Se deja como mejora si el parpadeo molesta.
+- **Tokens Tailwind nuevos** (`brand-*`): tocaría `tailwind.config.ts` (archivo sensible) sin necesidad.
+
+### Deuda y riesgos
+
+- **Parpadeo en la primera carga:** el primer cuadro sale con el fuego de NinjaSoft hasta que llegan gating y marca (queries con `staleTime`). No se cachea en el script anti-FOUC para no mostrar el acento de otro negocio en el mismo navegador ni en páginas públicas.
+- `--ninja-flame-soft` se usa en muchos íconos y textos de acento; con un acento verde o rojo, un ícono de acento puede parecerse a un estado. Los estados reales siguen con `--status-*`/`--destructive`.
+- Los degradados de marca fijos (`ninja-gradient`, `price-hl` "Marca") no cambian.
+- El check de `.choice-check` (SVG blanco en data-URI sobre `--pos-solid`) no puede tomar `--pos-on`: con un acento claro el tilde blanco pierde contraste (la selección igual se marca con `choice-on`). Pendiente pasarlo a una máscara.
+- El botoncito del `Switch` sigue blanco sobre el acento (el estado lo da la posición).
+
+### Verificación
+
+Capturas con Chrome headless sobre el dev server (página de muestra temporal, sin sesión ni base) de Void y Lavanda con el tema base, amarillo `#FFD21F` y marino `#111827`: en el PR. `tests/unit/plt04BusinessAccent.test.ts` (19 casos): el amarillo `#FFD21F` queda AA sobre `ninja-dark` con tinta oscura y se oscurece hasta AA en el tema claro; un acento casi negro se aclara en `ninja-dark`; 13 acentos (los 12 presets de Marca más blanco, negro y gris) cumplen texto ≥ 4.5, relleno ≥ 3, tinta y hover ≥ 4.5 en los cuatro temas; acento inválido → tema base; la hoja sólo define variables existentes y nunca `--destructive`/`--status-*`.
+
+### Rollback
+
+Revertir el PR (sin migración). Para apagarlo sin deploy: cada usuario con el switch; a nivel negocio, sacar `personalizacion_marca` del plan.
+
+---
+
+## ADR-325: Manifiesto diario de retiro por logística y sucursal, PDF del cliente con el motor de remitos y sólo datos de `shipments` (LOG-05 · H124 / F19)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** ninguna · **Edge:** ninguna · **Base:** ADR-103 (envíos y logística), ADR-119 (PDF del comprobante), ADR-136 (remitos)
+
+### Contexto
+
+Al entregar los paquetes al chofer de la logística el negocio necesita una hoja con la lista de envíos del día, los bultos y la firma de quien retira. La pantalla Envíos ya filtra por estado, logística y sucursal e imprime etiquetas por lote, pero no armaba esa hoja. El "retiro programado" con el carrier requiere una API por carrier y queda fuera (decisión por defecto de la tarjeta).
+
+### Decisión
+
+1. **Botón "Manifiesto del día" en Envíos** (`components/shipping/ManifestModal.tsx`): se elige logística, sucursal (las permitidas del usuario) y fecha (hoy por defecto, en hora de Argentina) y se descarga el PDF. Cualquier rol que ve Envíos puede sacarlo (es sólo lectura).
+2. **Sólo lectura por RLS, sin SQL nuevo:** `shippingApi.manifest` lee `shipments` con el cliente del usuario; la policy `shipments_select` (20261110300100: `tenant_id = current_tenant_id()` y `store_id` en `user_allowed_store_ids()`) ya acota negocio y sucursal. No hay RPC, migración ni cambio en `grants.expected.json` / manifiesto de roles. No se llama a ninguna API de carrier.
+3. **Qué entra** (`lib/shipping/manifest.ts`, puro): la logística y la sucursal elegidas, creados ese día calendario en hora de Argentina (`[AAAA-MM-DDT00:00-03:00, día siguiente)`; Argentina no tiene horario de verano), sin baja lógica y fuera de `draft`, `quoted`, `cancelled` y `error` (nunca se entregan al carrier). La consulta filtra en la base y `buildManifest` vuelve a filtrar, así el documento nunca lista un envío de otro día, logística o sucursal. Se ordena por hora de alta; bultos (`package_count`, mínimo 1), peso y valor declarado con totales.
+4. **Mismo motor de PDF que los remitos:** `ManifestDocument` dibuja hojas A4 `data-invoice-page` (22 renglones por hoja; totales y firma "quien retira / aclaración y DNI / hora" en la última) y `downloadInvoicePdf` (ADR-119) captura cada hoja. El PDF es idéntico a lo que se dibuja.
+5. **Gating:** es una vista de la feature `envios` (OPTIONAL, Pro+, ADR-103), no una feature nueva: la pantalla ya está detrás de `useFeature("envios")` y los envíos sólo existen si la feature está (los escriben RPC gateadas). No se agrega key a `features` ni a `plans.limits.modules`.
+
+### Alternativas descartadas
+
+- **RPC `shipping_manifest` SECURITY DEFINER:** duplicaría la regla de sucursal que ya da la RLS; una lectura simple alcanza.
+- **jsPDF con texto dibujado a mano:** la tarjeta pide el motor de remitos; con el DOM el PDF sigue el mismo estilo y la vista previa.
+- **Filtrar por `label_ready_at` o por retiro real:** no todas las logísticas informan etiqueta o retiro; `created_at` es el dato que siempre está.
+
+### Deuda y riesgos
+
+- Sin retiro programado con el carrier (requiere API por carrier; H124 sigue abierto).
+- El manifiesto no queda guardado ni numerado: se genera cada vez a partir de los envíos. Un envío creado tarde en el día aparece si se vuelve a generar.
+- Tope de 1000 envíos por manifiesto.
+
+### Verificación
+
+`tests/unit/shippingManifest.test.tsx`: filtro por día (bordes 02:59:59Z / 03:00Z), logística, sucursal, estados excluidos y baja lógica; destino y valores por defecto; rango del día y validación de fecha; partición en hojas; **snapshot en texto** de la hoja (lo que captura el PDF), varias hojas con la firma sólo en la última y el aviso sin envíos.
+
+### Rollback
+
+Revertir el PR (sólo frontend).
+
+## ADR-326: Reporte de costo de envío en Reportes: cobrado al cliente contra costo de la logística por logística y sucursal, RPC `shipping_cost_report` SECURITY INVOKER y export XLSX (LOG-06 · H124 / F19)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217120000_log06_costo_envio` (sin aplicar) · **Edge:** ninguna · **Base:** ADR-103 (envíos y logística), ADR-146 (renglón "Envío" de la venta), ADR-149 L0 (un solo costo de envío), ADR-325 (manifiesto: mismos estados excluidos y lectura con la RLS del usuario), ADR-099 (reporte de comisiones estimadas: rol y patrón de sección)
+
+### Contexto
+
+El dueño no sabía si lo que le cobra al cliente por el envío cubre lo que le cobra la logística. Los dos datos ya están guardados: el renglón "Envío" que arma `pos_sale_create_fulfilled` en la venta (ADR-146) y el costo de la cotización elegida en `shipments.quoted_cost` (y en `quote.cost`). Faltaba cruzarlos.
+
+### Decisión
+
+1. **RPC `shipping_cost_report(p_from timestamptz, p_to timestamptz, p_store uuid default null)`**, STABLE, **SECURITY INVOKER** (la RLS del usuario: `shipments_select` acota negocio y sucursales permitidas; `sales` y `sale_items`, lo suyo), `search_path` fijo. Además filtra `tenant_id = current_tenant_id()` y, con `p_store`, `report_store_filter` exige que la sucursal sea del negocio y del usuario (si no, `forbidden`). Devuelve una fila por logística y sucursal: envíos, cobrado, costo de la logística, diferencia, envíos sin cobro y sin costo guardado.
+2. **Qué entra:** envíos del negocio, sin baja lógica, creados en `[p_from, p_to)` (los límites de día de Argentina que ya usa Reportes, PRD-72) y fuera de `draft`, `quoted`, `cancelled` y `error` (nunca se entregaron a la logística; mismo criterio que el manifiesto, ADR-325). Período de hasta 367 días (`range_too_long`); fin antes del inicio, `invalid_range`.
+3. **Cobrado:** suma del renglón "Envío" (`sale_items` sin producto, `product_name = 'Envío'`) de la venta enganchada, sólo si la venta está completada. Si una venta tiene varios envíos (entregas partidas), el cobro va **una sola vez**, al primer envío activo por alta; los demás cuentan 0 (no "sin cobro"). Envío sin venta, o con la venta anulada, cuenta como "sin cobro".
+4. **Costo de la logística:** `quoted_cost`, o `quote ->> 'cost'` si falta. Sin ninguno cuenta como "sin costo" y suma 0. **No se llama a ninguna API de carrier.**
+5. **Quién:** dueño o encargado (`member_role_in`), como el reporte de comisiones (son montos del negocio); cajero y viewer reciben `forbidden` y la sección no se muestra. El encargado con sucursales asignadas ve sólo las suyas (RLS + `report_store_filter`).
+6. **Gating:** es un reporte de la feature `envios` (OPTIONAL, Pro+, ADR-103), no una feature nueva: la RPC exige `tenant_has_feature_for(tenant, 'envios')` antes de leer (`feature_not_in_plan: envios`) y la sección muestra el candado sin la feature. No se agrega key a `features` ni a `plans.limits.modules`.
+7. **UI:** sección **Costo de envío** en Reportes (`components/reports/ShippingCostSection.tsx`, al pie de la grilla), con el período y la sucursal del chip del panel; tabla por logística y sucursal, resumen, avisos de envíos sin cobro o sin costo y **Exportar XLSX** (`exportXlsx`, hoja "Costo de envío" con totales). Cálculo y hoja en `lib/shipping/costReport.ts` (puro).
+8. **Permisos:** `revoke all ... from public, anon` y `grant execute ... to authenticated`; entrada en `supabase/security/grants.expected.json` (`secdef: false`). Es STABLE: no entra al manifiesto de RPC de escritura. Sólo lectura: sin auditoría.
+
+### Alternativas descartadas
+
+- **SECURITY DEFINER como `payment_fees_report`:** la tarjeta pide INVOKER y la RLS de `shipments` ya da negocio y sucursal (el mismo camino que el manifiesto).
+- **Agregar en el cliente leyendo `shipments` y `sale_items`:** dos lecturas grandes y la regla de "una vez por venta" repartida en el front.
+- **Costo real del carrier por API o por factura:** fuera de la tarjeta (sólo datos guardados). La cotización es lo que se eligió al dar de alta.
+
+### Deuda y riesgos
+
+- El costo es el de la **cotización guardada**, no el facturado por la logística (recargos, reajustes por peso real). Cuando haya conciliación de facturas del carrier, sumar esa columna.
+- Envíos de Mercado Libre: lo que pagó el comprador vive en `ml_orders` y no se cruza todavía; cuentan como "sin cobro" si no tienen venta con renglón Envío.
+- El cobrado depende del nombre del renglón (`'Envío'`, que arma el servidor desde ADR-146). Si ese renglón cambia de nombre o pasa a una columna propia, actualizar la RPC.
+- Sin migración aplicada la sección muestra "Falta aplicar la migración de Envíos en la base".
+
+### Verificación
+
+`tests/unit/shippingCostReport.test.ts` (normalización de numeric, basura, totales, redondeo a centavos, hoja XLSX, mensajes y contrato de la migración: INVOKER, rol y feature antes de leer, grants). `tests/integration/rls-costo-envio.test.ts` contra la base local: una vez por venta, venta anulada, costo de la cotización, estados excluidos, baja lógica y fuera del período, filtro por sucursal, encargado de una sucursal, cajero y viewer `forbidden`, sucursal ajena `forbidden`, negocio sin `envios` `feature_not_in_plan`, rangos inválidos y anónimo.
+
+### Rollback
+
+Revertir el PR y `drop function if exists shipping_cost_report(timestamptz, timestamptz, uuid);` (no escribe datos).
+
+## ADR-327: Credencial QR del cliente con token aleatorio propio (`NSP1:cu:<token>`), rotable y revocable, resuelta por RPC en el negocio activo (HW-07 · H23 / F10)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217130000_hw07_qr_cliente.sql` · **Edge:** ninguna · **Base:** ADR-315 (QR interno de cobro), ADR-083 (membresía en `current_tenant_id()`), ADR-267 (guard de rol antes del lookup)
+
+### Contexto
+
+H23 tenía pendiente el "QR de cliente". La tarjeta pide reutilizar el formato `NSP1:<tipo>:<uuid>` de `posCodes.ts` (HW-06) y el pipeline del escáner del POS, que la ficha del cliente ofrezca ver, imprimir y compartir la credencial, y que escanearla asocie el cliente al carrito con un error genérico si no es del negocio. Un QR de cliente se imprime y se comparte (queda en manos del cliente), así que no puede exponer datos personales ni ser falsificable, enumerable o permanente.
+
+### Decisión
+
+1. **El QR no lleva el id del cliente:** `NSP1:cu:<token>`, donde `<token>` es un UUID v4 aleatorio (122 bits) de la tabla nueva `customer_qr_credentials` (una fila por cliente, `tenant_id`, `token` único, `rotated_at`, baja lógica en `deleted_at`). Si el QR se filtra no revela nada del cliente; tampoco se puede armar un QR válido a partir de un id o un DNI.
+2. **Tabla sin acceso directo:** RLS activa, sin policies y sin grants a `anon` / `authenticated` (como `api_access_tokens`): entra en la allowlist SEC-17 (`service-role-tables.json`, grupo `tokens`) con la marca en el comentario de la tabla; como la migración de SEC-17 es inmutable, `tests/unit/sec17ServiceRoleTables.test.ts` acepta tablas posteriores que dejan la marca en su propia migración (`POST_SEC17_TABLES`). Todo pasa por tres RPC SECURITY DEFINER:
+   - `customer_qr_issue(p_customer_id, p_rotate default false)`: devuelve la credencial vigente; la crea la primera vez, la **rota** con `p_rotate` (token nuevo, el QR anterior deja de andar) y la reactiva con token nuevo si estaba revocada. Cajero o más: primero el guard de rol (`member_role_in` null → `forbidden`, viewer → `forbidden_read_only`, chofer → `forbidden`) y `assert_staff_operational()`, después la feature y el cliente del negocio (`customer_not_found`). Audita `customer_qr_issued` / `customer_qr_rotated` (sólo cuando cambia algo; sin el token).
+   - `customer_qr_revoke(p_customer_id)`: baja lógica, audita `customer_qr_revoked`. Mismo guard.
+   - `customer_qr_resolve(p_token)` (STABLE): `{id, name}` del cliente del **negocio activo** o `null`. Sin membresía activa (`current_tenant_id()` la valida, H118, y además `member_role_in`), token de otro negocio, revocado, rotado o cliente dado de baja → `null`, sin distinguir el motivo. Sólo devuelve id y nombre.
+3. **POS:** `handlePosCodeScan` (el mismo interceptor de HW-06 que usan el lector y la Caja rápida) reconoce `cu` y llama a `resolveCustomerQr`; si hay cliente hace `setCustomer` (lo mismo que elegirlo en el buscador) y avisa "Cliente asociado a la venta: <nombre>"; si no, "Cliente no encontrado". Sin conexión no intenta resolver. El diagnóstico del lector lo muestra como "QR de cliente (NinjaSoft)".
+4. **Ficha:** botón "Credencial QR" en la lista de clientes y en la ficha 360 (que es Pro; la lista cubre el plan base). `CustomerQrModal`: vista previa, **Imprimir etiqueta** (rollo 80 mm por `printTicketIsolated`), **Compartir** (PNG dibujado local, `navigator.share` o descarga), **Generar otro QR** y **Revocar** con confirmación. La etiqueta impresa muestra el nombre (es del cliente); el QR no.
+5. **Gating:** BASE dentro de `clientes` (decisión por defecto de la tarjeta), sin feature nueva: `tenant_has_feature_for(tenant, 'clientes')` en `customer_qr_issue` y `customer_qr_resolve`. No se agrega key a `features` ni a `plans.limits.modules`; la comparación de planes no cambia. Sin puntos ni fidelización (H55).
+
+### Alternativas descartadas
+
+- **`NSP1:cu:<customer_id>`:** el id es aleatorio, pero es permanente (no se puede revocar un QR perdido sin cambiar el id del cliente) y queda en sistemas que lo comparten (exportaciones, API). Un token aparte se rota sin tocar al cliente.
+- **Firma HMAC del id:** exige un secreto por negocio y rotación de claves; un token aleatorio guardado da lo mismo (no falsificable, revocable) con una búsqueda por índice único.
+- **Leer `customers` con la RLS desde el POS:** la tarjeta pide un RPC que verifique la pertenencia y la tabla de credenciales no debe ser legible.
+
+### Deuda y riesgos
+
+- La credencial se emite al abrir la tarjeta por primera vez (un cajero puede emitirla); quien la tiene identifica al cliente en la caja. No autoriza pagos ni cuenta corriente: sólo asocia el cliente, como buscarlo por nombre.
+- No funciona sin conexión (no hay caché local de tokens).
+- Sin fidelización por QR (H55).
+
+### Verificación
+
+`tests/unit/posCodes.test.ts` (formato `cu`, teclado en español, sólo UUID), `tests/unit/posCodeScan.test.ts` (asocia, no encontrado genérico, sin conexión, fallo de la RPC), `tests/components/CustomerQrCredential.test.tsx` (la tarjeta muestra `NSP1:cu:<token>` sin id ni nombre, rotar cambia el token, sin permiso no ofrece rotar/revocar, escanear asocia, token ajeno o revocado → "Cliente no encontrado") y `tests/integration/rls-qr-cliente.test.ts` (aislamiento entre negocios, anon, viewer, rotar/revocar, tabla sin acceso directo, auditoría sin token). `grants.expected.json` y `rpcRoleManifest` (issue / revoke: cajero) actualizados.
+
+### Rollback
+
+Revertir el PR y una migración nueva que borre las tres funciones y la tabla (no hay otros dependientes).
+
+## ADR-329: Miniaturas de producto en 3 WebP generados en el navegador (900 / 400 / 160 px) con sufijo de ancho en el path, sin regenerar las fotos viejas (PLT-05 · H7 / F6)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217150000_plt05_miniaturas.sql` · **Edge:** ninguna · **Base:** ADR-217 (límites de los buckets públicos)
+
+### Contexto
+
+Cada foto de producto se guardaba como un único WebP de 900 px (`lib/utils/image.ts` → `resizeToWebp`) y la grilla del POS, los listados del panel y el catálogo público `/c/<slug>` bajaban esa imagen completa aunque la mostraran a 44 px. El repo no usa las transformaciones de imagen de Supabase Storage (`/render/image`): son del plan Pro de Supabase y cobran por imagen transformada; `sharp` no corre en Edge (Deno).
+
+### Decisión
+
+1. **Tres WebP por subida, en el navegador:** `resizeToWebpSizes` decodifica una vez y exporta 900, 400 y 160 px (calidad 0,82, sin agrandar). `uploadProductImage` sube los tres con el mismo prefijo y un sufijo de ancho: `tenant/product/<uuid>_900.webp` (completa, `path` y `products.image_url`), `_400.webp` (card) y `_160.webp` (thumb). Si falla alguna subida se borran las que entraron y la foto no se registra (las 3 o ninguna).
+2. **Migración `20270217150000_plt05_miniaturas`:** `product_images.thumb_path` y `card_path`, nullable, con CHECK de que el primer segmento sea el `tenant_id` de la fila (un negocio no puede apuntar sus variantes a archivos de otro y borrarlos al eliminar la foto). Sin funciones redefinidas; grants de tabla sin cambios.
+3. **El sufijo `_900` es la marca de que existen las variantes:** `lib/products/imageVariants.ts` deriva la URL de la card o del thumb desde `products.image_url` (sólo URLs públicas del bucket `product-images` terminadas en `_900.webp`). Así el POS, los listados y el catálogo no necesitan leer `product_images` ni cambian las RPC que devuelven `image_url`. `ProductThumb` (listados del panel: thumb hasta 80 px, card en mosaico), el POS (thumb en tiles de texto, card en Boutique), el catálogo público (card en la grilla, thumb en el carrito; la ficha sigue con la completa) y la galería del producto (card) usan la variante y, si esa falla, pasan una vez a la completa.
+4. **Compatibilidad:** las fotos anteriores (`<uuid>.webp`), las copias de Tiendita (`<uuid>.<ext>`) y las externas no tienen la marca y se siguen mostrando con la imagen completa. No se regeneran ni hay backfill (decisión por defecto de la tarjeta): las miniaturas aparecen a medida que se suben fotos nuevas. La Edge `tiendita_copy_image` no cambia.
+5. **Borrado:** `removeStoredFile(row)` borra la completa y sus variantes (`thumb_path` / `card_path`, o derivadas del sufijo). Para que `remove()` de Storage funcione (hace `DELETE … RETURNING`, que según la doc de Supabase pide una policy SELECT además de DELETE), la migración agrega `product_images_read_own`: SELECT en `storage.objects` sólo dentro de la carpeta del propio negocio, igual que `transfer_logos_read`. Sin ella (desde `20260531001000`, que quitó la lectura para que no se liste el bucket) el borrado desde el panel dejaba los archivos huérfanos. Nadie lista el bucket entero ni la carpeta de otro; la lectura pública por URL no cambia.
+6. **Gating:** ninguno. Es una optimización de la foto de producto, que es BASE (`productos`); no hay feature nueva, ni cambio en `plans.limits.modules` ni en la comparación de planes.
+
+### Medición
+
+Con 36 fotos reales (JPG de cámara) pasadas por el mismo pipeline (WebP 0,82, Lanczos) en promedio: 900 px → 61 KB, 400 px → 20 KB, 160 px → 5,5 KB. Una grilla de 50 productos con foto baja de ~3,0 MB a ~275 KB en Mostrador / Salón (tiles de texto, **−91 %**) y a ~990 KB en Boutique (tiles con foto grande, card de 400 px, **−67,5 %**). Las fotos viejas no bajan hasta que se vuelvan a subir.
+
+### Alternativas descartadas
+
+- **Transformaciones de imagen de Supabase Storage:** costo por imagen y dependencia del plan; además las URL con parámetros no se cachean igual que un objeto fijo.
+- **Columnas `image_thumb_url` / `image_card_url` en `products`:** obliga a sincronizarlas en cada cambio de principal, en la copia de Tiendita, en la API y en todas las RPC que devuelven `image_url`. El sufijo lo resuelve sin tocar esas rutas.
+- **Backfill de las fotos existentes:** un job que baje y reprocese todas las fotos de todos los negocios; la tarjeta decide no regenerarlas.
+
+### Deuda y riesgos
+
+- Boutique queda apenas por debajo del 70 % pedido (la card de 400 px es la más chica que se ve nítida en 2x en esos tiles); Mostrador, la vista por defecto, lo supera con holgura.
+- Las fotos que se suben por otros caminos (Tiendita, IA de portadas, API pública) siguen sin variantes.
+- Los archivos huérfanos de borrados anteriores a esta migración siguen en el bucket.
+
+### Verificación
+
+`tests/unit/imageVariants.test.ts` (paths de las 3 variantes, derivación de URL, fallback de fotos viejas / externas / de otro bucket, objetos a borrar) y `tests/integration/rls-plt05-miniaturas.test.ts` (el dueño sube las 3 y registra los paths; otro negocio no lee ni cambia la fila, el CHECK impide apuntar a archivos ajenos, no sube a la carpeta ajena ni borra sus objetos; el dueño borra los 3).
+
+### Rollback
+
+Revertir el PR (las fotos con sufijo `_900` siguen funcionando como imagen completa) y una migración nueva que borre el CHECK, las dos columnas y la policy `product_images_read_own`.
+
+## ADR-331: Reordenar las fotos del producto con pointer events y una RPC atómica `product_images_reorder` que deja la primera como principal (PLT-06 · H7 / F6)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270217170000_plt06_reordenar_fotos.sql` · **Edge:** ninguna · **Base:** ADR-329 (galería `product_images`), ADR-267 (guard de rol antes del lookup)
+
+### Contexto
+
+La galería del producto (`components/products/ProductImages.tsx`) se ordena por `product_images.sort` y marca la principal con la estrella, que hacía tres `update` sueltos desde el navegador (todas `is_primary=false`, la elegida `true`, `products.image_url`). No había forma de reordenar, y la principal podía no ser la primera del orden.
+
+### Decisión
+
+1. **RPC `product_images_reorder(p_product_id uuid, p_image_ids uuid[])`**, SECURITY DEFINER, una transacción: bloquea el producto y sus fotos activas (`FOR UPDATE`), exige que la lista sea exactamente ese conjunto (sin faltantes, repetidos, nulos ni ids de otro producto o negocio → `invalid_order`, sin cambios a medias), deja `sort = 0..n-1`, marca la primera como principal y sincroniza `products.image_url` con ella (la misma convención que la estrella). Escribe `audit_logs` (`product_images_reordered`, orden anterior y nuevo) sólo si el orden cambió.
+2. **Guard:** como el trigger `role_write_guard` no valida capacidades dentro de una RPC DEFINER, la RPC pide lo mismo que el REST para `products` (tabla `manage`): rol activo no viewer, no repartidor, `assert_staff_operational()` y `products.edit`, **antes** de buscar el producto (ADR-267). El negocio sale de `current_tenant_id()`; producto y fotos se filtran por ese `tenant_id` (otro negocio recibe `product_not_found`). En el manifiesto de la matriz de RPC: `min: "manager"` (el cajero no tiene `products.edit` por defecto).
+3. **La estrella usa la misma RPC:** lleva la foto al primer lugar. Así "la primera es la principal" vale siempre y marcar principal deja de ser tres escrituras sueltas.
+4. **Drag & drop con pointer events nativos, sin librería** (decisión por defecto de la tarjeta; `@dnd-kit` ya está instalado pero el menú lo carga a demanda y para una grilla de pocas fotos no hace falta): `setPointerCapture` en la foto, la de abajo del puntero se busca con `elementFromPoint`, vista previa del orden mientras se arrastra y se guarda al soltar (un click sin moverse más de 6 px no reordena). Con mouse se arrastra desde cualquier parte de la foto; en táctil sólo desde el asa (`touch-action: none`) para que deslizar sobre la galería siga scrolleando. Actualización optimista del orden; si la RPC falla se vuelve a leer.
+5. **Alternativa accesible:** botones ← → en cada foto (`aria-label` "Mover la foto N a la izquierda/derecha", deshabilitados en los extremos) y un aviso `aria-live` con el lugar nuevo ("ahora es la principal").
+6. **Gating:** ninguno nuevo. Es parte de la foto de producto, BASE (`productos`); la RPC igual chequea `tenant_has_feature_for(tenant, 'productos')`. Sin cambios en `features`, `plans.limits.modules` ni en la comparación de planes.
+
+### Alternativas descartadas
+
+- **`update` de `sort` fila por fila desde el navegador (lo que sugería la tarjeta):** n+1 escrituras no atómicas; un corte a mitad deja dos fotos con el mismo `sort` o la principal desincronizada de `image_url`.
+- **`@dnd-kit`:** suma peso al chunk de la ficha de producto para una grilla de 3-10 fotos; los botones ← → cubren el teclado sin su `KeyboardSensor`.
+
+### Deuda y riesgos
+
+- El cajero con permiso de operar fotos (`product_images` es tabla `operate`) puede subir y borrar, pero no reordenar ni cambiar la principal (antes la estrella le fallaba a medias en `products.image_url`).
+- El borrado de la principal sigue haciendo escrituras sueltas (fuera de alcance).
+
+### Verificación
+
+`tests/components/ProductImagesReorder.test.tsx` (arrastrar la foto 3 al lugar 1 deja `sort` 0,1,2 y actualiza `image_url`; un click no reordena; flechas ← → con extremos deshabilitados y aviso; la estrella la lleva al primer lugar), `tests/unit/imageOrder.test.ts` y `tests/integration/rls-plt06-reordenar-fotos.test.ts` (dueño reordena con auditoría; listas inválidas sin cambios; otro negocio y el cajero no reordenan).
+
+### Rollback
+
+Revertir el PR (la estrella vuelve a los `update` sueltos) y una migración nueva con `drop function product_images_reorder(uuid, uuid[])`.

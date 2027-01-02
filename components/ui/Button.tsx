@@ -9,7 +9,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary:
-          "bg-[var(--pos-solid)] text-white font-semibold transition-colors hover:bg-[var(--pos-solid-hover)] active:brightness-95",
+          "bg-[var(--pos-solid)] text-[color:var(--pos-on)] font-semibold transition-colors hover:bg-[var(--pos-solid-hover)] active:brightness-95",
         secondary:
           "border border-border bg-secondary text-secondary-foreground hover:bg-secondary/70",
         ghost: "text-foreground hover:bg-secondary/60",

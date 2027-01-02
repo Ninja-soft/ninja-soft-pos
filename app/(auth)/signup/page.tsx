@@ -82,7 +82,7 @@ function Stepper({ step }: { step: 1 | 2 | 3 }) {
                   className={cn(
                     "grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-bold transition-colors",
                     active
-                      ? "bg-[var(--pos-solid)] text-white"
+                      ? "bg-[var(--pos-solid)] text-[color:var(--pos-on)]"
                       : done
                         ? "bg-secondary text-foreground"
                         : "bg-muted text-muted-foreground",

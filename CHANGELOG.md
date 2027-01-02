@@ -13,6 +13,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 ### Added
 - **POS · segundos y toques por venta (PRD-20 · ADR-333).** El POS mide cada venta desde el primer producto hasta que queda registrada: segundos, toques en la pantalla, cantidad de ítems y si fue en pantalla táctil. No guarda quién cobró ni datos del cliente, y nunca demora ni rompe el cobro: la medición se envía después, en lote y en segundo plano; si no hay red queda en el dispositivo y sale al volver. Las ventas sin conexión no se miden. En el panel interno, la tarjeta Activación del negocio muestra la mediana de segundos y toques de las últimas 50 ventas. El dueño lo apaga en Configuración › Operación, "Medir la velocidad del cobro" (prendido por defecto; apagado, el servidor rechaza la medición). Switch operativo, no es feature de plan. Migración `20270218110000_prd20_metricas_venta` (tabla `pos_sale_timings` con RLS, sin UPDATE ni DELETE, retención de 180 días; `internal_tenant_activation` redefinida); sin Edges.
+- **Balanza · tramas de referencia por preset y casos borde en el simulador (HW-09 · ADR-063).** `tests/fixtures/scale/` tiene tramas de Systel, Kretz, Moretti y genérico (peso estable, inestable, negativo, sobrecarga, tara, trama partida, basura antes del STX y velocidad equivocada) y `tests/unit/scaleFixtures.test.ts` las corre (57 casos): ningún preset cambia su parser sin que falle un test. Cada fixture cita su fuente; ninguna marca publica su protocolo, así que todas quedan "derivado, A CONFIRMAR con equipo real" y los presets siguen sin validar (Systel cita una guía de terceros: ENQ, 9600 8N1 y un byte de verificación al final; queda fijado que si ese byte cae en un dígito se lee como sexto dígito). `ScaleSimulatorTransport.play()` reproduce una secuencia de chunks crudos antes de volver a su trama generada. Sin migración ni Edges.
+
+### Fixed
+- **Balanza · "-0,000 kg" en pantalla (HW-09).** Una trama `-0.000` (o el neto redondeado de una diferencia mínima con la tara) quedaba en `-0` y el POS mostraba "-0,000 kg". `parseFrame` y el neto normalizan a 0.
 
 ---
 

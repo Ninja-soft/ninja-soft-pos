@@ -201,6 +201,12 @@ export const FEATURE_INFO: Record<string, FeatureInfo> = {
     // (ver ADR-026).
     minPlan: "Start",
   },
+  membresias: {
+    desc: "Membresías prepagas: packs con período (mensual o semanal) con sesiones por período o ilimitadas. El cliente paga el período en el POS y tiene saldo hasta que termina; renovarla suma un período, se puede pausar (corre el vencimiento los días pausada) y vence sola con aviso al dueño.",
+    impact: "Desactivado, no se pueden crear ni vender packs con período ni pausar membresías. Los packs de sesiones comunes siguen igual y las membresías ya vendidas conservan sus sesiones hasta el fin del período pagado.",
+    minPlan: "Pro",
+    requires: ["packs"],
+  },
   agenda_recursos: {
     desc: "Recursos de agenda: cargá sillas, cabinas, boxes o equipos, asigná cada turno a un recurso, mirá la agenda del día por recurso y evitá dos turnos en el mismo lugar a la misma hora (el sistema lo bloquea).",
     impact: "Desactivada, la agenda se organiza sólo por profesional y no se controla la doble reserva de sillas o cabinas.",

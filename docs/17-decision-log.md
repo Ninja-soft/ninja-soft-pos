@@ -12342,3 +12342,48 @@ PRD-26 dejó el motor (tablas, tick, Edge, baja por link) configurable sólo con
 ### Rollback
 
 Sacar la sección del menú y el bloque de la ficha; una migración nueva que borre `reminder_settings_status()` y `customer_set_reminders_opt_out(uuid, boolean)`. El motor (PRD-26) no depende de ninguna.
+
+## ADR-339: Membresías prepagas como packs con período: `customer_memberships`, un crédito por período creado por trigger sobre `customer_pack_credits` (sin recrear `create_sale`) y vencimiento diario (PRD-29 · H41 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270220110000_prd29_membresias` · **Edge:** ninguna · **Base:** H41 (`20260608560000_service_packs`), ADR-052 (`internal_scope()`), ADR-093 (tenant explícito en create_sale), SEC-43 (idempotencia de create_sale)
+
+### Contexto
+
+El ítem "Membresía simple recurrente o prepaga" de H41 estaba pendiente. Los packs de sesiones ya se venden (`p_extras` kind `pack`) y se consumen (kind `pack_session`) en `create_sale`, con saldo en `customer_pack_credits`. La tarjeta pide el schema (la UI es PRD-30) sin recrear `create_sale`.
+
+### Decisión
+
+1. **Una membresía es un pack con período:** `service_packs.period` (`month` | `week`; NULL = pack clásico), `sessions_per_period` (NULL = ilimitadas) y `renewable`. Un pack con período no lleva `validity_days` (check). Los packs clásicos no cambian en nada.
+2. **Cada venta paga un período y es un crédito propio.** Trigger BEFORE INSERT `_membership_on_credit_insert` (SECURITY DEFINER) sobre `customer_pack_credits`: si el pack tiene período crea la membresía (`customer_memberships`, primer período) o la renueva (un período más **desde el fin de lo pagado**, no desde hoy) y da forma al crédito: `sessions_total = sessions_per_period`, `valid_from` = inicio del período, `expires_at` = fin. Así el límite por período es exacto y no se arrastran sesiones. La tarjeta decía AFTER INSERT; es BEFORE porque tiene que escribir el propio crédito. Dos ventas de dos períodos en la misma venta (dos extras `pack`) funcionan igual.
+3. **Fechas:** en días locales de la sucursal de la venta (`stores.timezone`, por defecto Argentina), guardada en la membresía. Fin del período n = medianoche local de `anchor_date + n meses` (o `7·n` días) `+ pause_days`: sin deriva (31/1 → 28/2 → 31/3). "Saldo hasta fin de mes" se interpretó como **hasta el fin del período mensual** (vendida el 15/1, vale hasta el 14/2 inclusive). **Para Lucas:** si se prefiere mes calendario (cuota de enero = hasta el 31/1) es otro valor de `period`.
+4. **Consumo:** `create_sale` no cambia; el trigger BEFORE UPDATE `_membership_credit_guard` exige membresía `active` (con `FOR SHARE`, contra una pausa simultánea) y período empezado (`membership_period_not_started`). La ilimitada lleva `sessions_total = sessions_used + 1`, así `create_sale` nunca ve "sin saldo" y `sessions_used` cuenta exacto. Desde el Data API (`auth.role()` authenticated/anon) no se tocan `membership_id`, `valid_from`, `expires_at`, `sessions_total`, cliente ni pack de un crédito de membresía, ni se baja `sessions_used` (`membership_credit_locked`); las funciones de esta migración se marcan con `ninja.membership_write`.
+5. **Carreras:** `pg_advisory_xact_lock` por (negocio, cliente, pack) en el trigger (también la primera venta, sin fila que bloquear) + índice único parcial de una membresía vigente por cliente y pack: dos ventas simultáneas dejan una con dos períodos. `membership_set_status` bloquea los créditos antes que la membresía (mismo orden que el consumo). El reintento de una venta no duplica (idempotencia de SEC-43: no vuelve a insertar créditos). Una membresía activa con el período ya terminado (el cron no pasó) se vence en la venta y se abre otra.
+6. **Una membresía se paga:** el crédito con período exige una venta `completed` del mismo cliente y negocio (`membership_needs_sale`).
+7. **Pausa:** `membership_set_status(id, pause|resume|cancel, motivo)` — `customers.edit` (`has_active_capability`), feature, auditada, idempotente (pedir el estado actual no cambia ni audita). Reanudar suma los días **locales** pausada a `pause_days`, recalcula el fin y corre `expires_at` (y `valid_from` de los períodos que no empezaron) de los créditos vigentes al pausar. Cancelar corta el consumo; no devuelve plata (se hace con una devolución).
+8. **Vencimiento:** `memberships_expire_tick` (service_role; pg_cron `memberships-expire-daily` 03:10 UTC = 00:10 Argentina, SQL puro, sin Edge): `FOR UPDATE SKIP LOCKED` + `pg_try_advisory_xact_lock`, pasa a `expired`, audita `membership_expired` y deja una notificación (tipo `alertas`) al dueño y al encargado por negocio y corrida, sólo si tiene la feature. Idempotente: lo vencido no vuelve a entrar.
+9. **Gating (OPTIONAL):** feature `membresias` (grupo ventas, `is_basic=false`) desde Pro (pro, business, enterprise; start no; otros planes globales copian `promociones`). **Ubicación por defecto: Pro+; decisión comercial para Lucas.** Se exige en la venta (trigger), en el alta o cambio de un pack con período y en `membership_set_status`. No se exige para **consumir** sesiones ya pagadas (si el negocio baja de plan, el cliente conserva lo que pagó hasta el fin del período). Copy en `featureInfo.ts` (requiere `packs`); `planComparison.ts` la deriva de la matriz.
+10. **RLS y grants:** `customer_memberships` sólo SELECT para `authenticated` (`tenant_id = (select current_tenant_id())` + `customers.view`, o `internal_scope()`; nunca `is_internal()`) + la policy restrictiva del Repartidor como el resto de los datos de clientes. Auditoría: `write_audit_log` + acciones semánticas `membership_started|renewed|paused|resumed|cancelled|expired`.
+11. `customer_pack_credits(cliente, solo_disponibles)` (copia de `20260608560000`) devuelve `membership_id`, `membership_status`, `unlimited`, `valid_from` y `not_started`, y con `solo_disponibles` no ofrece un período que no empezó ni una membresía no activa.
+
+### Alternativas descartadas
+
+- **Un crédito por membresía que se agranda al renovar:** arrastra sesiones entre períodos y rompe el límite por período.
+- **Recrear `create_sale`:** la tarjeta lo prohíbe y el guard de linaje lo hace caro; los triggers alcanzan.
+- **`sessions_total` enorme para la ilimitada:** el número sería ficticio en reportes; `used + 1` deja el conteo exacto.
+- **Avisar por `reminder_log` (PRD-26):** es la cola de emails a clientes (kinds fijos, link de baja, plantillas, Edge). Sumar el aviso de vencimiento al cliente ahí es otra tarjeta; este PR avisa sólo al negocio.
+
+### Deuda y riesgos
+
+- No hay UI (PRD-30). Sin débito automático: la renovación es vender el pack de nuevo en el POS.
+- Anular o devolver la venta de una membresía no revierte el período (igual que los packs clásicos hoy).
+- `customer_pack_credits` sigue con INSERT/UPDATE para `authenticated` (lo necesita `create_sale`, que es SECURITY INVOKER): los créditos clásicos se pueden tocar por el Data API (deuda previa a este PR); los de membresía están protegidos por el guard.
+- Una reanudación simultánea con una venta que renueva y consume la misma membresía puede terminar en deadlock detectado por Postgres (una de las dos falla y se reintenta; no deja datos a medias).
+- `sessions_left` de la ilimitada vale 1: la UI tiene que mirar `unlimited`.
+
+### Verificación
+
+`tests/unit/prd29Membresias.test.ts` (featureInfo y comparación de planes; controles estáticos: gating en los tres puntos, no recrea `create_sale`, copia de la última definición, locks, fechas locales, auditoría, RLS y grants, cron sin URL). `tests/integration/rls-prd29-membresias.test.ts` por `create_sale`: sin feature no hay pack con período y el clásico sigue igual; la mensual da saldo hasta la medianoche de Argentina un mes después; renovar suma un período desde el fin y el siguiente no se consume antes; límite exacto por período; no renovable; dos ventas simultáneas → una membresía con 2 períodos; ilimitada; crédito bloqueado para el cliente; pausa (solo lectura no, cajero sí, bloquea el consumo, reanudar corre 3 días); vencimiento con aviso y auditoría, idempotente; RLS entre negocios.
+
+### Rollback
+
+`cron.unschedule('memberships-expire-daily')` y una migración nueva que borre `membership_set_status`, `memberships_expire_tick`, los triggers `customer_pack_credits_membership`, `customer_pack_credits_membership_guard`, `service_packs_membership_gate` y sus funciones, restaure `customer_pack_credits()` de `20260608560000_service_packs` y, si se quiere, las columnas nuevas y `customer_memberships` (los créditos ya vendidos siguen siendo créditos válidos con su vencimiento).

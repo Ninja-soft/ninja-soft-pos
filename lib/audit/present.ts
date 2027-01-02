@@ -155,6 +155,7 @@ const ENTITIES: Record<string, EntityDef> = {
   customer_groups: { one: "Grupo de clientes", g: "m" },
   customer_account_movements: { one: "Movimiento de cuenta corriente", g: "m" },
   customer_pack_credits: { one: "Crédito de pack", g: "m" },
+  customer_memberships: { one: "Membresía", g: "f" },
   cash_shifts: { one: "Turno de caja", g: "m" },
   cash_movements: { one: "Movimiento de caja", g: "m" },
   cash_registers: { one: "Caja", g: "f" },

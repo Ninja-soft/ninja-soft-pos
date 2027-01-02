@@ -12305,3 +12305,40 @@ Los recordatorios de H40 eran links manuales (`wa.me` y `mailto`, `BirthdaysModa
 ### Rollback
 
 Apagar el flag `reminders_engine` corta todo sin deploy. Para sacarlo: `cron.unschedule('reminders-email')`, borrar la Edge y una migración nueva que borre las funciones del motor, `reminder_log`, `reminder_settings` y las columnas `customers.reminders_opt_out(_at)`, y restaure `system_emails_kind_check` de `20270114100000_h162_alertas`.
+
+## ADR-338: Recordatorios en la UI: Configuración › Recordatorios con plantillas y vista previa escapada como el servidor, bitácora por RLS y baja del cliente desde la ficha con `customer_set_reminders_opt_out` auditada (PRD-27 · H40 / F12)
+
+**Fecha:** 2027-01-02 · **Estado:** aceptada (decidido por agente, revisar) · **Migración:** `20270220100000_prd27_recordatorios_ui` · **Edge:** ninguna · **Base:** ADR-337 (motor PRD-26), ADR-298 (patrón de candado de Fidelización), ADR-169 (ficha 360 auditada)
+
+### Contexto
+
+PRD-26 dejó el motor (tablas, tick, Edge, baja por link) configurable sólo con `reminder_settings_save`. La pantalla necesita saber tres cosas que el negocio no puede leer por el Data API: si el flag `reminders_engine` está prendido (`_reminders_flag_on` está revocada para `authenticated`), si hay email propio (`tenant_email_smtp` sin grants) y si el plan incluye `recordatorios_auto`. La ficha del cliente tiene que permitir marcar la baja con auditoría.
+
+### Decisión
+
+1. **Una RPC de lectura, `reminder_settings_status()`** (STABLE, SECURITY DEFINER, authenticated): devuelve `feature`, `flag`, `email_configured` (sólo un booleano, con la **misma condición** que `reminders_tick`: `provider = 'ninjasoft'` o `from_email`), `can_edit` (`is_tenant_manager()`, lo mismo que exige el guardado), `settings`, `defaults` (`_reminder_default_templates()`) y `brand` (la misma consulta de marca del tick, para la vista previa). No decide nada: el gating real sigue en `reminder_settings_save`, `reminders_tick` y `reminders_claim`.
+2. **Guardado con `reminder_settings_save` de PRD-26** (no se redefine). Las plantillas iguales al default se mandan como `null` (el servidor las borra y usa el default), así un cambio futuro del default les llega a quienes nunca lo tocaron.
+3. **Vista previa = espejo en TypeScript de `_reminder_render`** (`lib/reminders/templates.ts`): escapa la plantilla entera y después inserta los valores escapados, el asunto sin caracteres de control, color sólo `#rrggbb`, logo sólo `https://`, pie de baja siempre. Se muestra en un `<iframe sandbox="">` con `srcDoc` (sin scripts, formularios ni navegación): aunque el escape tuviera un bug, no corre nada. Los tests comparan el escape y los defaults contra el SQL. Se eligió el espejo en vez de una RPC de render para que la vista previa responda al tipear sin ida y vuelta; el email real lo arma siempre el servidor.
+4. **Estados de la pantalla:** sin la feature (por `useFeature` o porque la base dice `feature = false`), candado y planes (UpgradeModal), igual que Fidelización; la sección lleva `feature: "recordatorios_auto"` en el menú. Con el flag apagado, aviso "todavía no está habilitado para tu negocio" (se puede dejar todo configurado). Sin email propio, aviso con link a Configuración › Email: **no salen con el email de la plataforma** (ADR-337 §6). Sin `is_tenant_manager`, solo lectura.
+5. **Bitácora por RLS** (`reminder_log` con `customers(name)`, RLS de PRD-26: negocio actual + `customers.view`), paginada y filtrable por estado (encolado, enviado, fallido, omitido con el motivo legible). En la ficha 360, los últimos 5 del cliente.
+6. **Baja desde la ficha: `customer_set_reminders_opt_out(p_customer_id, p_opt_out)`** (SECURITY DEFINER, authenticated): exige `customers.edit` **antes** de leer el cliente (la matriz de roles lo prueba con IDs ficticios; mínimo cajero), filtra por `current_tenant_id()` y `deleted_at is null`, escribe `reminders_opt_out(_at)` y audita `reminders_opt_out` / `reminders_opt_in` con `source = staff` (el link del email audita `source = email_link`); sin cambio no audita. El trigger `audit_customers_update` (ADR-169) además registra el cambio de la fila. **No exige la feature de plan:** respetar el pedido de baja de un cliente no se cobra, y la baja vale aunque el negocio baje de plan.
+
+### Alternativas descartadas
+
+- **Leer `reminder_settings` directo y el flag con `useFeatureFlag`:** el flag no es legible por el negocio y el email tampoco; una RPC evita abrir `tenant_email_smtp`.
+- **Actualizar `customers.reminders_opt_out` con un UPDATE del Data API:** quedaba sólo la auditoría genérica de la fila, sin acción propia ni `reminders_opt_out_at` consistente.
+- **Render en el servidor para la vista previa:** exacto, pero una llamada por tecla; el espejo con tests contra el SQL cubre el riesgo.
+
+### Deuda y riesgos
+
+- El espejo de la vista previa tiene que seguir a `_reminder_render` si cambia (los tests de escape y defaults contra la migración de PRD-26 avisan de parte del desvío; el armado del HTML no se compara línea a línea).
+- No hay "enviar prueba" (mandaría un email real con el SMTP del negocio); queda para cuando se pida.
+- La baja sólo se edita desde la ficha 360 (feature `clientes_360`); en planes sin la ficha, el cliente se da de baja con el link del email.
+
+### Verificación
+
+`tests/unit/prd27Recordatorios.test.tsx`: escape y defaults contra el SQL de PRD-26, sin inyección de HTML en cuerpo, valores y marca, rangos iguales a los CHECK, payload de plantillas; pantalla con candado sin la feature, avisos de flag apagado y sin email, vista previa en iframe con sandbox que muestra el HTML escrito como texto, insertar variable, guardar, fuera de rango, solo lectura, bitácora con los cuatro estados; ficha con baja y alta; contratos de la migración (sin `is_internal()`, permiso antes de leer, auditoría, grants). `tests/fixtures/rpcRoleManifest.ts` suma `customer_set_reminders_opt_out` (cajero) y `grants.expected.json` las dos firmas.
+
+### Rollback
+
+Sacar la sección del menú y el bloque de la ficha; una migración nueva que borre `reminder_settings_status()` y `customer_set_reminders_opt_out(uuid, boolean)`. El motor (PRD-26) no depende de ninguna.

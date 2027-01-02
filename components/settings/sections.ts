@@ -3,6 +3,7 @@ import {
   BellRing,
   Bike,
   Building2,
+  CalendarClock,
   CalendarDays,
   Clock,
   CreditCard,
@@ -66,6 +67,7 @@ export type SettingsSectionKey =
   | "clientes"
   | "cuenta-corriente"
   | "devoluciones"
+  | "recordatorios"
   | "escaner"
   | "pantalla-cliente"
   | "hardware"
@@ -416,6 +418,17 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
         feature: "devoluciones",
         keywords: "cambio vale saldo a favor reintegro motivos",
       },
+      // PRD-27 (ADR-338): recordatorios automáticos por email (OPTIONAL Pro+).
+      {
+        key: "recordatorios",
+        label: "Recordatorios",
+        title: "Recordatorios automáticos",
+        description:
+          "Emails automáticos a tus clientes: turno unas horas antes, cumpleaños y te extrañamos, con tus plantillas y el email de tu negocio.",
+        icon: CalendarClock,
+        feature: "recordatorios_auto",
+        keywords: "recordatorio turno cumpleanos te extranamos email mail automatico plantilla baja bitacora",
+      },
     ],
   },
   {
@@ -607,6 +620,7 @@ export const SECTION_ALIASES: Record<string, SettingsSectionKey> = {
   ayuda: "soporte",
   whatsapp: "soporte",
   avisos: "alertas",
+  "recordatorios-automaticos": "recordatorios",
   notificaciones: "alertas",
   arca: "facturacion",
   "mis-datos-fiscales": "datos-facturacion",

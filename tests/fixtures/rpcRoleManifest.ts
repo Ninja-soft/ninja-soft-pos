@@ -160,6 +160,7 @@ export const RPC_ROLE_MANIFEST: Record<string, RpcRoleEntry> = {
   "customer_qr_issue(p_customer_id uuid, p_rotate boolean)": { min: "cashier" },
   "customer_qr_revoke(p_customer_id uuid)": { min: "cashier" },
   "customer_set_fce_obligado(p_customer_id uuid, p_obligado boolean)": { min: "manager" },
+  "customer_set_reminders_opt_out(p_customer_id uuid, p_opt_out boolean)": { min: "cashier", note: "PRD-27: baja de recordatorios desde la ficha; exige customers.edit antes de leer el cliente, auditada." },
   "cycle_count_policy_save(p jsonb)": { min: "cashier" },
   "cycle_count_submit(p_store_id uuid, p_lines jsonb, p_notes text)": { min: "cashier" },
   "delete_preset_samples()": { min: "manager" },

@@ -11,6 +11,10 @@ Versionado: [Semver](https://semver.org/lang/es/).
 
 > Desde `0.2.0` cada deploy de una tanda a producción corta una versión PATCH (`pnpm release:prepare`, ADR-193). Lo que figura acá está mergeado pero todavía no salió en una versión; qué aplicó cada deploy queda en `docs/releases/`.
 
+### Added
+
+- **Clientes · recordatorios automáticos en la UI (PRD-27 · ADR-338).** Configuración › Recordatorios: prender por tipo (turnos, cumpleaños, te extrañamos), horas antes del turno, hora de envío, tope por día y plantillas con variables (`{{cliente}}`, `{{servicio}}`, `{{hora}}`, `{{negocio}}`…) y vista previa con datos de ejemplo (mismo escape que el servidor, en un iframe con sandbox: el HTML escrito se ve como texto). Bitácora con el estado de cada envío (encolado, enviado, fallido, omitido y el motivo). Sin la feature `recordatorios_auto` muestra el candado y los planes; avisa si el flag `reminders_engine` está apagado o si el negocio no tiene email propio configurado (nunca salen con el email de la plataforma). En la ficha 360 del cliente: "Recibe recordatorios por email" (baja editable con `customers.edit`, auditada, en cualquier plan) y los últimos recordatorios. RPC nuevas `reminder_settings_status()` y `customer_set_reminders_opt_out(cliente, baja)`.
+
 ---
 
 ## [0.2.25] - 2027-01-02
